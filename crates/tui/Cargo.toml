@@ -1,0 +1,12 @@
+[package]
+name = "fools-bar-tui"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "fools-bar"
+path = "src/main.rs"
+
+[lints]
+workspace = true
