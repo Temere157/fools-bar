@@ -3,7 +3,12 @@
 { inputs, ... }:
 {
   perSystem =
-    { pkgs, lib, system, ... }:
+    {
+      pkgs,
+      lib,
+      system,
+      ...
+    }:
     let
       toolchain = pkgs.rust-bin.selectLatestNightlyWith (
         toolchain:
