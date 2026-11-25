@@ -18,6 +18,10 @@ if [ "${CLAUDE_CODE_REMOTE:-}" != "true" ]; then
   exit 0
 fi
 
+# Runs in the background so the session starts without waiting for the
+# devshell; commands that need it may race the hook on a fresh container.
+echo '{"async": true, "asyncTimeout": 600000}'
+
 cd "$CLAUDE_PROJECT_DIR"
 
 if ! nix flake archive --offline --no-write-lock-file >/dev/null 2>&1; then
