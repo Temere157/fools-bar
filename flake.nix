@@ -29,11 +29,14 @@
       systems = [ "x86_64-linux" ];
 
       imports = [
+        inputs.make-shell.flakeModules.default
         ./nix/rust.nix
-        ./nix/packages.nix
-        ./nix/checks.nix
+        ./nix/server.nix
+        ./nix/tui.nix
+        ./nix/nextest.nix
+        ./nix/audit.nix
+        ./nix/deny.nix
         ./nix/formatting.nix
-        ./nix/devshell.nix
       ];
     };
 }

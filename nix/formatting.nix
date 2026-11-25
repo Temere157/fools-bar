@@ -3,7 +3,7 @@
   imports = [ inputs.treefmt-nix.flakeModule ];
 
   perSystem =
-    { toolchain, ... }:
+    { config, toolchain, ... }:
     {
       treefmt = {
         projectRootFile = "flake.nix";
@@ -18,5 +18,7 @@
           yamlfmt.enable = true;
         };
       };
+
+      make-shells.default.packages = [ config.treefmt.build.wrapper ];
     };
 }
