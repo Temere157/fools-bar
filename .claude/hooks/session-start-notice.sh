@@ -11,5 +11,5 @@ if [ "${CLAUDE_CODE_REMOTE:-}" != "true" ]; then
 fi
 
 cat <<'EOF'
-The Nix devshell (nightly Rust toolchain, cargo-nextest, cargo-deny, treefmt) is being prepared in the background by .claude/hooks/session-start.sh. Until a message says it is ready, `cargo` and `rustc` on PATH are the container's own stable toolchain, not the project's. For commands that need the project's toolchain before then, wait for that message or run them through `nix develop --command`.
+The Nix devshell (nightly Rust toolchain, cargo-nextest, cargo-deny, treefmt, lynk) is being prepared in the background by .claude/hooks/session-start.sh. Until a message says it is ready, `cargo` and `rustc` on PATH are the container's own stable toolchain, not the project's. For commands that need the project's toolchain before then, wait for that message or run them through `nix develop --command`.
 EOF

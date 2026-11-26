@@ -1,11 +1,77 @@
 # Contributing
 
-```sh
-nix develop          # nightly toolchain, cargo-deny, cargo-nextest, treefmt
-nix fmt              # format Rust, Nix, TOML and YAML
-nix flake check      # build, clippy, docs, nextest, audit, deny, formatting
-nix run              # TUI (fools-bar)
-nix run .#server     # service (fools-bar-server)
-```
+`nix develop` enters the devshell: the nightly
+[`toolchain`](lynk:nix.attribute (nix/rust.nix)) plus the tools
+each flake module below adds. The toolchain tracks `rust-overlay` in
+`flake.lock`; `nix flake update rust-overlay` bumps it.
 
-The nightly toolchain tracks `rust-overlay` in `flake.lock`; `nix flake update rust-overlay` bumps it.
+`nix fmt` formats the files of every language treefmt is set up for:
+
+<!-- lynk nix.map-attribute nix/formatting.nix treefmt.programs -->
+- `nixfmt`: Nix.
+- `rustfmt`: Rust, with the devshell's toolchain.
+- `taplo`: TOML.
+- `yamlfmt`: YAML.
+<!-- /lynk -->
+
+`nix flake check` builds every check the modules define, which is also
+all that CI runs.
+
+## Flake modules
+
+The flake is split by area, each module adding its packages, checks and
+devshell tools:
+
+<!-- lynk filesystem.map-entry nix/ -->
+- `audit.nix`: checks dependencies against the RustSec advisory database,
+  pinned as the
+  [`inputs.advisory-db`](lynk:nix.attribute (flake.nix))
+  input so the check runs offline.
+- `deny.nix`: checks dependency bans, licenses and sources against
+  [deny.toml](deny.toml).
+- `formatting.nix`: `nix fmt` and the check that everything is formatted.
+- `lynk.nix`: checks the links in the documentation and code comments,
+  as [Documentation](#documentation) describes.
+- `nextest.nix`: runs the tests.
+- `rust.nix`: the toolchain and crane setup shared with the other
+  modules, plus the clippy and rustdoc
+  [`checks`](lynk:nix.attribute (nix/rust.nix)).
+- `server.nix`: builds the service and runs it with
+  `nix run .#`[`server`](lynk:nix.app (nix/server.nix)).
+- `tui.nix`: builds the terminal client and runs it with
+  `nix run`, its app being the
+  [`default`](lynk:nix.app (nix/tui.nix)).
+<!-- /lynk -->
+
+## Documentation
+
+Prose describes ideas, rules and reasons; it doesn't name or list parts of
+the code (crates, files, checks, commands, "see `foo`", "its three
+crates"). Where it must, it uses a link [lynk](lynk:lynk.self) checks, so
+renaming, moving, adding or removing the target fails
+[`lynk lint`](lynk:lynk.lint) (part of `nix flake check`) until the text
+is updated; a map keeps a list complete. Prefer a plain path link such as
+[deny.toml](deny.toml) in Markdown, and a `lynk:` link only where none can
+name the target. lynk's README defines the
+[link syntax](https://github.com/vE5li/lynk#link-syntax) and
+[selectors](https://github.com/vE5li/lynk#selectors).
+
+lynk reads Markdown and Rust comments only, so comments in other files
+describe just the file they're in. The flake's
+[`nixConfig`](lynk:nix.attribute (flake.nix)) offers lynk's binary cache.
+
+When changing something:
+
+- [`lynk context`](lynk:lynk.context) with a few words finds the related
+  docs and comments, linked or not.
+- [`lynk backlinks`](lynk:lynk.backlinks) lists what links to a target
+  (`lynk backlinks filesystem.file deny.toml`); update those in the same
+  change. [`lynk resolve`](lynk:lynk.resolve) follows a link.
+- `git diff HEAD | lynk affected` lists the links to changed lines;
+  reread them before committing.
+
+## Commits
+
+A commit groups one logical change, not a point in time: fixes and review
+changes are squashed into the commit they belong to and force-pushed, so
+the history reads as a set of finished changes.

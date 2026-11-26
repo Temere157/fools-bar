@@ -82,7 +82,7 @@ toolchain=$(nix develop --command bash -c '
 
 if [ -n "${CLAUDE_ENV_FILE:-}" ]; then
   cat "$exports" >>"$CLAUDE_ENV_FILE"
-  report "The Nix devshell is ready: Bash commands from now on run with its PATH ($toolchain, cargo-nextest, cargo-deny, treefmt)."
+  report "The Nix devshell is ready: Bash commands from now on run with its PATH ($toolchain, cargo-nextest, cargo-deny, treefmt, lynk)."
 else
   report "The Nix devshell built ($toolchain), but CLAUDE_ENV_FILE was not set, so its PATH could not be exported; run project commands through \`nix develop --command\`."
 fi

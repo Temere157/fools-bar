@@ -9,4 +9,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            extra-substituters = https://lynk.cachix.org
+            extra-trusted-public-keys = lynk.cachix.org-1:V3B7U9dBI5tqI+ort0xxOpa7kfxQK+g1t3r7VxYLrh8=
       - run: nix flake check --keep-going --print-build-logs
