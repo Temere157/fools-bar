@@ -17,10 +17,18 @@
       url = "github:numtide/treefmt-nix";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    # Not following nixpkgs or rust-overlay keeps the build identical to the
+    # one lynk's binary cache holds.
+    lynk.url = "github:vE5li/lynk";
     advisory-db = {
       url = "github:rustsec/advisory-db";
       flake = false;
     };
+  };
+
+  nixConfig = {
+    extra-substituters = [ "https://lynk.cachix.org" ];
+    extra-trusted-public-keys = [ "lynk.cachix.org-1:V3B7U9dBI5tqI+ort0xxOpa7kfxQK+g1t3r7VxYLrh8=" ];
   };
 
   outputs =
@@ -37,6 +45,7 @@
         ./nix/audit.nix
         ./nix/deny.nix
         ./nix/formatting.nix
+        ./nix/lynk.nix
       ];
     };
 }
