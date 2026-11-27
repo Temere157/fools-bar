@@ -1,5 +1,4 @@
-# Documentation and code comments link to the code with lynk, which checks
-# that every link still points at something.
+# Documentation and code comments link to the code with lynk, which checks that every link still points at something.
 { inputs, ... }:
 {
   perSystem =

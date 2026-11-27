@@ -1,5 +1,4 @@
-# Checks dependencies against the RustSec advisory database, pinned as a flake
-# input so the check runs offline.
+# Checks dependencies against the RustSec advisory database, pinned as a flake input so the check runs offline.
 { inputs, ... }:
 {
   perSystem =

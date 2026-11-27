@@ -17,8 +17,7 @@
       url = "github:numtide/treefmt-nix";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-    # Not following nixpkgs or rust-overlay keeps the build identical to the
-    # one lynk's binary cache holds.
+    # Not following nixpkgs or rust-overlay keeps the build identical to the one lynk's binary cache holds.
     lynk.url = "github:vE5li/lynk";
     # A Markdown formatter that puts each sentence on its own line.
     mdslw = {

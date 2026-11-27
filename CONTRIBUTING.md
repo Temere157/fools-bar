@@ -12,7 +12,9 @@ The toolchain tracks `rust-overlay` in `flake.lock`; `nix flake update rust-over
 - `yamlfmt`: YAML.
 <!-- /lynk -->
 
-Markdown goes through [mdslw](https://github.com/razziel89/mdslw), which puts each sentence on its own line, as [.mdslw.toml](.mdslw.toml) configures.
+Prose goes one sentence per line.
+[mdslw](https://github.com/razziel89/mdslw) enforces it in Markdown, and through [`comment-fmt`](crates/comment-fmt/src/main.rs) in the comments of every other language, doc comments included; [.mdslw.toml](.mdslw.toml) configures both.
+Multiline string literals holding prose follow the rule too where their exact layout doesn't matter, such as messages, but by hand, since they needn't be Markdown and nothing checks them.
 
 `nix flake check` builds every check the modules define, which is also all that CI runs.
 
@@ -25,7 +27,7 @@ The flake is split by area, each module adding its packages, checks and devshell
 - `deny.nix`: checks dependency bans, licenses and sources against [deny.toml](deny.toml).
 - `formatting.nix`: `nix fmt` and the check that everything is formatted.
 - `lynk.nix`: checks the links in the documentation and code comments, as [Documentation](#documentation) describes.
-- `mdslw.nix`: builds mdslw and adds it to `nix fmt`.
+- `mdslw.nix`: builds mdslw and `comment-fmt` and adds both to `nix fmt`.
 - `nextest.nix`: runs the tests.
 - `rust.nix`: the toolchain and crane setup shared with the other modules, plus the clippy and rustdoc [`checks`](lynk:nix.attribute (nix/rust.nix)).
 - `server.nix`: builds the service and runs it with `nix run .#`[`server`](lynk:nix.app (nix/server.nix)).

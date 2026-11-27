@@ -1,6 +1,6 @@
-# Builds mdslw, the Markdown formatter that puts each sentence on its own
-# line, and adds it to treefmt. Its options live in .mdslw.toml so editors
-# running mdslw directly format the same way.
+# Builds mdslw, the Markdown formatter that puts each sentence on its own line, and adds it to treefmt.
+# It formats the Markdown files, and through comment-fmt the comments in every other language too.
+# Its options live in .mdslw.toml so editors running mdslw directly format the same way.
 { inputs, ... }:
 {
   perSystem =
@@ -8,12 +8,11 @@
       pkgs,
       lib,
       craneLib,
+      buildCrate,
       ...
     }:
     let
-      # mdslw's build script downloads the Unicode CLDR sentence-break
-      # suppressions for each language it supports, which the sandbox doesn't
-      # allow, so they're fetched here and the script reads them from disk.
+      # mdslw's build script downloads the Unicode CLDR sentence-break suppressions for each language it supports, which the sandbox doesn't allow, so they're fetched here and the script reads them from disk.
       cldrVersion = "49.0.0";
       suppressions = {
         de = "sha256-UWftkf5EoXMUNqJQStQQMeTBHPkJEb475VEdHY65RpY=";
@@ -49,13 +48,42 @@
         doCheck = false;
         meta.mainProgram = "mdslw";
       };
+
+      commentFmt = (buildCrate "fools-bar-comment-fmt").overrideAttrs (old: {
+        nativeBuildInputs = old.nativeBuildInputs or [ ] ++ [ pkgs.makeWrapper ];
+        postInstall = old.postInstall or "" + ''
+          wrapProgram $out/bin/comment-fmt --set-default MDSLW ${lib.getExe mdslw}
+        '';
+        meta.mainProgram = "comment-fmt";
+      });
     in
     {
-      packages.mdslw = mdslw;
+      packages = {
+        inherit mdslw;
+        comment-fmt = commentFmt;
+      };
 
-      treefmt.settings.formatter.mdslw = {
-        command = lib.getExe mdslw;
-        includes = [ "*.md" ];
+      treefmt.settings.formatter = {
+        mdslw = {
+          command = lib.getExe mdslw;
+          includes = [ "*.md" ];
+        };
+        # Runs before the languages' own formatters, which then tidy what it wrote.
+        comment-fmt = {
+          command = lib.getExe commentFmt;
+          includes = [
+            "*.bash"
+            "*.nix"
+            "*.rs"
+            "*.sh"
+            "*.toml"
+            "*.yaml"
+            "*.yml"
+            ".envrc"
+            ".gitignore"
+          ];
+          priority = -1;
+        };
       };
 
       make-shells.default.packages = [ mdslw ];
