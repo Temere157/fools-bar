@@ -1,6 +1,4 @@
-# Nightly toolchain and crane setup, shared with the other modules through
-# module arguments, plus the checks and devshell tooling that come with the
-# toolchain itself (clippy, rustdoc).
+# Nightly toolchain and crane setup, shared with the other modules through module arguments, plus the checks and devshell tooling that come with the toolchain itself (clippy, rustdoc).
 { inputs, ... }:
 {
   perSystem =

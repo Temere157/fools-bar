@@ -1,31 +1,24 @@
 #!/bin/bash
 # Prepares the Nix devshell in Claude Code cloud sessions.
 #
-# Cloud sessions can't reach the GitHub API, which Nix uses to fetch `github:`
-# flake inputs, but they can clone public repositories over git. So each
-# locked `github:` input is fetched with git at the same revision first; the
-# result has the same narHash, so Nix then finds it in the store instead of
-# going to the API.
+# Cloud sessions can't reach the GitHub API, which Nix uses to fetch `github:` flake inputs, but they can clone public repositories over git.
+# So each locked `github:` input is fetched with git at the same revision first; the result has the same narHash, so Nix then finds it in the store instead of going to the API.
 #
-# Only plain `github:` inputs on github.com are handled; other input types
-# (gitlab, sourcehut, tarball, a custom `host`) are left to Nix's own fetchers.
-# A failed prefetch stops the hook, so the error shows instead of a later,
-# less obvious 403 from `nix develop`. When every input is already in the
-# store (a resumed or cached container), the prefetch is skipped.
+# Only plain `github:` inputs on github.com are handled; other input types (gitlab, sourcehut, tarball, a custom `host`) are left to Nix's own fetchers.
+# A failed prefetch stops the hook, so the error shows instead of a later, less obvious 403 from `nix develop`.
+# When every input is already in the store (a resumed or cached container), the prefetch is skipped.
 set -euo pipefail
 
 if [ "${CLAUDE_CODE_REMOTE:-}" != "true" ]; then
   exit 0
 fi
 
-# Runs in the background so the session starts without waiting for the
-# devshell; commands that need it may race the hook on a fresh container.
+# Runs in the background so the session starts without waiting for the devshell; commands that need it may race the hook on a fresh container.
 # session-start-notice.sh tells Claude that at startup.
 echo '{"async": true, "asyncTimeout": 600000}'
 
-# After the async line, Claude Code reads one more JSON object from stdout when
-# the hook exits and passes its additionalContext to Claude: that's the done
-# (or failed) message. Nothing else may go to stdout.
+# After the async line, Claude Code reads one more JSON object from stdout when the hook exits and passes its additionalContext to Claude: that's the done (or failed) message.
+# Nothing else may go to stdout.
 json_string() {
   local s=$1
   s=${s//\\/\\\\}
@@ -38,15 +31,15 @@ report() {
   printf '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":%s}}\n' "$(json_string "$1")"
 }
 
-# stderr still goes to Claude Code's debug log, and also to a file so a failure
-# can quote it.
+# stderr still goes to Claude Code's debug log, and also to a file so a failure can quote it.
 log=$(mktemp)
 exports=$(mktemp)
 exec 2> >(tee "$log" >&2)
 on_exit() {
   local status=$?
   if [ "$status" -ne 0 ]; then
-    report "The Nix devshell failed to build in .claude/hooks/session-start.sh (exit $status), so PATH still has the container's own toolchain, not the project's. Last lines of its output:
+    report "The Nix devshell failed to build in .claude/hooks/session-start.sh (exit $status), so PATH still has the container's own toolchain, not the project's.
+Last lines of its output:
 $(tr '\r' '\n' <"$log" | grep -v '^remote: ' | tail -n 20)"
   fi
   rm -f "$log" "$exports"
@@ -70,10 +63,8 @@ if ! nix flake archive --offline --no-write-lock-file >/dev/null 2>&1; then
   done
 fi
 
-# Builds the devshell (nightly toolchain, cargo tools, treefmt), then exports
-# its PATH so commands in this session run as if inside `nix develop`. Only
-# PATH is exported rather than diffing the whole environment (which is full of
-# Nix build variables); add more here if the devshell starts depending on them.
+# Builds the devshell (nightly toolchain, cargo tools, treefmt), then exports its PATH so commands in this session run as if inside `nix develop`.
+# Only PATH is exported rather than diffing the whole environment (which is full of Nix build variables); add more here if the devshell starts depending on them.
 toolchain=$(nix develop --command bash -c '
   set -euo pipefail
   printf "export PATH=%q\n" "$PATH" >"$1"

@@ -1,0 +1,6 @@
+# Each sentence goes on its own line, however long; lines aren't wrapped otherwise.
+max-width = 0
+# The default also ends a sentence at a colon, which would split every "`name`: description" list item.
+end-markers = "?!."
+# By default mdslw swaps the spaces in link texts for non-breaking ones.
+features = "keep-spaces-in-links"

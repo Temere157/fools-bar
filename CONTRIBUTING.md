@@ -1,9 +1,7 @@
 # Contributing
 
-`nix develop` enters the devshell: the nightly
-[`toolchain`](lynk:nix.attribute (nix/rust.nix)) plus the tools
-each flake module below adds. The toolchain tracks `rust-overlay` in
-`flake.lock`; `nix flake update rust-overlay` bumps it.
+`nix develop` enters the devshell: the nightly [`toolchain`](lynk:nix.attribute (nix/rust.nix)) plus the tools each flake module below adds.
+The toolchain tracks `rust-overlay` in `flake.lock`; `nix flake update rust-overlay` bumps it.
 
 `nix fmt` formats the files of every language treefmt is set up for:
 
@@ -14,64 +12,45 @@ each flake module below adds. The toolchain tracks `rust-overlay` in
 - `yamlfmt`: YAML.
 <!-- /lynk -->
 
-`nix flake check` builds every check the modules define, which is also
-all that CI runs.
+Prose goes one sentence per line.
+[mdslw](https://github.com/razziel89/mdslw) enforces it in Markdown, and through [`comment-fmt`](crates/comment-fmt/src/main.rs) in the comments of every other language, doc comments included; [.mdslw.toml](.mdslw.toml) configures both.
+Multiline string literals holding prose follow the rule too where their exact layout doesn't matter, such as messages, but by hand, since they needn't be Markdown and nothing checks them.
+
+`nix flake check` builds every check the modules define, which is also all that CI runs.
 
 ## Flake modules
 
-The flake is split by area, each module adding its packages, checks and
-devshell tools:
+The flake is split by area, each module adding its packages, checks and devshell tools:
 
 <!-- lynk filesystem.map-entry nix/ -->
-- `audit.nix`: checks dependencies against the RustSec advisory database,
-  pinned as the
-  [`inputs.advisory-db`](lynk:nix.attribute (flake.nix))
-  input so the check runs offline.
-- `deny.nix`: checks dependency bans, licenses and sources against
-  [deny.toml](deny.toml).
+- `audit.nix`: checks dependencies against the RustSec advisory database, pinned as the [`inputs.advisory-db`](lynk:nix.attribute (flake.nix)) input so the check runs offline.
+- `deny.nix`: checks dependency bans, licenses and sources against [deny.toml](deny.toml).
 - `formatting.nix`: `nix fmt` and the check that everything is formatted.
-- `lynk.nix`: checks the links in the documentation and code comments,
-  as [Documentation](#documentation) describes.
+- `lynk.nix`: checks the links in the documentation and code comments, as [Documentation](#documentation) describes.
+- `mdslw.nix`: builds mdslw and `comment-fmt` and adds both to `nix fmt`.
 - `nextest.nix`: runs the tests.
-- `rust.nix`: the toolchain and crane setup shared with the other
-  modules, plus the clippy and rustdoc
-  [`checks`](lynk:nix.attribute (nix/rust.nix)).
-- `server.nix`: builds the service and runs it with
-  `nix run .#`[`server`](lynk:nix.app (nix/server.nix)).
-- `tui.nix`: builds the terminal client and runs it with
-  `nix run`, its app being the
-  [`default`](lynk:nix.app (nix/tui.nix)).
+- `rust.nix`: the toolchain and crane setup shared with the other modules, plus the clippy and rustdoc [`checks`](lynk:nix.attribute (nix/rust.nix)).
+- `server.nix`: builds the service and runs it with `nix run .#`[`server`](lynk:nix.app (nix/server.nix)).
+- `tui.nix`: builds the terminal client and runs it with `nix run`, its app being the [`default`](lynk:nix.app (nix/tui.nix)).
 <!-- /lynk -->
 
 ## Documentation
 
-Prose describes ideas, rules and reasons; it doesn't name or list parts of
-the code (crates, files, checks, commands, "see `foo`", "its three
-crates"). Where it must, it uses a link [lynk](lynk:lynk.self) checks, so
-renaming, moving, adding or removing the target fails
-[`lynk lint`](lynk:lynk.lint) (part of `nix flake check`) until the text
-is updated; a map keeps a list complete. Prefer a plain path link such as
-[deny.toml](deny.toml) in Markdown, and a `lynk:` link only where none can
-name the target. lynk's README defines the
-[link syntax](https://github.com/vE5li/lynk#link-syntax) and
-[selectors](https://github.com/vE5li/lynk#selectors).
+Prose describes ideas, rules and reasons; it doesn't name or list parts of the code (crates, files, checks, commands, "see `foo`", "its three crates").
+Where it must, it uses a link [lynk](lynk:lynk.self) checks, so renaming, moving, adding or removing the target fails [`lynk lint`](lynk:lynk.lint) (part of `nix flake check`) until the text is updated; a map keeps a list complete.
+Prefer a plain path link such as [deny.toml](deny.toml) in Markdown, and a `lynk:` link only where none can name the target.
+lynk's README defines the [link syntax](https://github.com/vE5li/lynk#link-syntax) and [selectors](https://github.com/vE5li/lynk#selectors).
 
-lynk reads Markdown and Rust comments only, so comments in other files
-describe just the file they're in. The flake's
-[`nixConfig`](lynk:nix.attribute (flake.nix)) offers lynk's binary cache.
+lynk reads Markdown and Rust comments only, so comments in other files describe just the file they're in.
+The flake's [`nixConfig`](lynk:nix.attribute (flake.nix)) offers lynk's binary cache.
 
 When changing something:
 
-- [`lynk context`](lynk:lynk.context) with a few words finds the related
-  docs and comments, linked or not.
-- [`lynk backlinks`](lynk:lynk.backlinks) lists what links to a target
-  (`lynk backlinks filesystem.file deny.toml`); update those in the same
-  change. [`lynk resolve`](lynk:lynk.resolve) follows a link.
-- `git diff HEAD | lynk affected` lists the links to changed lines;
-  reread them before committing.
+- [`lynk context`](lynk:lynk.context) with a few words finds the related docs and comments, linked or not.
+- [`lynk backlinks`](lynk:lynk.backlinks) lists what links to a target (`lynk backlinks filesystem.file deny.toml`); update those in the same change.
+  [`lynk resolve`](lynk:lynk.resolve) follows a link.
+- `git diff HEAD | lynk affected` lists the links to changed lines; reread them before committing.
 
 ## Commits
 
-A commit groups one logical change, not a point in time: fixes and review
-changes are squashed into the commit they belong to and force-pushed, so
-the history reads as a set of finished changes.
+A commit groups one logical change, not a point in time: fixes and review changes are squashed into the commit they belong to and force-pushed, so the history reads as a set of finished changes.

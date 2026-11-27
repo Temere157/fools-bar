@@ -1,5 +1,5 @@
-# Dependency bans, licenses and sources, configured in deny.toml. Advisories
-# are left to cargo-audit (see audit.nix), which works offline.
+# Dependency bans, licenses and sources, configured in deny.toml.
+# Advisories are left to cargo-audit (see audit.nix), which works offline.
 {
   perSystem =
     {

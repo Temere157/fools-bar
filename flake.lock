@@ -139,6 +139,23 @@
         "type": "github"
       }
     },
+    "mdslw": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1791441661,
+        "narHash": "sha256-SovRg29uejhkdw30cx4LAhKqlRRIgKugOQdGNBzMhco=",
+        "owner": "razziel89",
+        "repo": "mdslw",
+        "rev": "e610855b6fbe3924dd50e8156f9f9ec2d79f74c6",
+        "type": "github"
+      },
+      "original": {
+        "owner": "razziel89",
+        "ref": "0.18.0",
+        "repo": "mdslw",
+        "type": "github"
+      }
+    },
     "nixpkgs": {
       "locked": {
         "lastModified": 1793675756,
@@ -178,6 +195,7 @@
         "flake-parts": "flake-parts",
         "lynk": "lynk",
         "make-shell": "make-shell",
+        "mdslw": "mdslw",
         "nixpkgs": "nixpkgs_2",
         "rust-overlay": "rust-overlay_2",
         "treefmt-nix": "treefmt-nix"
