@@ -51,6 +51,8 @@ When changing something:
   [`lynk resolve`](lynk:lynk.resolve) follows a link.
 - `git diff HEAD | lynk affected` lists the links to changed lines; reread them before committing.
 
+Decisions and plans the code can't explain go in the [design docs](docs/design/README.md), which are kept up to date with it.
+
 ## Commits
 
 A commit groups one logical change, not a point in time: fixes and review changes are squashed into the commit they belong to and force-pushed, so the history reads as a set of finished changes.
