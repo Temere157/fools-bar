@@ -1,4 +1,9 @@
 {
+  "permissions": {
+    "allow": [
+      "Bash(git push --force-with-lease origin claude/*)"
+    ]
+  },
   "hooks": {
     "SessionStart": [
       {
