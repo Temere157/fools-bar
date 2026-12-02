@@ -5,6 +5,8 @@ Each is a living document, kept true as the project changes rather than kept as 
 
 <!-- lynk filesystem.map-entry docs/design/ -->
 - `README.md`: this guide to writing and keeping them.
+- `goals.md`: what the project is for, its scope and the questions still open.
+- `testing.md`: how the project is tested, given agents do most of the work on it.
 <!-- /lynk -->
 
 ## What goes in one
