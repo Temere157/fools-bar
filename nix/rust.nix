@@ -27,6 +27,8 @@
           fileset = lib.fileset.unions [
             (craneLib.fileset.commonCargoSources ../.)
             ../deny.toml
+            # The UI tests' snapshots.
+            (lib.fileset.fileFilter (file: file.hasExt "snap") ../crates)
           ];
         };
         pname = "fools-bar";

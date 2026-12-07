@@ -12,6 +12,7 @@ Unit tests are kept to code whose cases are too many or too fine to reach from o
 ## Seeing the UI
 
 The UI is tested with snapshots: its rendered output is committed as text, so a diff shows the agent and the reviewer what changed on screen.
+The terminal client's snapshots are its screen.
 A changed snapshot is reviewed like any other change, not accepted blindly.
 
 ## Hermetic and deterministic

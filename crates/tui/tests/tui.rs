@@ -1,0 +1,182 @@
+//! The terminal client driven by keys against a real server, its screen checked against snapshots.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use fools_bar_protocol::SessionId;
+use fools_bar_protocol::connection::Connection;
+use fools_bar_protocol::schema::{Index, MessageStatus, Session, SessionStatus};
+use fools_bar_protocol::{DocId, Replica};
+use fools_bar_server::{Clock, Config, Echo, Listener};
+use fools_bar_tui::{App, Sources, socket_candidates};
+use ratatui::Terminal;
+use ratatui::backend::TestBackend;
+use tokio_util::sync::CancellationToken;
+
+struct FixedClock;
+
+impl Clock for FixedClock {
+    fn now_ms(&self) -> i64 {
+        1_700_000_000_000
+    }
+}
+
+fn start_server(dir: &Path) -> (PathBuf, CancellationToken) {
+    let socket = dir.join("server.sock");
+    let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+    let shutdown = CancellationToken::new();
+    let config = Config {
+        state_dir: dir.join("state"),
+        provider: Box::new(Echo {
+            delay: Duration::from_secs(1),
+            word_delay: Duration::from_secs(1),
+            continues: true,
+        }),
+        clock: Box::new(FixedClock),
+    };
+    tokio::spawn(fools_bar_server::run(
+        config,
+        vec![Listener::Unix(listener)],
+        shutdown.clone(),
+    ));
+    (socket, shutdown)
+}
+
+fn app() -> App {
+    let mut next = 0u8;
+    App::new(Sources {
+        session_id: Box::new(move || {
+            next += 1;
+            SessionId::from_bytes([next; 16])
+        }),
+        now_ms: Box::new(|| 1_700_000_000_000),
+    })
+}
+
+struct Harness {
+    app: App,
+    connection: Connection,
+}
+
+impl Harness {
+    async fn connect(socket: &Path) -> Self {
+        let mut app = app();
+        let connection = Connection::connect(socket, &mut app.replica).await.unwrap();
+        app.set_connected(true);
+        let mut harness = Self { app, connection };
+        harness
+            .pump_until(|r| r.loaded(&DocId::Index).then_some(()))
+            .await;
+        harness
+    }
+
+    async fn keys(&mut self, keys: &str) {
+        for c in keys.chars() {
+            self.key(KeyCode::Char(c)).await;
+        }
+    }
+
+    async fn key(&mut self, code: KeyCode) {
+        self.app.key(KeyEvent::new(code, KeyModifiers::NONE));
+        self.connection.send(&mut self.app.replica).await.unwrap();
+    }
+
+    async fn pump_until<T>(&mut self, mut f: impl FnMut(&Replica) -> Option<T>) -> T {
+        loop {
+            if let Some(found) = f(&self.app.replica) {
+                return found;
+            }
+            let message =
+                tokio::time::timeout(Duration::from_secs(600), self.connection.next_message())
+                    .await
+                    .expect("timed out waiting on the server")
+                    .unwrap();
+            self.app.replica.receive(message).unwrap();
+            self.connection.send(&mut self.app.replica).await.unwrap();
+        }
+    }
+
+    /// Waits until the first session's reply reads `text`, with `status`.
+    async fn reply_is(&mut self, text: &str, status: MessageStatus) {
+        let doc = DocId::Session(SessionId::from_bytes([1; 16]));
+        self.pump_until(|r| {
+            let session = Session::read(r.doc(&doc)?).ok()?;
+            let reply = session.messages.get(1)?;
+            (reply.text == text && reply.status == status).then_some(())
+        })
+        .await;
+    }
+
+    fn screen(&self) -> TestBackend {
+        let mut terminal = Terminal::new(TestBackend::new(50, 12)).unwrap();
+        terminal.draw(|frame| self.app.draw(frame)).unwrap();
+        terminal.backend().clone()
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn starts_with_no_sessions() {
+    let dir = tempfile::tempdir().unwrap();
+    let (socket, shutdown) = start_server(dir.path());
+    let harness = Harness::connect(&socket).await;
+    insta::assert_snapshot!(harness.screen());
+    shutdown.cancel();
+}
+
+#[tokio::test(start_paused = true)]
+async fn shows_a_reply_as_it_streams_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let (socket, shutdown) = start_server(dir.path());
+    let mut harness = Harness::connect(&socket).await;
+
+    harness.keys("n").await;
+    harness.keys("greeting").await;
+    insta::assert_snapshot!("new_session", harness.screen());
+    harness.key(KeyCode::Enter).await;
+    harness.keys("hello brave new world").await;
+    harness.key(KeyCode::Enter).await;
+
+    harness
+        .reply_is("hello brave ", MessageStatus::Streaming)
+        .await;
+    insta::assert_snapshot!("streaming", harness.screen());
+
+    harness
+        .reply_is("hello brave new world", MessageStatus::Complete)
+        .await;
+    insta::assert_snapshot!("complete", harness.screen());
+
+    harness.key(KeyCode::Esc).await;
+    harness
+        .pump_until(|r| {
+            let index = Index::read(r.doc(&DocId::Index)?).ok()?;
+            (index.sessions.first()?.status == SessionStatus::Idle).then_some(())
+        })
+        .await;
+    insta::assert_snapshot!("listed", harness.screen());
+    shutdown.cancel();
+}
+
+#[test]
+fn shows_when_disconnected() {
+    let app = app();
+    let mut terminal = Terminal::new(TestBackend::new(50, 6)).unwrap();
+    terminal.draw(|frame| app.draw(frame)).unwrap();
+    insta::assert_snapshot!(terminal.backend());
+}
+
+#[test]
+fn looks_for_the_user_instance_before_the_system_one() {
+    assert_eq!(
+        socket_candidates("work", Some(Path::new("/run/user/1000"))),
+        [
+            PathBuf::from("/run/user/1000/fools-bar/work.sock"),
+            PathBuf::from("/run/fools-bar/work.sock"),
+        ]
+    );
+    assert_eq!(
+        socket_candidates("default", None),
+        [PathBuf::from("/run/fools-bar/default.sock")]
+    );
+}

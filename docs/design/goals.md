@@ -8,7 +8,7 @@ Agents come in various kinds with different capabilities, coding being only one 
 - One user.
   There are no accounts, no sharing between people and no multi-tenancy.
 - Access control is handled outside the project.
-  The server binds only to localhost and doesn't authenticate clients; reaching it from elsewhere goes through a proxy that does.
+  The server listens only on the sockets systemd hands it and doesn't authenticate clients; reaching it from elsewhere goes through a proxy that does.
 - Sessions are independent: each has its own conversation and work, and runs unaffected by the others.
   Tools for sessions to communicate are likely to come later, so nothing should rely on a session never learning of another, but none exist yet.
 - A personal project: likely published as open source, but not open to contributions.
@@ -23,9 +23,7 @@ They are what the project is about, so they are shaped by its needs rather than 
 
 ## Open questions
 
-These are left until code needs them:
+These are left until code needs them; [sessions](sessions.md) settles how clients reach the server and how sessions are kept.
 
-- The transport between clients and the server.
-- How sessions are persisted.
 - Where an agent does its work, and how its tools are isolated.
 - Which model providers come first, and where their credentials come from.

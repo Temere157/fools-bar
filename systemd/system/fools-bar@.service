@@ -1,0 +1,36 @@
+# One instance of the server, run as an isolated system service, started by its socket.
+# Enabling it too starts it at boot, so sessions left running carry on without waiting for a client to connect.
+[Unit]
+Description=fools-bar server (%i)
+Requires=fools-bar@%i.socket
+After=fools-bar@%i.socket
+
+[Service]
+ExecStart=@server@
+StateDirectory=fools-bar/%i
+Restart=on-failure
+
+DynamicUser=yes
+CapabilityBoundingSet=
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+NoNewPrivileges=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHome=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectSystem=strict
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+
+[Install]
+WantedBy=multi-user.target
+DefaultInstance=default

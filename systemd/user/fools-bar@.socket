@@ -1,0 +1,12 @@
+# The socket of one instance of the server, run as the user; the TUI finds it at $XDG_RUNTIME_DIR/fools-bar/<instance>.sock.
+[Unit]
+Description=fools-bar server socket (%i)
+
+[Socket]
+ListenStream=%t/fools-bar/%i.sock
+SocketMode=0600
+DirectoryMode=0700
+
+[Install]
+WantedBy=sockets.target
+DefaultInstance=default
