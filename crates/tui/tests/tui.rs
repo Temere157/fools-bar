@@ -28,6 +28,7 @@ fn start_server(dir: &Path) -> (PathBuf, CancellationToken) {
     let shutdown = CancellationToken::new();
     let config = Config {
         state_dir: dir.join("state"),
+        web_root: None,
         provider: Box::new(Echo {
             delay: Duration::from_secs(1),
             word_delay: Duration::from_secs(1),

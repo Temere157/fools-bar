@@ -21,6 +21,10 @@ struct Args {
     #[arg(long, env = "STATE_DIRECTORY", value_delimiter = ':')]
     state_directory: Vec<PathBuf>,
 
+    /// The web UI's files, served at `/`.
+    #[arg(long, env = "FOOLS_BAR_WEB_ROOT")]
+    web_root: Option<PathBuf>,
+
     /// How long the echo provider waits before replying, in milliseconds.
     #[arg(long, default_value_t = 1000)]
     echo_delay_ms: u64,
@@ -77,6 +81,7 @@ async fn run() -> anyhow::Result<()> {
 
     let config = Config {
         state_dir,
+        web_root: args.web_root,
         provider: Box::new(Echo {
             delay: Duration::from_millis(args.echo_delay_ms),
             word_delay: Duration::from_millis(args.echo_word_delay_ms),

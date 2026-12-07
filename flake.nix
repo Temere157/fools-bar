@@ -45,6 +45,7 @@
         ./nix/rust.nix
         ./nix/server.nix
         ./nix/tui.nix
+        ./nix/web.nix
         ./nix/nextest.nix
         ./nix/audit.nix
         ./nix/deny.nix

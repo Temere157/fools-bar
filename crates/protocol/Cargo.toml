@@ -20,5 +20,9 @@ tokio-tungstenite = { version = "0.28", default-features = false, features = [
 # A connection to the server over its Unix socket, for clients running on tokio.
 tokio = ["dep:futures", "dep:tokio", "dep:tokio-tungstenite"]
 
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+automerge = { version = "0.12", features = ["wasm"] }
+getrandom = { version = "0.4", features = ["wasm_js"] }
+
 [lints]
 workspace = true

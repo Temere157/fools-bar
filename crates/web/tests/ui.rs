@@ -1,0 +1,154 @@
+//! The web UI's components against a real server, rendered to HTML.
+//!
+//! The browser's WebSocket is swapped for a native connection; the components and the client state they read are the same ones the browser runs.
+
+use std::path::Path;
+use std::time::Duration;
+
+use fools_bar_protocol::connection::Connection;
+use fools_bar_protocol::schema::{Index, MessageStatus, Session, SessionStatus};
+use fools_bar_protocol::{DocId, Replica, SessionId};
+use fools_bar_server::{Clock, Config, Echo, Listener};
+use fools_bar_web::{App, Client, SessionView, Sources};
+use leptos::prelude::*;
+use tokio_util::sync::CancellationToken;
+
+struct FixedClock;
+
+impl Clock for FixedClock {
+    fn now_ms(&self) -> i64 {
+        1_700_000_000_000
+    }
+}
+
+fn start_server(dir: &Path) -> CancellationToken {
+    let listener = tokio::net::UnixListener::bind(dir.join("server.sock")).unwrap();
+    let shutdown = CancellationToken::new();
+    let config = Config {
+        state_dir: dir.join("state"),
+        web_root: None,
+        provider: Box::new(Echo {
+            delay: Duration::from_secs(1),
+            word_delay: Duration::from_secs(1),
+            continues: true,
+        }),
+        clock: Box::new(FixedClock),
+    };
+    tokio::spawn(fools_bar_server::run(
+        config,
+        vec![Listener::Unix(listener)],
+        shutdown.clone(),
+    ));
+    shutdown
+}
+
+struct Harness {
+    owner: Owner,
+    client: Client,
+    connection: Connection,
+}
+
+impl Harness {
+    async fn connect(dir: &Path) -> Self {
+        let owner = Owner::new();
+        let client = owner.with(|| {
+            let mut next = 0u8;
+            let client = Client::new(Sources {
+                session_id: Box::new(move || {
+                    next += 1;
+                    SessionId::from_bytes([next; 16])
+                }),
+                now_ms: Box::new(|| 1_700_000_000_000),
+            });
+            provide_context(client);
+            client
+        });
+        let mut replica = Replica::new();
+        let connection = Connection::connect(&dir.join("server.sock"), &mut replica)
+            .await
+            .unwrap();
+        client.update(Replica::reset);
+        client.connected.set(true);
+        let mut harness = Self {
+            owner,
+            client,
+            connection,
+        };
+        harness.flush().await;
+        harness
+            .pump_until(|r| r.loaded(&DocId::Index).then_some(()))
+            .await;
+        harness
+    }
+
+    /// Sends what the client queued, as the browser's socket would.
+    async fn flush(&mut self) {
+        let messages = self.client.update(Replica::take_outgoing);
+        self.connection.send_messages(messages).await.unwrap();
+    }
+
+    async fn pump_until<T>(&mut self, mut f: impl FnMut(&Replica) -> Option<T>) -> T {
+        loop {
+            if let Some(found) = self.client.with(&mut f) {
+                return found;
+            }
+            let message =
+                tokio::time::timeout(Duration::from_secs(600), self.connection.next_message())
+                    .await
+                    .expect("timed out waiting on the server")
+                    .unwrap();
+            self.client.receive(message);
+            self.flush().await;
+        }
+    }
+
+    fn render(&self, view: impl FnOnce() -> AnyView) -> String {
+        let html = self.owner.with(|| view().to_html());
+        html.replace("><", ">\n<")
+    }
+}
+
+fn reply(r: &Replica, id: &SessionId) -> Option<(String, MessageStatus)> {
+    let session = Session::read(r.doc(&DocId::Session(id.clone()))?).ok()?;
+    let reply = session.messages.get(1)?;
+    Some((reply.text.clone(), reply.status))
+}
+
+#[tokio::test(start_paused = true)]
+async fn shows_a_session_as_its_reply_streams_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let shutdown = start_server(dir.path());
+    let mut harness = Harness::connect(dir.path()).await;
+
+    let id = harness.client.create_session("greeting");
+    harness.client.open(&id);
+    harness.flush().await;
+    harness
+        .pump_until(|r| r.loaded(&DocId::Session(id.clone())).then_some(()))
+        .await;
+    harness.client.post(&id, "hello brave new world");
+    harness.flush().await;
+
+    harness
+        .pump_until(|r| {
+            (reply(r, &id)? == ("hello brave ".into(), MessageStatus::Streaming)).then_some(())
+        })
+        .await;
+    let view_id = id.clone();
+    insta::assert_snapshot!(
+        "streaming",
+        harness.render(move || view! { <SessionView id=view_id/> }.into_any())
+    );
+
+    harness
+        .pump_until(|r| (reply(r, &id)?.1 == MessageStatus::Complete).then_some(()))
+        .await;
+    harness
+        .pump_until(|r| {
+            let index = Index::read(r.doc(&DocId::Index)?).ok()?;
+            (index.get(&id)?.status == SessionStatus::Idle).then_some(())
+        })
+        .await;
+    insta::assert_snapshot!("app", harness.render(|| view! { <App/> }.into_any()));
+    shutdown.cancel();
+}

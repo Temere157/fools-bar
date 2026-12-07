@@ -17,7 +17,7 @@ The documents would merge either way; the split is a convention, not enforced.
 Two replicas that each create the same document would otherwise give it two sets of root objects, and the merge would keep one set and hide whatever was written into the other.
 So every replica creates a document with the same first change, written by a fixed actor with a fixed timestamp, which makes the copies identical and lets them merge into one.
 
-Automerge was chosen over Yrs for its JSON-like model, which fits messages with fields, and because it compiles to WebAssembly, so a web UI in the browser can run the same Rust code as everything else.
+Automerge was chosen over Yrs for its JSON-like model, which fits messages with fields, and because it compiles to WebAssembly, so the browser runs the same Rust code as everything else.
 
 ## Sync
 
@@ -64,7 +64,18 @@ Enabling the service as well as the socket starts it at boot or login, so they c
 The server doesn't exit when idle.
 
 The terminal client connects to the user instance's socket if there is one, and otherwise to the system instance's.
-A web UI is to be reached through a reverse proxy, which forwards to the same socket and handles access control, as the [goals](goals.md) require.
+The web UI is reached through a reverse proxy, which forwards to the same socket and handles access control, as the [goals](goals.md) require.
+The server serves the web UI itself, and the page refers to everything by relative path, so a proxy can serve it under any path.
+
+## The web UI
+
+The web UI is written in Rust with Leptos and runs as WebAssembly.
+Leptos updates the DOM through fine-grained reactivity: a change edits only the nodes that depend on it, so a streaming reply changes one text node per piece.
+Yew and Dioxus were turned down because they diff a virtual DOM instead, and Sycamore, which works like Leptos, has fewer people working on it.
+
+It shares the client's copies of the documents and its sync with the terminal client, so the two behave alike.
+Its components are tested by rendering them to HTML in native tests, against a real server.
+A browser test also runs the built bundle in headless Chromium against the packaged server, and kills the server partway through a reply to check that the page reconnects and the reply finishes.
 
 ## Still to do
 

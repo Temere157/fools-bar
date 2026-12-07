@@ -44,6 +44,7 @@ impl TestServer {
         let shutdown = CancellationToken::new();
         let config = Config {
             state_dir: dir.join("state"),
+            web_root: None,
             provider: Box::new(provider),
             clock: Box::new(FixedClock),
         };

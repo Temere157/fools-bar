@@ -5,6 +5,7 @@
 - `protocol`: the documents the server and its clients share, and the messages that keep them in sync.
 - `server`: the service, run with `nix run .#`[`server`](lynk:nix.app (nix/server.nix)).
 - `tui`: the terminal client, run with `nix run`, its app being the [`default`](lynk:nix.app (nix/tui.nix)).
+- `web`: the web UI, served by the server.
 <!-- /lynk -->
 
 Building, checking and documenting it is described in [CONTRIBUTING.md](CONTRIBUTING.md).

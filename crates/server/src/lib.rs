@@ -20,12 +20,15 @@ use fools_bar_protocol::wire::SYNC_PATH;
 use tokio::net::{TcpListener, UnixListener};
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
+use tower_http::services::ServeDir;
 
 pub use provider::{Echo, Provider, Resume, Turn};
 
 pub struct Config {
     /// Where the documents are kept.
     pub state_dir: PathBuf,
+    /// The web UI's files, served at `/`.
+    pub web_root: Option<PathBuf>,
     pub provider: Box<dyn Provider>,
     pub clock: Box<dyn Clock>,
 }
@@ -66,15 +69,19 @@ pub async fn run(
     shutdown: CancellationToken,
 ) -> anyhow::Result<()> {
     let store = Arc::new(store::Store::new(&config.state_dir)?);
+    let web_root = config.web_root.clone();
     let config = Arc::new(config);
 
-    let router = Router::new()
+    let mut router = Router::new()
         .route(SYNC_PATH, get(sync_socket))
-        .route("/health", get(|| async { "ok" }))
-        .with_state(AppState {
-            store: store.clone(),
-            shutdown: shutdown.clone(),
-        });
+        .route("/health", get(|| async { "ok" }));
+    if let Some(root) = web_root {
+        router = router.fallback_service(ServeDir::new(root));
+    }
+    let router = router.with_state(AppState {
+        store: store.clone(),
+        shutdown: shutdown.clone(),
+    });
 
     let mut tasks = JoinSet::new();
     tasks.spawn(sessions::supervise(store, config, shutdown.clone()));

@@ -24,14 +24,16 @@ The flake is split by area, each module adding its packages, checks and devshell
 
 <!-- lynk filesystem.map-entry nix/ -->
 - `audit.nix`: checks dependencies against the RustSec advisory database, pinned as the [`inputs.advisory-db`](lynk:nix.attribute (flake.nix)) input so the check runs offline.
+- `browser-test.py`: the browser test the `web.nix` check runs.
 - `deny.nix`: checks dependency bans, licenses and sources against [deny.toml](deny.toml).
 - `formatting.nix`: `nix fmt` and the check that everything is formatted.
 - `lynk.nix`: checks the links in the documentation and code comments, as [Documentation](#documentation) describes.
 - `mdslw.nix`: builds mdslw and `comment-fmt` and adds both to `nix fmt`.
 - `nextest.nix`: runs the tests.
 - `rust.nix`: the toolchain and crane setup shared with the other modules, plus the clippy and rustdoc [`checks`](lynk:nix.attribute (nix/rust.nix)).
-- `server.nix`: builds the service, with its systemd units, and runs it with `nix run .#`[`server`](lynk:nix.app (nix/server.nix)).
+- `server.nix`: builds the service, with its systemd units and the web UI, and runs it with `nix run .#`[`server`](lynk:nix.app (nix/server.nix)).
 - `tui.nix`: builds the terminal client and runs it with `nix run`, its app being the [`default`](lynk:nix.app (nix/tui.nix)).
+- `web.nix`: builds the web UI for the browser, and checks it in headless Chromium against the server.
 <!-- /lynk -->
 
 ## Running it
@@ -47,6 +49,8 @@ During development either of these runs an instance named `dev`, and `nix run . 
     --setenv=STATE_DIRECTORY=$HOME/.local/state/fools-bar/dev \
     $(nix build --print-out-paths .#server)/bin/fools-bar-server
   ```
+
+  `--listen 127.0.0.1:8080` instead serves the web UI at <http://127.0.0.1:8080/>.
 
 - As transient user units, sandboxed like the installed ones; `systemctl --user stop fools-bar-dev.socket fools-bar-dev.service` stops them:
 

@@ -1,0 +1,192 @@
+//! The components.
+
+use fools_bar_protocol::SessionId;
+use fools_bar_protocol::schema::{MessageStatus, Role, Session, SessionStatus};
+use leptos::prelude::*;
+
+use crate::Client;
+
+#[component]
+pub fn App() -> impl IntoView {
+    let selected = RwSignal::new(None::<SessionId>);
+    view! {
+        <div class="app">
+            <aside>
+                <Sessions selected/>
+            </aside>
+            <main>
+                {move || match selected.get() {
+                    Some(id) => view! { <SessionView id/> }.into_any(),
+                    None => view! { <p class="placeholder">"Pick a session or start one."</p> }.into_any(),
+                }}
+            </main>
+            <ConnectionStatus/>
+        </div>
+    }
+}
+
+#[component]
+fn ConnectionStatus() -> impl IntoView {
+    let client = expect_context::<Client>();
+    view! {
+        <footer class="status" class:disconnected=move || !client.connected.get()>
+            {move || if client.connected.get() { "connected" } else { "disconnected" }}
+        </footer>
+    }
+}
+
+#[component]
+fn Sessions(selected: RwSignal<Option<SessionId>>) -> impl IntoView {
+    let client = expect_context::<Client>();
+    let index = Memo::new(move |_| client.index());
+    let title = RwSignal::new(String::new());
+    let create = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        let text = title.get_untracked();
+        let text = if text.trim().is_empty() {
+            "untitled".to_owned()
+        } else {
+            text
+        };
+        let id = client.create_session(&text);
+        title.set(String::new());
+        selected.set(Some(id));
+    };
+    view! {
+        <nav>
+            <h2>"Sessions"</h2>
+            <ul class="sessions">
+                <For
+                    each=move || index.with(|i| i.sessions.iter().map(|e| e.id.clone()).collect::<Vec<_>>())
+                    key=SessionId::clone
+                    children=move |id| {
+                        let entry = Memo::new({
+                            let id = id.clone();
+                            move |_| index.with(|i| i.get(&id).cloned())
+                        });
+                        let is_selected = {
+                            let id = id.clone();
+                            move || selected.with(|s| s.as_ref() == Some(&id))
+                        };
+                        let running = move || {
+                            entry.with(|e| e.as_ref().is_some_and(|e| e.status == SessionStatus::Running))
+                        };
+                        view! {
+                            <li
+                                class:selected=is_selected
+                                class:running=running
+                                on:click=move |_| selected.set(Some(id.clone()))
+                            >
+                                {move || entry.with(|e| e.as_ref().map(|e| e.title.clone()))}
+                            </li>
+                        }
+                    }
+                />
+            </ul>
+            <form class="new-session" on:submit=create>
+                <input type="text" placeholder="New session title" bind:value=title/>
+                <button type="submit">"Start"</button>
+            </form>
+        </nav>
+    }
+}
+
+/// One session: its messages, and a box to post a new one.
+#[component]
+pub fn SessionView(id: SessionId) -> impl IntoView {
+    let client = expect_context::<Client>();
+    client.open(&id);
+    on_cleanup({
+        let id = id.clone();
+        move || client.close(&id)
+    });
+
+    let session = Memo::new({
+        let id = id.clone();
+        move |_| client.session(&id)
+    });
+    let title = Memo::new({
+        let id = id.clone();
+        move |_| {
+            client
+                .index()
+                .get(&id)
+                .map(|e| e.title.clone())
+                .unwrap_or_default()
+        }
+    });
+    let message_ids = Memo::new(move |_| {
+        session.with(|s| {
+            s.as_ref()
+                .map(|s| s.messages.iter().map(|m| m.id.clone()).collect::<Vec<_>>())
+                .unwrap_or_default()
+        })
+    });
+
+    let draft = RwSignal::new(String::new());
+    let post = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        let text = draft.get_untracked();
+        if !text.trim().is_empty() {
+            client.post(&id, &text);
+            draft.set(String::new());
+        }
+    };
+
+    view! {
+        <section class="session">
+            <h2>{title}</h2>
+            <Show
+                when=move || session.with(Option::is_some)
+                fallback=|| view! { <p class="placeholder">"Loading…"</p> }
+            >
+                <ol class="messages">
+                    <For
+                        each=move || message_ids.get()
+                        key=String::clone
+                        children=move |message_id| view! { <MessageRow session message_id/> }
+                    />
+                </ol>
+            </Show>
+            <form class="post" on:submit=post>
+                <input type="text" placeholder="Message" bind:value=draft/>
+                <button type="submit">"Send"</button>
+            </form>
+        </section>
+    }
+}
+
+/// A message, rerendering only the parts of it that change.
+#[component]
+fn MessageRow(session: Memo<Option<Session>>, message_id: String) -> impl IntoView {
+    let message = Memo::new(move |_| {
+        session.with(|s| {
+            s.as_ref()?
+                .messages
+                .iter()
+                .find(|m| m.id == message_id)
+                .cloned()
+        })
+    });
+    let role = move || message.with(|m| m.as_ref().map(|m| m.role));
+    let status = Memo::new(move |_| message.with(|m| m.as_ref().map(|m| m.status)));
+    let text = Memo::new(move |_| message.with(|m| m.as_ref().map(|m| m.text.clone())));
+    view! {
+        <li
+            class="message"
+            class:user=move || role() == Some(Role::User)
+            class:assistant=move || role() == Some(Role::Assistant)
+            class:streaming=move || status.get() == Some(MessageStatus::Streaming)
+            class:interrupted=move || status.get() == Some(MessageStatus::Interrupted)
+        >
+            <span class="who">
+                {move || match role() {
+                    Some(Role::User) => "you",
+                    Some(Role::Assistant) => "echo",
+                    None => "",
+                }}
+            </span>
+            <span class="text">{move || text.get().unwrap_or_default()}</span>
+        </li>
+    }
+}
