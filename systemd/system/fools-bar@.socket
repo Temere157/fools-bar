@@ -1,0 +1,13 @@
+# The socket of one instance of the server, run as a system service; the TUI finds it at /run/fools-bar/<instance>.sock.
+# Only root can connect until a drop-in sets SocketUser= to the one user it serves.
+[Unit]
+Description=fools-bar server socket (%i)
+
+[Socket]
+ListenStream=/run/fools-bar/%i.sock
+SocketMode=0600
+DirectoryMode=0755
+
+[Install]
+WantedBy=sockets.target
+DefaultInstance=default

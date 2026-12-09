@@ -16,6 +16,8 @@
             "rust-src"
             "rust-analyzer"
           ];
+          # The web UI runs in the browser.
+          targets = [ "wasm32-unknown-unknown" ];
         }
       );
 
@@ -27,6 +29,9 @@
           fileset = lib.fileset.unions [
             (craneLib.fileset.commonCargoSources ../.)
             ../deny.toml
+            ../crates/web/static
+            # The UI tests' snapshots.
+            (lib.fileset.fileFilter (file: file.hasExt "snap") ../crates)
           ];
         };
         pname = "fools-bar";

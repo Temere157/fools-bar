@@ -1,0 +1,183 @@
+//! Running a server in-process and talking to it the way a client does.
+
+#![allow(dead_code)]
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use fools_bar_protocol::connection::Connection;
+use fools_bar_protocol::schema::{self, Index, MessageStatus, Role, Session};
+use fools_bar_protocol::{DocId, Replica, SessionId};
+use fools_bar_server::{Clock, Config, Echo, Listener};
+use tokio::net::UnixListener;
+use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
+
+pub struct FixedClock;
+
+impl Clock for FixedClock {
+    fn now_ms(&self) -> i64 {
+        1_700_000_000_000
+    }
+}
+
+pub fn echo(continues: bool) -> Echo {
+    Echo {
+        delay: Duration::from_secs(1),
+        word_delay: Duration::from_secs(1),
+        continues,
+    }
+}
+
+pub struct TestServer {
+    pub socket: PathBuf,
+    shutdown: CancellationToken,
+    task: JoinHandle<anyhow::Result<()>>,
+}
+
+impl TestServer {
+    /// Starts a server keeping its state in `dir`, listening on a socket there.
+    pub fn start(dir: &Path, provider: Echo) -> Self {
+        let socket = dir.join("server.sock");
+        let _ = std::fs::remove_file(&socket);
+        let listener = UnixListener::bind(&socket).unwrap();
+        let shutdown = CancellationToken::new();
+        let config = Config {
+            state_dir: dir.join("state"),
+            web_root: None,
+            provider: Box::new(provider),
+            clock: Box::new(FixedClock),
+        };
+        let task = tokio::spawn(fools_bar_server::run(
+            config,
+            vec![Listener::Unix(listener)],
+            shutdown.clone(),
+        ));
+        Self {
+            socket,
+            shutdown,
+            task,
+        }
+    }
+
+    /// Shuts the server down as SIGTERM does, waiting for it to finish.
+    pub async fn stop(self) {
+        self.shutdown.cancel();
+        self.task.await.unwrap().unwrap();
+    }
+}
+
+pub struct Client {
+    pub replica: Replica,
+    connection: Connection,
+}
+
+impl Client {
+    pub async fn connect(socket: &Path) -> Self {
+        let mut replica = Replica::new();
+        replica.open(DocId::Index);
+        let connection = Connection::connect(socket, &mut replica).await.unwrap();
+        let mut client = Self {
+            replica,
+            connection,
+        };
+        client
+            .wait_for(|r| r.loaded(&DocId::Index).then_some(()))
+            .await;
+        client
+    }
+
+    /// Exchanges messages with the server until `f` returns something.
+    pub async fn wait_for<T>(&mut self, mut f: impl FnMut(&Replica) -> Option<T>) -> T {
+        loop {
+            if let Some(found) = f(&self.replica) {
+                return found;
+            }
+            let message =
+                tokio::time::timeout(Duration::from_secs(600), self.connection.next_message())
+                    .await
+                    .expect("timed out waiting on the server")
+                    .unwrap();
+            self.replica.receive(message).unwrap();
+            self.connection.send(&mut self.replica).await.unwrap();
+        }
+    }
+
+    /// Connects again after losing the server, keeping the documents.
+    pub async fn reconnect(&mut self, socket: &Path) {
+        self.connection = Connection::connect(socket, &mut self.replica)
+            .await
+            .unwrap();
+    }
+
+    pub async fn flush(&mut self) {
+        self.connection.send(&mut self.replica).await.unwrap();
+    }
+
+    pub async fn create_session(&mut self, n: u8, title: &str) -> SessionId {
+        let id = SessionId::from_bytes([n; 16]);
+        self.replica.open(DocId::Session(id.clone()));
+        self.replica.change(&DocId::Index, |tx| {
+            schema::add_session(tx, &id, title, FixedClock.now_ms())
+        });
+        self.flush().await;
+        id
+    }
+
+    pub async fn open(&mut self, id: &SessionId) {
+        let doc = DocId::Session(id.clone());
+        self.replica.open(doc.clone());
+        self.flush().await;
+        self.wait_for(|r| r.loaded(&doc).then_some(())).await;
+    }
+
+    pub async fn post(&mut self, id: &SessionId, message_id: &str, text: &str) {
+        self.replica.change(&DocId::Session(id.clone()), |tx| {
+            schema::push_message(
+                tx,
+                message_id,
+                Role::User,
+                text,
+                MessageStatus::Complete,
+                FixedClock.now_ms(),
+            )
+        });
+        self.flush().await;
+    }
+
+    pub fn session(&self, id: &SessionId) -> Session {
+        Session::read(self.replica.doc(&DocId::Session(id.clone())).unwrap()).unwrap()
+    }
+
+    pub fn index(&self) -> Index {
+        Index::read(self.replica.doc(&DocId::Index).unwrap()).unwrap()
+    }
+
+    /// Exchanges messages with the server until `f` returns something for the session.
+    pub async fn wait_session<T>(
+        &mut self,
+        id: &SessionId,
+        mut f: impl FnMut(&Session) -> Option<T>,
+    ) -> T {
+        let doc = DocId::Session(id.clone());
+        self.wait_for(|r| f(&Session::read(r.doc(&doc)?).ok()?))
+            .await
+    }
+
+    /// Waits until the session's last message is a complete reply, and returns the session's messages as (role, status, text).
+    pub async fn wait_idle(&mut self, id: &SessionId) -> Vec<(Role, MessageStatus, String)> {
+        let doc = DocId::Session(id.clone());
+        self.wait_for(|r| {
+            let session = Session::read(r.doc(&doc)?).ok()?;
+            let last = session.messages.last()?;
+            (last.role == Role::Assistant && last.status == MessageStatus::Complete).then(|| {
+                session
+                    .messages
+                    .iter()
+                    .map(|m| (m.role, m.status, m.text.clone()))
+                    .collect()
+            })
+        })
+        .await
+    }
+}

@@ -1,0 +1,354 @@
+//! The terminal client: a list of sessions, and a view of one where you post messages and watch the replies arrive.
+//!
+//! [`App`] holds what's on screen and the client's copies of the documents, and does no I/O, so tests drive it with keys and render it to text; [`run`] connects it to the terminal and the server.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use crossterm::event::{Event, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use fools_bar_protocol::connection::{self, Connection};
+use fools_bar_protocol::schema::{self, Index, MessageStatus, Role, Session, SessionStatus};
+use fools_bar_protocol::wire::ServerMessage;
+use fools_bar_protocol::{DocId, Replica, SessionId};
+use futures::StreamExt;
+use ratatui::layout::{Constraint, Layout};
+use ratatui::style::{Modifier, Style, Stylize};
+use ratatui::text::{Line, Span, Text};
+use ratatui::widgets::{Block, List, ListItem, ListState, Paragraph, Wrap};
+use ratatui::{DefaultTerminal, Frame};
+
+/// The sockets to try for an instance, in order: the user's service, then the system's.
+pub fn socket_candidates(instance: &str, runtime_dir: Option<&Path>) -> Vec<PathBuf> {
+    let name = format!("fools-bar/{instance}.sock");
+    runtime_dir
+        .map(|dir| dir.join(&name))
+        .into_iter()
+        .chain([Path::new("/run").join(&name)])
+        .collect()
+}
+
+/// Supplies what would otherwise make the client's output differ between runs.
+pub struct Sources {
+    pub session_id: Box<dyn FnMut() -> SessionId>,
+    pub now_ms: Box<dyn FnMut() -> i64>,
+}
+
+impl Default for Sources {
+    fn default() -> Self {
+        Self {
+            session_id: Box::new(SessionId::random),
+            now_ms: Box::new(|| {
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_millis() as i64)
+            }),
+        }
+    }
+}
+
+enum Screen {
+    Sessions { selected: usize },
+    NewSession,
+    Session { id: SessionId },
+}
+
+pub struct App {
+    pub replica: Replica,
+    screen: Screen,
+    input: String,
+    connected: bool,
+    quit: bool,
+    sources: Sources,
+}
+
+impl App {
+    pub fn new(sources: Sources) -> Self {
+        let mut replica = Replica::new();
+        replica.open(DocId::Index);
+        Self {
+            replica,
+            screen: Screen::Sessions { selected: 0 },
+            input: String::new(),
+            connected: false,
+            quit: false,
+            sources,
+        }
+    }
+
+    pub fn should_quit(&self) -> bool {
+        self.quit
+    }
+
+    pub fn set_connected(&mut self, connected: bool) {
+        self.connected = connected;
+    }
+
+    fn index(&self) -> Index {
+        self.replica
+            .doc(&DocId::Index)
+            .and_then(|doc| Index::read(doc).ok())
+            .unwrap_or(Index {
+                sessions: Vec::new(),
+            })
+    }
+
+    fn open_session(&mut self, id: SessionId) {
+        self.replica.open(DocId::Session(id.clone()));
+        self.input.clear();
+        self.screen = Screen::Session { id };
+    }
+
+    pub fn key(&mut self, key: KeyEvent) {
+        if key.kind == KeyEventKind::Release {
+            return;
+        }
+        if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
+            self.quit = true;
+            return;
+        }
+        let index = self.index();
+        match &mut self.screen {
+            Screen::Sessions { selected } => {
+                let count = index.sessions.len();
+                match key.code {
+                    KeyCode::Char('q') => self.quit = true,
+                    KeyCode::Char('n') => {
+                        self.input.clear();
+                        self.screen = Screen::NewSession;
+                    }
+                    KeyCode::Up | KeyCode::Char('k') => *selected = selected.saturating_sub(1),
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        *selected = (*selected + 1).min(count.saturating_sub(1));
+                    }
+                    KeyCode::Enter => {
+                        if let Some(entry) = index.sessions.get(*selected) {
+                            self.open_session(entry.id.clone());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Screen::NewSession => match key.code {
+                KeyCode::Esc => self.screen = Screen::Sessions { selected: 0 },
+                KeyCode::Enter => {
+                    let id = (self.sources.session_id)();
+                    let now = (self.sources.now_ms)();
+                    let title = std::mem::take(&mut self.input);
+                    let title = if title.trim().is_empty() {
+                        "untitled".to_owned()
+                    } else {
+                        title
+                    };
+                    self.replica.change(&DocId::Index, |tx| {
+                        schema::add_session(tx, &id, &title, now);
+                    });
+                    self.open_session(id);
+                }
+                _ => edit(&mut self.input, key),
+            },
+            Screen::Session { id } => match key.code {
+                KeyCode::Esc => {
+                    let doc = DocId::Session(id.clone());
+                    let selected = index.sessions.iter().position(|e| &e.id == id).unwrap_or(0);
+                    self.replica.close(&doc);
+                    self.input.clear();
+                    self.screen = Screen::Sessions { selected };
+                }
+                KeyCode::Enter if !self.input.trim().is_empty() => {
+                    let text = std::mem::take(&mut self.input);
+                    let now = (self.sources.now_ms)();
+                    self.replica.change(&DocId::Session(id.clone()), |tx| {
+                        schema::push_message(
+                            tx,
+                            &schema::new_message_id(),
+                            Role::User,
+                            &text,
+                            MessageStatus::Complete,
+                            now,
+                        );
+                    });
+                }
+                _ => edit(&mut self.input, key),
+            },
+        }
+    }
+
+    pub fn draw(&self, frame: &mut Frame) {
+        let input_title = match &self.screen {
+            Screen::Sessions { .. } => None,
+            Screen::NewSession => Some("title"),
+            Screen::Session { .. } => Some("message"),
+        };
+        let [main, input, status] = Layout::vertical([
+            Constraint::Fill(1),
+            Constraint::Length(if input_title.is_some() { 3 } else { 0 }),
+            Constraint::Length(1),
+        ])
+        .areas(frame.area());
+
+        let hints = match &self.screen {
+            Screen::Sessions { .. } => "enter open · n new · q quit",
+            Screen::NewSession => "enter create · esc cancel",
+            Screen::Session { .. } => "enter send · esc back",
+        };
+        let connection = if self.connected {
+            Span::raw("connected")
+        } else {
+            Span::raw("disconnected").red()
+        };
+        frame.render_widget(
+            Line::from(vec![connection, Span::raw(" · "), Span::raw(hints).dim()]),
+            status,
+        );
+
+        if let Some(title) = input_title {
+            frame.render_widget(
+                Paragraph::new(format!("{}▏", self.input)).block(Block::bordered().title(title)),
+                input,
+            );
+        }
+
+        match &self.screen {
+            Screen::Sessions { .. } | Screen::NewSession => {
+                let selected = match &self.screen {
+                    Screen::Sessions { selected } => Some(*selected),
+                    _ => None,
+                };
+                let items: Vec<ListItem> = self
+                    .index()
+                    .sessions
+                    .into_iter()
+                    .map(|entry| {
+                        let marker = match entry.status {
+                            SessionStatus::Running => "● ",
+                            SessionStatus::Idle => "  ",
+                        };
+                        ListItem::new(format!("{marker}{}", entry.title))
+                    })
+                    .collect();
+                let list = List::new(items)
+                    .block(Block::bordered().title("sessions"))
+                    .highlight_symbol("> ")
+                    .highlight_style(Style::new().add_modifier(Modifier::BOLD));
+                let mut state = ListState::default().with_selected(selected);
+                frame.render_stateful_widget(list, main, &mut state);
+            }
+            Screen::Session { id } => {
+                let title = self
+                    .index()
+                    .get(id)
+                    .map(|e| e.title.clone())
+                    .unwrap_or_default();
+                let doc = DocId::Session(id.clone());
+                let text = if !self.replica.loaded(&doc) {
+                    Text::from("loading…").dim()
+                } else {
+                    let session = self.replica.doc(&doc).and_then(|d| Session::read(d).ok());
+                    Text::from(message_lines(session.as_ref()))
+                };
+                let height = main.height.saturating_sub(2);
+                let width = main.width.saturating_sub(2);
+                let paragraph = Paragraph::new(text)
+                    .wrap(Wrap { trim: false })
+                    .block(Block::bordered().title(title));
+                // Keep the newest messages in view.
+                let lines = paragraph.line_count(width) as u16;
+                let paragraph = paragraph.scroll((lines.saturating_sub(height + 2), 0));
+                frame.render_widget(paragraph, main);
+            }
+        }
+    }
+}
+
+fn message_lines(session: Option<&Session>) -> Vec<Line<'static>> {
+    let Some(session) = session else {
+        return vec![Line::from("this session can't be read").red()];
+    };
+    let mut lines = Vec::new();
+    for message in &session.messages {
+        let who = match message.role {
+            Role::User => Span::raw("you  ").bold(),
+            Role::Assistant => Span::raw("echo ").bold().cyan(),
+        };
+        let mut text = vec![who, Span::raw(message.text.clone())];
+        match message.status {
+            MessageStatus::Complete => {}
+            MessageStatus::Streaming => text.push(Span::raw("…").dim()),
+            MessageStatus::Interrupted => text.push(Span::raw(" (interrupted)").dim()),
+        }
+        lines.push(Line::from(text));
+    }
+    lines
+}
+
+fn edit(input: &mut String, key: KeyEvent) {
+    match key.code {
+        KeyCode::Char(c) => input.push(c),
+        KeyCode::Backspace => {
+            input.pop();
+        }
+        _ => {}
+    }
+}
+
+/// Runs the client in the terminal until the user quits, reconnecting whenever the connection drops.
+pub async fn run(terminal: &mut DefaultTerminal, sockets: &[PathBuf]) -> anyhow::Result<()> {
+    let mut app = App::new(Sources::default());
+    let mut events = EventStream::new();
+    let mut connection: Option<Connection> = None;
+    let mut retry = tokio::time::interval(Duration::from_secs(1));
+
+    while !app.should_quit() {
+        app.set_connected(connection.is_some());
+        terminal.draw(|frame| app.draw(frame))?;
+        if let Some(conn) = &mut connection
+            && conn.send(&mut app.replica).await.is_err()
+        {
+            connection = None;
+            continue;
+        }
+
+        enum Woke {
+            Event(Option<std::io::Result<Event>>),
+            Message(Result<ServerMessage, connection::Error>),
+            Retry,
+        }
+        let disconnected = connection.is_none();
+        let received = async {
+            match &mut connection {
+                Some(conn) => conn.next_message().await,
+                None => std::future::pending().await,
+            }
+        };
+        let woke = tokio::select! {
+            event = events.next() => Woke::Event(event),
+            message = received => Woke::Message(message),
+            _ = retry.tick(), if disconnected => Woke::Retry,
+        };
+        match woke {
+            Woke::Event(Some(Ok(Event::Key(key)))) => app.key(key),
+            Woke::Event(Some(Ok(_))) => {}
+            Woke::Event(Some(Err(e))) => return Err(e.into()),
+            Woke::Event(None) => return Ok(()),
+            Woke::Message(Ok(message)) => {
+                if app.replica.receive(message).is_err() {
+                    connection = None;
+                }
+            }
+            Woke::Message(Err(_)) => connection = None,
+            Woke::Retry => connection = connect(sockets, &mut app.replica).await,
+        }
+    }
+    Ok(())
+}
+
+async fn connect(sockets: &[PathBuf], replica: &mut Replica) -> Option<Connection> {
+    for socket in sockets {
+        match Connection::connect(socket, replica).await {
+            Ok(connection) => return Some(connection),
+            Err(connection::Error::Connect(_)) => continue,
+            Err(_) => return None,
+        }
+    }
+    None
+}

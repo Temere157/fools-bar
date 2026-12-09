@@ -4,9 +4,41 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[lib]
+path = "src/lib.rs"
+
 [[bin]]
 name = "fools-bar-server"
 path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+automerge = "0.12"
+axum = { version = "0.8", features = ["ws"] }
+clap = { version = "4", features = ["derive", "env"] }
+fools-bar-protocol = { path = "../protocol" }
+futures = "0.3"
+listenfd = "1"
+tokio = { version = "1", features = [
+  "fs",
+  "macros",
+  "net",
+  "rt-multi-thread",
+  "signal",
+  "sync",
+  "time",
+] }
+tokio-stream = { version = "0.1", features = ["sync"] }
+tokio-util = "0.7"
+tower-http = { version = "0.6", features = ["fs"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[dev-dependencies]
+command-fds = { version = "0.3", features = ["tokio"] }
+fools-bar-protocol = { path = "../protocol", features = ["tokio"] }
+tempfile = "3"
+tokio = { version = "1", features = ["test-util", "process"] }
 
 [lints]
 workspace = true

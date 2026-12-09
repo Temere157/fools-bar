@@ -12,6 +12,8 @@ Unit tests are kept to code whose cases are too many or too fine to reach from o
 ## Seeing the UI
 
 The UI is tested with snapshots: its rendered output is committed as text, so a diff shows the agent and the reviewer what changed on screen.
+The terminal client's snapshots are its screen, and the web UI's are its components rendered to HTML.
+What only a browser shows, such as the WebAssembly bundle loading and the page reconnecting, is covered by a browser test that drives the built UI in headless Chromium.
 A changed snapshot is reviewed like any other change, not accepted blindly.
 
 ## Hermetic and deterministic

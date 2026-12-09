@@ -24,15 +24,48 @@ The flake is split by area, each module adding its packages, checks and devshell
 
 <!-- lynk filesystem.map-entry nix/ -->
 - `audit.nix`: checks dependencies against the RustSec advisory database, pinned as the [`inputs.advisory-db`](lynk:nix.attribute (flake.nix)) input so the check runs offline.
+- `browser-test.py`: the browser test the `web.nix` check runs.
 - `deny.nix`: checks dependency bans, licenses and sources against [deny.toml](deny.toml).
 - `formatting.nix`: `nix fmt` and the check that everything is formatted.
 - `lynk.nix`: checks the links in the documentation and code comments, as [Documentation](#documentation) describes.
 - `mdslw.nix`: builds mdslw and `comment-fmt` and adds both to `nix fmt`.
 - `nextest.nix`: runs the tests.
 - `rust.nix`: the toolchain and crane setup shared with the other modules, plus the clippy and rustdoc [`checks`](lynk:nix.attribute (nix/rust.nix)).
-- `server.nix`: builds the service and runs it with `nix run .#`[`server`](lynk:nix.app (nix/server.nix)).
+- `server.nix`: builds the service, with its systemd units and the web UI, and runs it with `nix run .#`[`server`](lynk:nix.app (nix/server.nix)).
 - `tui.nix`: builds the terminal client and runs it with `nix run`, its app being the [`default`](lynk:nix.app (nix/tui.nix)).
+- `web.nix`: builds the web UI for the browser, and checks it in headless Chromium against the server.
 <!-- /lynk -->
+
+## Running it
+
+The server runs only under socket activation, reading where to keep its state from `STATE_DIRECTORY`, as [sessions](docs/design/sessions.md#running-the-server) explains.
+During development either of these runs an instance named `dev`, and `nix run . -- --instance dev` opens the terminal client on it:
+
+- In the foreground, with no units installed:
+
+  ```sh
+  mkdir -p $XDG_RUNTIME_DIR/fools-bar
+  systemd-socket-activate --listen $XDG_RUNTIME_DIR/fools-bar/dev.sock \
+    --setenv=STATE_DIRECTORY=$HOME/.local/state/fools-bar/dev \
+    $(nix build --print-out-paths .#server)/bin/fools-bar-server
+  ```
+
+  `--listen 127.0.0.1:8080` instead serves the web UI at <http://127.0.0.1:8080/>.
+
+- As transient user units, sandboxed like the installed ones; `systemctl --user stop fools-bar-dev.socket fools-bar-dev.service` stops them:
+
+  ```sh
+  systemd-run --user --unit=fools-bar-dev \
+    --socket-property=ListenStream=$XDG_RUNTIME_DIR/fools-bar/dev.sock \
+    --property=StateDirectory=fools-bar/dev \
+    $(nix build --print-out-paths .#server)/bin/fools-bar-server
+  ```
+
+The echo provider's flags slow its replies down or make cut-off replies start over; `fools-bar-server --help` lists them.
+
+To install it, the server's package holds template units for [user](systemd/user/fools-bar@.service) and [system](systemd/system/fools-bar@.service) services, under `lib/systemd/user` and `lib/systemd/system`.
+Enable the socket of an instance, and its service too for sessions to carry on at boot or login rather than at the first connection, for example `systemctl --user enable --now fools-bar@default.socket fools-bar@default.service`.
+A system instance's socket is only open to root until a drop-in sets `SocketUser=` to the user it serves.
 
 ## Documentation
 

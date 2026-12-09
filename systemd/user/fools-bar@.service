@@ -1,0 +1,16 @@
+# One instance of the server, run as the user, started by its socket.
+# Enabling it too starts it at login, so sessions left running carry on without waiting for a client to connect.
+[Unit]
+Description=fools-bar server (%i)
+Requires=fools-bar@%i.socket
+After=fools-bar@%i.socket
+
+[Service]
+ExecStart=@server@
+StateDirectory=fools-bar/%i
+Restart=on-failure
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target
+DefaultInstance=default

@@ -1,0 +1,87 @@
+# Drives the web UI in headless Chromium against the packaged server, run under socket activation.
+# It covers what the native tests can't: the WebAssembly bundle, the page, and the browser's WebSocket, including reconnecting after the server is killed mid-reply.
+import os
+import signal
+import socket
+import subprocess
+import sys
+import time
+
+from selenium import webdriver
+from selenium.webdriver.chrome.service import Service
+from selenium.webdriver.common.by import By
+from selenium.webdriver.support.ui import WebDriverWait
+
+ADDRESS = "127.0.0.1:18080"
+state = os.path.join(os.environ["TMPDIR"], "state")
+
+
+def start_server():
+    server = subprocess.Popen(
+        [
+            "systemd-socket-activate",
+            "--listen", ADDRESS,
+            f"--setenv=STATE_DIRECTORY={state}",
+            "fools-bar-server",
+            "--echo-delay-ms", "0",
+            "--echo-word-delay-ms", "400",
+        ]
+    )
+    # Wait for the socket to be bound, which is all a client ever waits on: connecting then starts the server.
+    host, port = ADDRESS.split(":")
+    for _ in range(100):
+        try:
+            socket.create_connection((host, int(port))).close()
+            return server
+        except ConnectionRefusedError:
+            time.sleep(0.1)
+    raise RuntimeError("the socket was never bound")
+
+
+options = webdriver.ChromeOptions()
+options.binary_location = os.environ["CHROMIUM"]
+for arg in ["--headless=new", "--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu", "--enable-logging=stderr"]:
+    options.add_argument(arg)
+driver = webdriver.Chrome(options=options, service=Service(os.environ["CHROMEDRIVER"]))
+wait = WebDriverWait(driver, 30)
+
+
+def find(selector):
+    return driver.find_element(By.CSS_SELECTOR, selector)
+
+
+def text_of(selector):
+    elements = driver.find_elements(By.CSS_SELECTOR, selector)
+    return elements[0].text if elements else None
+
+
+server = start_server()
+try:
+    driver.get(f"http://{ADDRESS}/")
+    wait.until(lambda _: text_of(".status") == "connected")
+
+    find(".new-session input").send_keys("browser")
+    find(".new-session button").click()
+    wait.until(lambda _: text_of(".session h2") == "browser")
+
+    find(".post input").send_keys("one two three four five six")
+    find(".post button").click()
+    wait.until(lambda _: (text_of(".message.assistant.streaming .text") or "").startswith("one two "))
+
+    # Killed outright, as a crash would; the page reconnects to the next run and the reply carries on.
+    server.send_signal(signal.SIGKILL)
+    server.wait()
+    wait.until(lambda _: text_of(".status") == "disconnected")
+    server = start_server()
+    wait.until(lambda _: text_of(".status") == "connected")
+    wait.until(lambda _: driver.find_elements(By.CSS_SELECTOR, ".message.assistant:not(.streaming)"))
+
+    replies = [e.text for e in driver.find_elements(By.CSS_SELECTOR, ".message.assistant .text")]
+    assert replies == ["one two three four five six"], replies
+    print("browser test passed")
+except Exception:
+    print(driver.page_source, file=sys.stderr)
+    raise
+finally:
+    driver.quit()
+    server.kill()

@@ -1,0 +1,23 @@
+---
+source: crates/web/tests/ui.rs
+expression: "harness.render(|| view! { <App/> }.into_any())"
+---
+<div class="app">
+<aside>
+<nav>
+<h2>Sessions</h2>
+<ul class="sessions">
+<li class="">greeting</li>
+<!>
+</ul>
+<form class="new-session">
+<input type="text" placeholder="New session title">
+<button type="submit">Start</button>
+</form>
+</nav>
+</aside>
+<main>
+<p class="placeholder">Pick a session or start one.</p>
+</main>
+<footer class="status">connected</footer>
+</div>

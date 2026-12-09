@@ -1,0 +1,10 @@
+---
+source: crates/tui/tests/tui.rs
+expression: terminal.backend()
+---
+"┌sessions────────────────────────────────────────┐"
+"│                                                │"
+"│                                                │"
+"│                                                │"
+"└────────────────────────────────────────────────┘"
+"disconnected · enter open · n new · q quit        "

@@ -1,0 +1,129 @@
+/* Layout and look of the web UI; the markup comes from the components. */
+:root {
+  color-scheme: light dark;
+  font-family: system-ui, sans-serif;
+  --muted: color-mix(in srgb, currentColor 55%, transparent);
+  --line: color-mix(in srgb, currentColor 20%, transparent);
+  --accent: #2b7bb9;
+}
+
+body {
+  margin: 0;
+}
+
+.app {
+  display: grid;
+  grid-template: "aside main" 1fr "status status" auto / 16rem 1fr;
+  height: 100vh;
+}
+
+aside {
+  grid-area: aside;
+  border-right: 1px solid var(--line);
+  overflow-y: auto;
+  padding: 0 1rem;
+}
+
+main {
+  grid-area: main;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: 0 1rem;
+}
+
+h2 {
+  font-size: 1rem;
+}
+
+.sessions {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.sessions li {
+  cursor: pointer;
+  padding: 0.3rem 0.5rem;
+  border-radius: 0.3rem;
+}
+
+.sessions li.selected {
+  background: var(--line);
+}
+
+.sessions li.running::after {
+  content: " ●";
+  color: var(--accent);
+}
+
+.session {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+.messages {
+  flex: 1;
+  overflow-y: auto;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.message {
+  display: flex;
+  gap: 0.75rem;
+  padding: 0.4rem 0;
+  white-space: pre-wrap;
+}
+
+.message .who {
+  flex: 0 0 3rem;
+  font-weight: bold;
+}
+
+.message.assistant .who {
+  color: var(--accent);
+}
+
+.message.streaming .text::after {
+  content: "…";
+  color: var(--muted);
+}
+
+.message.interrupted .text {
+  color: var(--muted);
+}
+
+.message.interrupted .text::after {
+  content: " (interrupted)";
+}
+
+form {
+  display: flex;
+  gap: 0.5rem;
+  padding: 0.75rem 0;
+}
+
+form input {
+  flex: 1;
+  min-width: 0;
+}
+
+.placeholder {
+  color: var(--muted);
+}
+
+.status {
+  grid-area: status;
+  border-top: 1px solid var(--line);
+  padding: 0.25rem 1rem;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+
+.status.disconnected {
+  color: #c0392b;
+}
