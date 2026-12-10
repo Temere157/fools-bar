@@ -1,0 +1,122 @@
+//! The configuration file, which sets up the providers replies come from and chooses the default model.
+//!
+//! ```toml
+//! [default]
+//! provider = "llama"
+//! model = "qwen3"
+//!
+//! [providers.llama]
+//! kind = "openai"
+//! url = "http://127.0.0.1:8080/v1"
+//!
+//! [providers.echo]
+//! kind = "echo"
+//! models = ["echo"]
+//! ```
+//!
+//! Without a file the server runs just the echo provider, as `echo`, and its default is that provider's `echo` model.
+//! Unknown keys are refused, so a misspelt one stops the server instead of being ignored.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use serde::Deserialize;
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConfigFile {
+    /// The model replies come from; nothing chooses another yet.
+    pub default: DefaultModel,
+    /// The providers, by the names `default` refers to them by.
+    pub providers: BTreeMap<String, ProviderConfig>,
+}
+
+impl Default for ConfigFile {
+    fn default() -> Self {
+        Self {
+            default: DefaultModel {
+                provider: "echo".to_owned(),
+                model: "echo".to_owned(),
+            },
+            providers: [(
+                "echo".to_owned(),
+                ProviderConfig::Echo(EchoConfig::default()),
+            )]
+            .into(),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DefaultModel {
+    pub provider: String,
+    pub model: String,
+}
+
+/// A provider's table, its `kind` naming what it is and the other keys its settings.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum ProviderConfig {
+    /// Replies with the user's message, word by word, standing in for a model.
+    Echo(EchoConfig),
+    /// A model served over the OpenAI-compatible chat completions API, such as llama.cpp's `llama-server`.
+    Openai(OpenAiConfig),
+}
+
+impl Default for ProviderConfig {
+    fn default() -> Self {
+        Self::Echo(EchoConfig::default())
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct EchoConfig {
+    /// The models it answers as, all alike; any name is taken if this is left out.
+    pub models: Option<Vec<String>>,
+    /// How long it waits before replying, in milliseconds.
+    pub delay_ms: u64,
+    /// How long it waits before each word, in milliseconds.
+    pub word_delay_ms: u64,
+    /// Whether it continues cut-off replies in place, or starts them over.
+    pub continues: bool,
+}
+
+impl Default for EchoConfig {
+    fn default() -> Self {
+        Self {
+            models: None,
+            delay_ms: 1000,
+            word_delay_ms: 200,
+            continues: true,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OpenAiConfig {
+    /// The base URL of the API, under which `chat/completions` is found; by default a local `llama-server`'s.
+    #[serde(default = "default_url")]
+    pub url: String,
+    /// The models to offer, of those the server lists; all of them if this is left out.
+    pub models: Option<Vec<String>>,
+    /// Whether the server continues a conversation ending with the assistant's message, so cut-off replies are carried on in place rather than started over.
+    ///
+    /// llama.cpp does, except when serving a reasoning model with thinking on.
+    #[serde(default = "yes")]
+    pub prefill: bool,
+    /// A file holding the API key, sent as a bearer token.
+    ///
+    /// Without it, the key is read from the systemd credential named for the provider, `<name>-api-key`, if the unit passes one with `LoadCredential=`, and otherwise none is sent.
+    pub api_key_file: Option<PathBuf>,
+}
+
+fn default_url() -> String {
+    "http://127.0.0.1:8080/v1".to_owned()
+}
+
+fn yes() -> bool {
+    true
+}

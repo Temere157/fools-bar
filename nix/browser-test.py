@@ -14,6 +14,10 @@ from selenium.webdriver.support.ui import WebDriverWait
 
 ADDRESS = "127.0.0.1:18080"
 state = os.path.join(os.environ["TMPDIR"], "state")
+config = os.path.join(os.environ["TMPDIR"], "config.toml")
+with open(config, "w") as f:
+    f.write('default = { provider = "echo", model = "echo" }\n'
+            '[providers.echo]\nkind = "echo"\ndelay_ms = 0\nword_delay_ms = 400\n')
 
 
 def start_server():
@@ -23,8 +27,7 @@ def start_server():
             "--listen", ADDRESS,
             f"--setenv=STATE_DIRECTORY={state}",
             "fools-bar-server",
-            "--echo-delay-ms", "0",
-            "--echo-word-delay-ms", "400",
+            "--config", config,
         ]
     )
     # Wait for the socket to be bound, which is all a client ever waits on: connecting then starts the server.

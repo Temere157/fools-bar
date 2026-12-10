@@ -2,13 +2,15 @@
 
 #![allow(dead_code)]
 
+pub mod llama;
+
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use fools_bar_protocol::connection::Connection;
 use fools_bar_protocol::schema::{self, Index, MessageStatus, Role, Session};
 use fools_bar_protocol::{DocId, Replica, SessionId};
-use fools_bar_server::{Clock, Config, Echo, Listener};
+use fools_bar_server::{Clock, Config, Echo, Listener, Provider, Providers};
 use tokio::net::UnixListener;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
@@ -36,8 +38,12 @@ pub struct TestServer {
 }
 
 impl TestServer {
-    /// Starts a server keeping its state in `dir`, listening on a socket there.
-    pub fn start(dir: &Path, provider: Echo) -> Self {
+    /// Starts a server with just `provider`, its model named `test`, keeping its state in `dir` and listening on a socket there.
+    pub fn start(dir: &Path, provider: impl Provider) -> Self {
+        Self::with_providers(dir, Providers::single(provider, "test"))
+    }
+
+    pub fn with_providers(dir: &Path, providers: Providers) -> Self {
         let socket = dir.join("server.sock");
         let _ = std::fs::remove_file(&socket);
         let listener = UnixListener::bind(&socket).unwrap();
@@ -45,7 +51,7 @@ impl TestServer {
         let config = Config {
             state_dir: dir.join("state"),
             web_root: None,
-            provider: Box::new(provider),
+            providers,
             clock: Box::new(FixedClock),
         };
         let task = tokio::spawn(fools_bar_server::run(

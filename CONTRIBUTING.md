@@ -61,11 +61,29 @@ During development either of these runs an instance named `dev`, and `nix run . 
     $(nix build --print-out-paths .#server)/bin/fools-bar-server
   ```
 
-The echo provider's flags slow its replies down or make cut-off replies start over; `fools-bar-server --help` lists them.
+Replies come from the echo provider unless a configuration file, given with `--config`, sets up others and chooses the default model, here one served by `llama-server` on its usual port:
+
+```toml
+default = { provider = "llama", model = "qwen3" }
+
+[providers.llama]
+kind = "openai"
+url = "http://127.0.0.1:8080/v1"
+```
+
+The [settings](crates/server/src/config_file.rs) each have a default; the echo provider's slow its replies down or make cut-off replies start over.
+Git ignores a `config.toml` at the root of the checkout, so a development configuration can be kept there and passed to either command above as `--config $PWD/config.toml`.
 
 To install it, the server's package holds template units for [user](systemd/user/fools-bar@.service) and [system](systemd/system/fools-bar@.service) services, under `lib/systemd/user` and `lib/systemd/system`.
 Enable the socket of an instance, and its service too for sessions to carry on at boot or login rather than at the first connection, for example `systemctl --user enable --now fools-bar@default.socket fools-bar@default.service`.
 A system instance's socket is only open to root until a drop-in sets `SocketUser=` to the user it serves.
+An instance reads its configuration from `config.toml` in its configuration directory, `~/.config/fools-bar/<instance>` or `/etc/fools-bar/<instance>`.
+A drop-in on the service passes a provider's API key as a credential named for it, here the `llama` provider's:
+
+```ini
+[Service]
+LoadCredential=llama-api-key:/etc/fools-bar/llama-api-key
+```
 
 ## Documentation
 

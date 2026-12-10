@@ -9,6 +9,7 @@ use std::process::Stdio;
 
 use command_fds::{CommandFdExt, FdMapping};
 use common::Client;
+use common::llama::{FakeLlama, Step};
 use fools_bar_protocol::schema::{MessageStatus, Role};
 use tokio::process::{Child, Command};
 
@@ -19,17 +20,38 @@ fn server() -> Command {
         .env("RUST_LOG", "warn")
         .stdin(Stdio::null())
         .kill_on_drop(true);
+    // Where the CA certificates are, in a sandbox without them in the usual place.
+    if let Some(certs) = std::env::var_os("SSL_CERT_FILE") {
+        command.env("SSL_CERT_FILE", certs);
+    }
     command
 }
 
-/// Starts the server with `listener` as its only passed socket, as systemd would on the first connection.
+/// Starts the echoing server with `listener` as its only passed socket, as systemd would on the first connection.
 fn activate(listener: &UnixListener, state: &Path) -> Child {
-    let fd: OwnedFd = listener.try_clone().unwrap().into();
+    let config = state.with_extension("toml");
+    std::fs::write(
+        &config,
+        r#"
+            default = { provider = "echo", model = "echo" }
+
+            [providers.echo]
+            kind = "echo"
+            delay_ms = 0
+            word_delay_ms = 300
+        "#,
+    )
+    .unwrap();
     let mut command = server();
+    command.arg("--config").arg(config);
+    activate_with(command, listener, state)
+}
+
+fn activate_with(mut command: Command, listener: &UnixListener, state: &Path) -> Child {
+    let fd: OwnedFd = listener.try_clone().unwrap().into();
     command
         .env("LISTEN_FDS", "1")
         .env("STATE_DIRECTORY", state)
-        .args(["--echo-delay-ms", "0", "--echo-word-delay-ms", "300"])
         .fd_mappings(vec![FdMapping {
             parent_fd: fd,
             child_fd: 3,
@@ -76,6 +98,87 @@ async fn resumes_after_being_killed() {
             "one two three four five".to_owned()
         )]
     );
+}
+
+#[tokio::test]
+async fn replies_from_an_openai_compatible_server() {
+    let llama = FakeLlama::start([Step::Reply(&["hello"])]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("server.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    // As `ConfigurationDirectory=` and `LoadCredential=llama-api-key:...` pass them.
+    let configuration = dir.path().join("configuration");
+    std::fs::create_dir(&configuration).unwrap();
+    std::fs::write(
+        configuration.join("config.toml"),
+        format!(
+            r#"
+                default = {{ provider = "llama", model = "qwen" }}
+
+                [providers.llama]
+                kind = "openai"
+                url = "{}"
+                models = ["gemma", "qwen"]
+
+                [providers.echo]
+                kind = "echo"
+            "#,
+            llama.url
+        ),
+    )
+    .unwrap();
+    let credentials = dir.path().join("credentials");
+    std::fs::create_dir(&credentials).unwrap();
+    std::fs::write(credentials.join("llama-api-key"), "secret\n").unwrap();
+
+    let mut command = server();
+    command
+        .env("CONFIGURATION_DIRECTORY", &configuration)
+        .env("CREDENTIALS_DIRECTORY", &credentials);
+    let mut child = activate_with(command, &listener, &dir.path().join("state"));
+    let messages = tokio::select! {
+        status = child.wait() => panic!("the server exited: {}", status.unwrap()),
+        messages = async {
+            let mut client = Client::connect(&socket).await;
+            let session = client.create_session(1, "llama").await;
+            client.post(&session, "m1", "hi").await;
+            client.wait_idle(&session).await
+        } => messages,
+    };
+    child.kill().await.unwrap();
+
+    assert_eq!(messages[1].2, "hello");
+    let request = &llama.requests()[0];
+    assert_eq!(request.body["model"], "qwen");
+    assert_eq!(request.authorization.as_deref(), Some("Bearer secret"));
+}
+
+#[tokio::test]
+async fn refuses_unknown_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config.toml");
+    std::fs::write(
+        &config,
+        r#"
+            default = { provider = "llama", model = "qwen" }
+
+            [providers.llama]
+            kind = "openai"
+            modles = ["qwen"]
+        "#,
+    )
+    .unwrap();
+    let output = server()
+        .env("LISTEN_FDS", "0")
+        .env("STATE_DIRECTORY", dir.path())
+        .arg("--config")
+        .arg(&config)
+        .output()
+        .await
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("modles"), "{stderr}");
 }
 
 #[tokio::test]
