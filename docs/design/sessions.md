@@ -45,17 +45,23 @@ A shutdown stops replies where they are, exactly as a crash would, so both are r
 How a cut-off reply is recovered depends on the provider:
 
 - One that supports prefill, such as llama.cpp, is given the partial reply and continues it in place.
+  It's handed as the conversation's last message, the assistant's, which `llama-server` continues rather than answers.
 - One that doesn't starts over: the partial reply is kept, marked interrupted, and a new reply follows it.
 - One that keeps generating on its own servers and lets a client reconnect to the stream, such as OpenAI's Responses API in background mode, would need its own state saved alongside the reply text, in the same commit so the two always agree.
   The document leaves room for that state; it'll be added along with the first provider that needs it.
 
-Replies come from an echo provider until model providers are added.
-It replies with the user's message word by word, and can be set to either continue or start over, so both paths are tested.
+A reply whose generation fails, because the model's server can't be reached, refuses the request or drops the connection partway, is left as a crash would leave it, still marked as streaming.
+The session's task waits, longer after each failure in a row, then recovers it the same way, so there is one path for everything that stops a reply early.
+A cut-off reply with no text yet is started over in place, since there is nothing to keep.
+
+Besides the providers for models, an echo provider replies with the user's message word by word, for trying the clients out without a model.
+It can be set to either continue or start over, so both paths are tested.
 
 ## Running the server
 
 The server only runs under socket activation: it serves the sockets systemd passes it and opens none of its own.
-It reads where it keeps its state from the variables systemd sets, so each instance of the units gets its own socket and state, and instances can run side by side as system or user services.
+It reads where it keeps its state and configuration from the variables systemd sets, so each instance of the units gets its own socket, state and configuration, and instances can run side by side as system or user services.
+The configuration is a TOML file rather than flags or environment variables, because the units are shared templates: an instance is set up by writing its file, without a drop-in.
 The [user](../../systemd/user/fools-bar@.service) and [system](../../systemd/system/fools-bar@.service) units are templates over the instance name.
 The system instance runs as a dynamic user, isolated from the rest of the machine.
 
@@ -80,5 +86,8 @@ A browser test also runs the built bundle in headless Chromium against the packa
 ## Still to do
 
 - Deleting sessions: nothing removes a session from the index, or a document from disk, yet.
+- Choosing a model: the configuration can set up several providers, each offering several models, but every reply comes from the default.
+  Clients should see the models on offer and choose one per session, which is when the lists will reach them.
+- Showing failures: a reply that keeps failing, such as one the model's server refuses outright, is retried forever, and the reason is only logged; clients see the session running with no progress.
 - Schema migrations: documents carry a version, and a build refuses documents newer than it knows, but nothing migrates them.
 - The server saves to disk while holding a document's lock, on the async runtime's threads; that's fine for one user, but would want moving off the runtime if it shows up.

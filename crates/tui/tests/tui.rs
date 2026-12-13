@@ -8,7 +8,7 @@ use fools_bar_protocol::SessionId;
 use fools_bar_protocol::connection::Connection;
 use fools_bar_protocol::schema::{Index, MessageStatus, Session, SessionStatus};
 use fools_bar_protocol::{DocId, Replica};
-use fools_bar_server::{Clock, Config, Echo, Listener};
+use fools_bar_server::{Clock, Config, Echo, Listener, Providers};
 use fools_bar_tui::{App, Sources, socket_candidates};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -29,11 +29,14 @@ fn start_server(dir: &Path) -> (PathBuf, CancellationToken) {
     let config = Config {
         state_dir: dir.join("state"),
         web_root: None,
-        provider: Box::new(Echo {
-            delay: Duration::from_secs(1),
-            word_delay: Duration::from_secs(1),
-            continues: true,
-        }),
+        providers: Providers::single(
+            Echo {
+                delay: Duration::from_secs(1),
+                word_delay: Duration::from_secs(1),
+                continues: true,
+            },
+            "echo",
+        ),
         clock: Box::new(FixedClock),
     };
     tokio::spawn(fools_bar_server::run(

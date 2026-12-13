@@ -2,9 +2,11 @@
 //!
 //! The documents are the only record of what's left to do: a session whose last message is the user's needs a reply, and one whose last message is a reply still marked streaming was cut off.
 //! So starting up after a shutdown or crash needs no queue of its own: every session's task looks at its document and carries on from there.
+//! A reply whose generation fails is left the same way, and picked up again after a delay.
 
 use std::collections::HashSet;
 use std::sync::Arc;
+use std::time::Duration;
 
 use fools_bar_protocol::schema::{
     self, Index, MessageStatus, Pending, Role, Session, SessionStatus,
@@ -75,12 +77,24 @@ struct SessionTask {
 enum Ended {
     Complete,
     Shutdown,
+    /// The provider failed; the reply is left streaming, to be resumed like one a crash cut off.
+    Failed,
+}
+
+/// How long to wait before resuming a reply after `failures` failures in a row.
+fn backoff(failures: u32) -> Duration {
+    const FIRST: Duration = Duration::from_secs(1);
+    const MAX: Duration = Duration::from_secs(60);
+    FIRST
+        .saturating_mul(1 << failures.saturating_sub(1).min(16))
+        .min(MAX)
 }
 
 impl SessionTask {
     async fn run(self) -> anyhow::Result<()> {
         let doc = self.store.get(&DocId::Session(self.id.clone()))?;
         let mut changed = doc.subscribe();
+        let mut failures = 0;
         loop {
             changed.borrow_and_update();
             let session = doc.read(Session::read)?;
@@ -108,7 +122,17 @@ impl SessionTask {
                         .find(|m| m.id == reply)
                         .map(|m| m.text.clone())
                         .unwrap_or_default();
-                    match self.config.provider.resume(&conversation, &partial) {
+                    let model = &self.config.providers.default_model().model;
+                    match self.config.providers.default_provider().resume(
+                        model,
+                        &conversation,
+                        &partial,
+                    ) {
+                        // There's nothing to keep, so it's started over in place.
+                        _ if partial.is_empty() => {
+                            tracing::info!("session {}: retrying reply {reply}", self.id);
+                            self.stream(&doc, &conversation, &reply, "").await?
+                        }
                         Resume::Continue => {
                             tracing::info!("session {}: continuing reply {reply}", self.id);
                             self.stream(&doc, &conversation, &reply, &partial).await?
@@ -123,8 +147,18 @@ impl SessionTask {
                     }
                 }
             };
-            if let Ended::Shutdown = ended {
-                return Ok(());
+            match ended {
+                Ended::Complete => failures = 0,
+                Ended::Shutdown => return Ok(()),
+                Ended::Failed => {
+                    failures += 1;
+                    let delay = backoff(failures);
+                    tracing::info!("session {}: resuming in {delay:?}", self.id);
+                    tokio::select! {
+                        () = self.shutdown.cancelled() => return Ok(()),
+                        () = tokio::time::sleep(delay) => {}
+                    }
+                }
             }
         }
     }
@@ -148,7 +182,7 @@ impl SessionTask {
 
     /// Generates the rest of a reply that already holds `prefill`, appending as it goes.
     ///
-    /// On shutdown the reply is left marked streaming, for the next run of the server to pick up.
+    /// On shutdown the reply is left marked streaming, for the next run of the server to pick up, and on failure for this one to.
     async fn stream(
         &self,
         doc: &Entry,
@@ -156,15 +190,27 @@ impl SessionTask {
         reply: &str,
         prefill: &str,
     ) -> anyhow::Result<Ended> {
-        let mut pieces = self.config.provider.generate(conversation, prefill);
+        let providers = &self.config.providers;
+        let mut pieces = providers.default_provider().generate(
+            &providers.default_model().model,
+            conversation,
+            prefill,
+        );
         loop {
             let piece = tokio::select! {
                 () = self.shutdown.cancelled() => return Ok(Ended::Shutdown),
                 piece = pieces.next() => piece,
             };
             match piece {
-                Some(text) => {
+                Some(Ok(text)) => {
                     doc.change(|tx| schema::append_text(tx, reply, &text))?;
+                }
+                Some(Err(e)) => {
+                    tracing::warn!(
+                        "session {}: generating reply {reply} failed: {e:#}",
+                        self.id
+                    );
+                    return Ok(Ended::Failed);
                 }
                 None => {
                     doc.change(|tx| {

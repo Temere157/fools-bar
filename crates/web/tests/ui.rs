@@ -8,7 +8,7 @@ use std::time::Duration;
 use fools_bar_protocol::connection::Connection;
 use fools_bar_protocol::schema::{Index, MessageStatus, Session, SessionStatus};
 use fools_bar_protocol::{DocId, Replica, SessionId};
-use fools_bar_server::{Clock, Config, Echo, Listener};
+use fools_bar_server::{Clock, Config, Echo, Listener, Providers};
 use fools_bar_web::{App, Client, SessionView, Sources};
 use leptos::prelude::*;
 use tokio_util::sync::CancellationToken;
@@ -27,11 +27,14 @@ fn start_server(dir: &Path) -> CancellationToken {
     let config = Config {
         state_dir: dir.join("state"),
         web_root: None,
-        provider: Box::new(Echo {
-            delay: Duration::from_secs(1),
-            word_delay: Duration::from_secs(1),
-            continues: true,
-        }),
+        providers: Providers::single(
+            Echo {
+                delay: Duration::from_secs(1),
+                word_delay: Duration::from_secs(1),
+                continues: true,
+            },
+            "echo",
+        ),
         clock: Box::new(FixedClock),
     };
     tokio::spawn(fools_bar_server::run(

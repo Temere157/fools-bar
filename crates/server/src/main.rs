@@ -2,16 +2,21 @@
 //!
 //! It only runs under socket activation: systemd, or a stand-in such as `systemd-socket-activate`, hands it its listeners and sets the directories it keeps state in, so that several instances can run side by side without sharing anything.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
+use config_file::{ConfigFile, ProviderConfig};
+use fools_bar_server::{ModelRef, ProviderEntry, Providers};
+
 use anyhow::{Context, bail};
 use clap::Parser;
-use fools_bar_server::{Config, Echo, Listener, SystemClock};
+use fools_bar_server::{Config, Echo, Listener, OpenAi, Provider, SystemClock};
 use listenfd::ListenFd;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio_util::sync::CancellationToken;
+
+mod config_file;
 
 #[derive(Parser)]
 struct Args {
@@ -25,17 +30,20 @@ struct Args {
     #[arg(long, env = "FOOLS_BAR_WEB_ROOT")]
     web_root: Option<PathBuf>,
 
-    /// How long the echo provider waits before replying, in milliseconds.
-    #[arg(long, default_value_t = 1000)]
-    echo_delay_ms: u64,
+    /// The configuration file.
+    ///
+    /// Without it, `config.toml` is read from the directory systemd sets from the unit's `ConfigurationDirectory=`, if there is one there; otherwise every setting has its default.
+    #[arg(long, env = "FOOLS_BAR_CONFIG")]
+    config: Option<PathBuf>,
 
-    /// How long the echo provider waits before each word, in milliseconds.
-    #[arg(long, default_value_t = 200)]
-    echo_word_delay_ms: u64,
-
-    /// Start cut-off replies over rather than continuing them.
-    #[arg(long)]
-    echo_restart: bool,
+    /// Where systemd's `ConfigurationDirectory=` put the configuration; the first, if it lists several.
+    #[arg(
+        long,
+        env = "CONFIGURATION_DIRECTORY",
+        value_delimiter = ':',
+        hide = true
+    )]
+    configuration_directory: Vec<PathBuf>,
 }
 
 fn main() -> ExitCode {
@@ -57,11 +65,12 @@ fn main() -> ExitCode {
 #[tokio::main]
 async fn run() -> anyhow::Result<()> {
     let args = Args::parse();
-    let Some(state_dir) = args.state_directory.into_iter().next() else {
+    let Some(state_dir) = args.state_directory.first().cloned() else {
         bail!(
             "STATE_DIRECTORY isn't set: run it from a unit with StateDirectory=, or set it by hand"
         );
     };
+    let providers = providers(config_file(&args)?)?;
     let listeners = listeners()?;
 
     let shutdown = CancellationToken::new();
@@ -82,14 +91,79 @@ async fn run() -> anyhow::Result<()> {
     let config = Config {
         state_dir,
         web_root: args.web_root,
-        provider: Box::new(Echo {
-            delay: Duration::from_millis(args.echo_delay_ms),
-            word_delay: Duration::from_millis(args.echo_word_delay_ms),
-            continues: !args.echo_restart,
-        }),
+        providers,
         clock: Box::new(SystemClock),
     };
     fools_bar_server::run(config, listeners, shutdown).await
+}
+
+/// Reads the configuration file, if there is one.
+fn config_file(args: &Args) -> anyhow::Result<ConfigFile> {
+    let path = match (&args.config, args.configuration_directory.first()) {
+        (Some(path), _) => path.clone(),
+        (None, Some(dir)) if dir.join("config.toml").exists() => dir.join("config.toml"),
+        (None, _) => return Ok(ConfigFile::default()),
+    };
+    let text = std::fs::read_to_string(&path)
+        .with_context(|| format!("reading the configuration from {}", path.display()))?;
+    toml::from_str(&text).with_context(|| format!("in the configuration {}", path.display()))
+}
+
+fn providers(config: ConfigFile) -> anyhow::Result<Providers> {
+    let providers = config
+        .providers
+        .into_iter()
+        .map(|(name, provider)| {
+            let entry =
+                entry(&name, provider).with_context(|| format!("setting up provider {name}"))?;
+            Ok((name, entry))
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    Providers::new(
+        providers,
+        ModelRef {
+            provider: config.default.provider,
+            model: config.default.model,
+        },
+    )
+}
+
+fn entry(name: &str, config: ProviderConfig) -> anyhow::Result<ProviderEntry> {
+    let (provider, models): (Box<dyn Provider>, _) = match config {
+        ProviderConfig::Echo(echo) => (
+            Box::new(Echo {
+                delay: Duration::from_millis(echo.delay_ms),
+                word_delay: Duration::from_millis(echo.word_delay_ms),
+                continues: echo.continues,
+            }),
+            echo.models,
+        ),
+        ProviderConfig::Openai(openai) => (
+            Box::new(OpenAi::new(
+                &openai.url,
+                api_key(name, openai.api_key_file.as_deref())?,
+                openai.prefill,
+            )?),
+            openai.models,
+        ),
+    };
+    Ok(ProviderEntry { provider, models })
+}
+
+/// Provider `name`'s API key, from `file` or else from the systemd credential `<name>-api-key`, if either is there.
+fn api_key(name: &str, file: Option<&Path>) -> anyhow::Result<Option<String>> {
+    let path = match file {
+        Some(file) => file.to_owned(),
+        None => match std::env::var_os("CREDENTIALS_DIRECTORY") {
+            Some(dir) => Path::new(&dir).join(format!("{name}-api-key")),
+            None => return Ok(None),
+        },
+    };
+    match std::fs::read_to_string(&path) {
+        Ok(key) => Ok(Some(key.trim().to_owned())),
+        Err(e) if file.is_none() && e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e).with_context(|| format!("reading the API key from {}", path.display())),
+    }
 }
 
 /// The sockets passed by socket activation, each a Unix or TCP stream listener.

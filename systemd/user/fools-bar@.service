@@ -8,6 +8,7 @@ After=fools-bar@%i.socket
 [Service]
 ExecStart=@server@
 StateDirectory=fools-bar/%i
+ConfigurationDirectory=fools-bar/%i
 Restart=on-failure
 NoNewPrivileges=yes
 

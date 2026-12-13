@@ -22,14 +22,14 @@ use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use tower_http::services::ServeDir;
 
-pub use provider::{Echo, Provider, Resume, Turn};
+pub use provider::{Echo, ModelRef, OpenAi, Provider, ProviderEntry, Providers, Resume, Turn};
 
 pub struct Config {
     /// Where the documents are kept.
     pub state_dir: PathBuf,
     /// The web UI's files, served at `/`.
     pub web_root: Option<PathBuf>,
-    pub provider: Box<dyn Provider>,
+    pub providers: Providers,
     pub clock: Box<dyn Clock>,
 }
 
@@ -84,6 +84,7 @@ pub async fn run(
     });
 
     let mut tasks = JoinSet::new();
+    tasks.spawn(check_providers(config.clone(), shutdown.clone()));
     tasks.spawn(sessions::supervise(store, config, shutdown.clone()));
     for listener in listeners {
         let router = router.clone();
@@ -108,6 +109,35 @@ pub async fn run(
     }
     while tasks.join_next().await.transpose()?.is_some() {}
     Ok(())
+}
+
+/// Logs the models each provider offers, and warns if the default isn't among them, so a misconfiguration shows at startup rather than at the first reply.
+///
+/// It's only advice: a provider may be down for now, and the server runs either way.
+async fn check_providers(config: Arc<Config>, shutdown: CancellationToken) {
+    let providers = &config.providers;
+    let check = async {
+        for name in providers.names() {
+            match providers.models(name).await {
+                Ok(Some(models)) => {
+                    tracing::info!("provider {name} offers {models:?}");
+                    let default = providers.default_model();
+                    if default.provider == name && !models.contains(&default.model) {
+                        tracing::warn!(
+                            "provider {name} doesn't offer the default model {:?}",
+                            default.model
+                        );
+                    }
+                }
+                Ok(None) => tracing::info!("provider {name} takes any model"),
+                Err(e) => tracing::warn!("couldn't list provider {name}'s models: {e:#}"),
+            }
+        }
+    };
+    tokio::select! {
+        () = shutdown.cancelled() => {}
+        () = check => {}
+    }
 }
 
 async fn sync_socket(State(state): State<AppState>, upgrade: WebSocketUpgrade) -> Response {
