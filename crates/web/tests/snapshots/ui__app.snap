@@ -15,6 +15,7 @@ expression: "harness.render(|| view! { <App/> }.into_any())"
 <button type="submit">Start</button>
 </form>
 </nav>
+<img class="logo" src="logo.svg" alt="fools-bar">
 </aside>
 <main>
 <p class="placeholder">Pick a session or start one.</p>

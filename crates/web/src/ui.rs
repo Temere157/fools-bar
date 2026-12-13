@@ -13,6 +13,7 @@ pub fn App() -> impl IntoView {
         <div class="app">
             <aside>
                 <Sessions selected/>
+                <img class="logo" src="logo.svg" alt="fools-bar"/>
             </aside>
             <main>
                 {move || match selected.get() {
