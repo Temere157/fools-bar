@@ -7,11 +7,19 @@ expression: "harness.render(move || view! { <SessionView id=view_id/> }.into_any
 <ol class="messages">
 <li class="message user">
 <span class="who">you</span>
+<div class="body">
+<!>
+<!--<() />-->
 <span class="text">hello brave new world</span>
+</div>
 </li>
 <li class="message  assistant streaming">
 <span class="who">echo</span>
+<div class="body">
+<!>
+<!--<() />-->
 <span class="text">hello brave </span>
+</div>
 </li>
 <!>
 </ol>

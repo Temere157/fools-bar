@@ -17,7 +17,7 @@ use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 use crate::Config;
-use crate::provider::{Resume, Turn};
+use crate::provider::{Piece, Resume, Turn};
 use crate::store::{Entry, Store};
 
 /// Watches the index, starting a task for each session listed in it, until `shutdown`.
@@ -128,9 +128,10 @@ impl SessionTask {
                         &conversation,
                         &partial,
                     ) {
-                        // There's nothing to keep, so it's started over in place.
+                        // There's nothing to keep but perhaps some reasoning, which the retry will redo, so it's started over in place.
                         _ if partial.is_empty() => {
                             tracing::info!("session {}: retrying reply {reply}", self.id);
+                            doc.change(|tx| schema::clear_reasoning(tx, &reply))?;
                             self.stream(&doc, &conversation, &reply, "").await?
                         }
                         Resume::Continue => {
@@ -202,8 +203,11 @@ impl SessionTask {
                 piece = pieces.next() => piece,
             };
             match piece {
-                Some(Ok(text)) => {
+                Some(Ok(Piece::Text(text))) => {
                     doc.change(|tx| schema::append_text(tx, reply, &text))?;
+                }
+                Some(Ok(Piece::Reasoning(text))) => {
+                    doc.change(|tx| schema::append_reasoning(tx, reply, &text))?;
                 }
                 Some(Err(e)) => {
                     tracing::warn!(
@@ -229,6 +233,8 @@ impl SessionTask {
 }
 
 /// The conversation to hand a provider: every message but interrupted replies and `excluding`.
+///
+/// Replies are handed back without their reasoning, as reasoning models expect.
 fn conversation(session: &Session, excluding: Option<&str>) -> Vec<Turn> {
     session
         .messages

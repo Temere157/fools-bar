@@ -6,7 +6,7 @@ use futures::FutureExt;
 use futures::future::BoxFuture;
 use futures::stream::{self, BoxStream, StreamExt, TryStreamExt};
 
-use super::{Provider, Resume, Turn};
+use super::{Piece, Provider, Resume, Turn};
 
 pub struct OpenAi {
     client: Client,
@@ -39,7 +39,7 @@ impl Provider for OpenAi {
         model: &str,
         conversation: &[Turn],
         prefill: &str,
-    ) -> BoxStream<'static, anyhow::Result<String>> {
+    ) -> BoxStream<'static, anyhow::Result<Piece>> {
         let mut messages: Vec<Message> = conversation
             .iter()
             .map(|turn| Message {
@@ -64,6 +64,16 @@ impl Provider for OpenAi {
         stream::once(async move { client.stream_chat(&request).await })
             .try_flatten()
             .map_err(anyhow::Error::from)
+            .map_ok(|piece| {
+                let reasoning = Some(piece.reasoning)
+                    .filter(|r| !r.is_empty())
+                    .map(Piece::Reasoning);
+                let text = Some(piece.content)
+                    .filter(|t| !t.is_empty())
+                    .map(Piece::Text);
+                stream::iter(reasoning.into_iter().chain(text).map(Ok))
+            })
+            .try_flatten()
             .boxed()
     }
 

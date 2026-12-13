@@ -1,5 +1,7 @@
 //! The terminal client: a list of sessions, and a view of one where you post messages and watch the replies arrive.
 //!
+//! A reasoning model's thinking is shown folded to one line above its reply, and tab unfolds all of it in every reply, as there is no per-message cursor to unfold just one.
+//!
 //! [`App`] holds what's on screen and the client's copies of the documents, and does no I/O, so tests drive it with keys and render it to text; [`run`] connects it to the terminal and the server.
 
 use std::path::{Path, PathBuf};
@@ -56,6 +58,8 @@ pub struct App {
     pub replica: Replica,
     screen: Screen,
     input: String,
+    /// Whether replies' reasoning is shown in full, rather than folded.
+    show_reasoning: bool,
     connected: bool,
     quit: bool,
     sources: Sources,
@@ -69,6 +73,7 @@ impl App {
             replica,
             screen: Screen::Sessions { selected: 0 },
             input: String::new(),
+            show_reasoning: false,
             connected: false,
             quit: false,
             sources,
@@ -154,6 +159,7 @@ impl App {
                     self.input.clear();
                     self.screen = Screen::Sessions { selected };
                 }
+                KeyCode::Tab => self.show_reasoning = !self.show_reasoning,
                 KeyCode::Enter if !self.input.trim().is_empty() => {
                     let text = std::mem::take(&mut self.input);
                     let now = (self.sources.now_ms)();
@@ -189,7 +195,7 @@ impl App {
         let hints = match &self.screen {
             Screen::Sessions { .. } => "enter open · n new · q quit",
             Screen::NewSession => "enter create · esc cancel",
-            Screen::Session { .. } => "enter send · esc back",
+            Screen::Session { .. } => "enter send · tab thoughts · esc back",
         };
         let connection = if self.connected {
             Span::raw("connected")
@@ -244,7 +250,7 @@ impl App {
                     Text::from("loading…").dim()
                 } else {
                     let session = self.replica.doc(&doc).and_then(|d| Session::read(d).ok());
-                    Text::from(message_lines(session.as_ref()))
+                    Text::from(message_lines(session.as_ref(), self.show_reasoning))
                 };
                 let height = main.height.saturating_sub(2);
                 let width = main.width.saturating_sub(2);
@@ -260,16 +266,39 @@ impl App {
     }
 }
 
-fn message_lines(session: Option<&Session>) -> Vec<Line<'static>> {
+fn message_lines(session: Option<&Session>, show_reasoning: bool) -> Vec<Line<'static>> {
     let Some(session) = session else {
         return vec![Line::from("this session can't be read").red()];
     };
     let mut lines = Vec::new();
     for message in &session.messages {
-        let who = match message.role {
+        let mut who = match message.role {
             Role::User => Span::raw("you  ").bold(),
             Role::Assistant => Span::raw("echo ").bold().cyan(),
         };
+        if !message.reasoning.is_empty() {
+            // The model is still thinking until the reply's text starts.
+            let thinking = message.status == MessageStatus::Streaming && message.text.is_empty();
+            let fold = if show_reasoning { "▾ " } else { "▸ " };
+            let label = if thinking { "thinking…" } else { "thought" };
+            lines.push(Line::from(vec![
+                who,
+                Span::raw(fold).dim(),
+                Span::raw(label).dim(),
+            ]));
+            if show_reasoning {
+                lines.extend(
+                    message
+                        .reasoning
+                        .lines()
+                        .map(|line| Line::from(Span::raw(format!("     {line}")).dim().italic())),
+                );
+            }
+            if thinking {
+                continue;
+            }
+            who = Span::raw("     ");
+        }
         let mut text = vec![who, Span::raw(message.text.clone())];
         match message.status {
             MessageStatus::Complete => {}

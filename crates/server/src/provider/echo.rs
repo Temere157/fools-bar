@@ -5,7 +5,10 @@ use std::time::Duration;
 use fools_bar_protocol::schema::Role;
 use futures::stream::{self, BoxStream, StreamExt};
 
-use super::{Provider, Resume, Turn};
+use super::{Piece, Provider, Resume, Turn};
+
+/// What the echo provider thinks before replying, when it reasons.
+pub const ECHO_REASONING: &str = "They want their words back, so I'll repeat them.";
 
 /// Stands in for a model: replies with the last user message, word by word.
 pub struct Echo {
@@ -15,6 +18,8 @@ pub struct Echo {
     pub word_delay: Duration,
     /// Whether it continues a cut-off reply in place, like a provider that supports prefill, or starts over.
     pub continues: bool,
+    /// Whether it reasons before starting a reply, like a reasoning model, thinking [`ECHO_REASONING`] word by word.
+    pub reasons: bool,
 }
 
 impl Echo {
@@ -42,10 +47,23 @@ impl Provider for Echo {
         _model: &str,
         conversation: &[Turn],
         prefill: &str,
-    ) -> BoxStream<'static, anyhow::Result<String>> {
+    ) -> BoxStream<'static, anyhow::Result<Piece>> {
         let target = Self::target(conversation);
         let rest = target.strip_prefix(prefill).unwrap_or(&target);
-        let words: Vec<String> = rest.split_inclusive(' ').map(str::to_owned).collect();
+        // Like a reasoning model, it only thinks before the reply's text, so not when continuing it.
+        let reasoning = if self.reasons && prefill.is_empty() {
+            ECHO_REASONING
+        } else {
+            ""
+        };
+        let words: Vec<Piece> = reasoning
+            .split_inclusive(' ')
+            .map(|word| Piece::Reasoning(word.to_owned()))
+            .chain(
+                rest.split_inclusive(' ')
+                    .map(|word| Piece::Text(word.to_owned())),
+            )
+            .collect();
         let (delay, word_delay) = (self.delay, self.word_delay);
         stream::once(tokio::time::sleep(delay))
             .flat_map(move |()| {

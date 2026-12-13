@@ -21,7 +21,8 @@ impl Clock for FixedClock {
     }
 }
 
-fn start_server(dir: &Path) -> CancellationToken {
+/// Starts a server replying with the echo provider, which reasons first if `reasons`.
+fn start_server(dir: &Path, reasons: bool) -> CancellationToken {
     let listener = tokio::net::UnixListener::bind(dir.join("server.sock")).unwrap();
     let shutdown = CancellationToken::new();
     let config = Config {
@@ -32,6 +33,7 @@ fn start_server(dir: &Path) -> CancellationToken {
                 delay: Duration::from_secs(1),
                 word_delay: Duration::from_secs(1),
                 continues: true,
+                reasons,
             },
             "echo",
         ),
@@ -111,6 +113,12 @@ impl Harness {
     }
 }
 
+fn reasoned_reply(r: &Replica, id: &SessionId) -> Option<(String, String, MessageStatus)> {
+    let session = Session::read(r.doc(&DocId::Session(id.clone()))?).ok()?;
+    let reply = session.messages.get(1)?;
+    Some((reply.reasoning.clone(), reply.text.clone(), reply.status))
+}
+
 fn reply(r: &Replica, id: &SessionId) -> Option<(String, MessageStatus)> {
     let session = Session::read(r.doc(&DocId::Session(id.clone()))?).ok()?;
     let reply = session.messages.get(1)?;
@@ -120,7 +128,7 @@ fn reply(r: &Replica, id: &SessionId) -> Option<(String, MessageStatus)> {
 #[tokio::test(start_paused = true)]
 async fn shows_a_session_as_its_reply_streams_in() {
     let dir = tempfile::tempdir().unwrap();
-    let shutdown = start_server(dir.path());
+    let shutdown = start_server(dir.path(), false);
     let mut harness = Harness::connect(dir.path()).await;
 
     let id = harness.client.create_session("greeting");
@@ -153,5 +161,43 @@ async fn shows_a_session_as_its_reply_streams_in() {
         })
         .await;
     insta::assert_snapshot!("app", harness.render(|| view! { <App/> }.into_any()));
+    shutdown.cancel();
+}
+
+#[tokio::test(start_paused = true)]
+async fn folds_a_reply_s_reasoning_away() {
+    let dir = tempfile::tempdir().unwrap();
+    let shutdown = start_server(dir.path(), true);
+    let mut harness = Harness::connect(dir.path()).await;
+
+    let id = harness.client.create_session("greeting");
+    harness.client.open(&id);
+    harness.flush().await;
+    harness
+        .pump_until(|r| r.loaded(&DocId::Session(id.clone())).then_some(()))
+        .await;
+    harness.client.post(&id, "hello world");
+    harness.flush().await;
+
+    harness
+        .pump_until(|r| {
+            let thinking = ("They want ".into(), String::new(), MessageStatus::Streaming);
+            (reasoned_reply(r, &id)? == thinking).then_some(())
+        })
+        .await;
+    let view_id = id.clone();
+    insta::assert_snapshot!(
+        "thinking",
+        harness.render(move || view! { <SessionView id=view_id/> }.into_any())
+    );
+
+    harness
+        .pump_until(|r| (reply(r, &id)?.1 == MessageStatus::Complete).then_some(()))
+        .await;
+    let view_id = id.clone();
+    insta::assert_snapshot!(
+        "thought",
+        harness.render(move || view! { <SessionView id=view_id/> }.into_any())
+    );
     shutdown.cancel();
 }

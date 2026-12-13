@@ -11,7 +11,7 @@ use futures::FutureExt;
 use futures::future::BoxFuture;
 use futures::stream::BoxStream;
 
-pub use echo::Echo;
+pub use echo::{ECHO_REASONING, Echo};
 pub use openai::OpenAi;
 
 /// A message of the conversation as a provider sees it.
@@ -19,6 +19,15 @@ pub use openai::OpenAi;
 pub struct Turn {
     pub role: Role,
     pub text: String,
+}
+
+/// A new part of a reply, as a provider generates it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Piece {
+    /// More of a reasoning model's thinking, which comes before the reply's text and isn't part of it.
+    Reasoning(String),
+    /// More of the reply's text.
+    Text(String),
 }
 
 /// What to do with a reply cut off by a shutdown, a crash or a failed request.
@@ -34,16 +43,16 @@ pub trait Provider: Send + Sync + 'static {
     /// Decides how `model` is to finish a reply that was cut off after writing `partial`.
     fn resume(&self, model: &str, conversation: &[Turn], partial: &str) -> Resume;
 
-    /// Generates `model`'s reply to `conversation`, carrying on from `prefill`, which the reply already starts with.
+    /// Generates `model`'s reply to `conversation`, carrying on from `prefill`, which the reply's text already starts with.
     ///
-    /// The stream yields the text that follows `prefill`, piece by piece.
+    /// The stream yields the text that follows `prefill`, piece by piece, along with any reasoning the model does.
     /// It ends once the reply is finished, or with an error if generating it fails; what it yielded before the error is kept, as a reply cut off by a crash would be.
     fn generate(
         &self,
         model: &str,
         conversation: &[Turn],
         prefill: &str,
-    ) -> BoxStream<'static, anyhow::Result<String>>;
+    ) -> BoxStream<'static, anyhow::Result<Piece>>;
 
     /// The models the provider's API says it offers, or `None` if it has no way to list them.
     fn list_models(&self) -> BoxFuture<'static, anyhow::Result<Option<Vec<String>>>> {

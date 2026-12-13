@@ -23,6 +23,10 @@ pub enum Step {
     Drop(&'static [&'static str]),
     /// Stream these pieces, then keep the connection open without sending more.
     Hang(&'static [&'static str]),
+    /// Stream the first pieces as reasoning and the second as the reply, then say the reply is finished.
+    Reason(&'static [&'static str], &'static [&'static str]),
+    /// Stream these pieces as reasoning, then close the connection as if the server had died.
+    DropReasoning(&'static [&'static str]),
 }
 
 /// A request as the fake received it.
@@ -104,17 +108,24 @@ async fn completions(
         .unwrap()
         .pop_front()
         .expect("a request past the end of the script");
-    let (pieces, end) = match step {
+    let (reasoning, pieces, end): (&[&str], &[&str], _) = match step {
         Step::Status(status) => {
             return (StatusCode::from_u16(status).unwrap(), "scripted failure").into_response();
         }
-        Step::Reply(pieces) => (pieces, Some(true)),
-        Step::Drop(pieces) => (pieces, Some(false)),
-        Step::Hang(pieces) => (pieces, None),
+        Step::Reply(pieces) => (&[], pieces, Some(true)),
+        Step::Drop(pieces) => (&[], pieces, Some(false)),
+        Step::Hang(pieces) => (&[], pieces, None),
+        Step::Reason(reasoning, pieces) => (reasoning, pieces, Some(true)),
+        Step::DropReasoning(reasoning) => (reasoning, &[], Some(false)),
     };
-    let mut events: Vec<String> = pieces
+    let mut events: Vec<String> = reasoning
         .iter()
-        .map(|piece| chunk(json!({ "content": piece }), Value::Null))
+        .map(|piece| chunk(json!({ "reasoning_content": piece }), Value::Null))
+        .chain(
+            pieces
+                .iter()
+                .map(|piece| chunk(json!({ "content": piece }), Value::Null)),
+        )
         .collect();
     if end == Some(true) {
         events.push(chunk(json!({}), json!("stop")));

@@ -2,6 +2,7 @@
 //!
 //! The index is a map from session id to an entry with the session's title, creation time and status.
 //! A session's document holds the list of its messages.
+//! A reply from a reasoning model also holds the model's thinking, kept apart from its text so clients can show it differently and it isn't sent back to the model.
 //!
 //! Each side writes only some fields, so the CRDT's merge never has to pick between two meanings: clients create sessions and post user messages, and the server writes replies and statuses.
 //! The documents still merge whatever either side writes; the split is a convention, not enforced.
@@ -212,6 +213,8 @@ pub struct Message {
     pub id: String,
     pub role: Role,
     pub text: String,
+    /// What a reasoning model thought before writing the reply's text, or empty if it didn't.
+    pub reasoning: String,
     pub status: MessageStatus,
     /// Milliseconds since the Unix epoch.
     pub created: i64,
@@ -230,6 +233,7 @@ impl Session {
                     id: get_string(doc, &obj, "id")?,
                     role: Role::parse(&get_string(doc, &obj, "role")?)?,
                     text: get_text(doc, &obj, "text").unwrap_or_default(),
+                    reasoning: get_text(doc, &obj, "reasoning").unwrap_or_default(),
                     status: MessageStatus::parse(&get_string(doc, &obj, "status")?)?,
                     created: get_i64(doc, &obj, "created").unwrap_or_default(),
                 })
@@ -310,6 +314,34 @@ pub fn append_text(tx: &mut impl Transactable, id: &str, text: &str) -> bool {
     let end = tx.length(&body);
     tx.splice_text(&body, end, 0, text)
         .expect("text is a text object");
+    true
+}
+
+/// Appends to a message's reasoning, starting it if the message has none, returning whether the message exists.
+pub fn append_reasoning(tx: &mut impl Transactable, id: &str, text: &str) -> bool {
+    let Some(msg) = find_message(tx, id) else {
+        return false;
+    };
+    let body = match get_obj(tx, &msg, "reasoning") {
+        Some(body) => body,
+        None => tx
+            .put_object(&msg, "reasoning", ObjType::Text)
+            .expect("message is a map"),
+    };
+    let end = tx.length(&body);
+    tx.splice_text(&body, end, 0, text)
+        .expect("text is a text object");
+    true
+}
+
+/// Removes a message's reasoning, returning whether the message exists.
+pub fn clear_reasoning(tx: &mut impl Transactable, id: &str) -> bool {
+    let Some(msg) = find_message(tx, id) else {
+        return false;
+    };
+    if get_obj(tx, &msg, "reasoning").is_some() {
+        tx.delete(&msg, "reasoning").expect("message is a map");
+    }
     true
 }
 

@@ -135,6 +135,7 @@ fn entry(name: &str, config: ProviderConfig) -> anyhow::Result<ProviderEntry> {
                 delay: Duration::from_millis(echo.delay_ms),
                 word_delay: Duration::from_millis(echo.word_delay_ms),
                 continues: echo.continues,
+                reasons: echo.reasons,
             }),
             echo.models,
         ),

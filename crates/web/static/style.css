@@ -84,6 +84,32 @@ h2 {
   font-weight: bold;
 }
 
+.message .body {
+  flex: 1;
+  min-width: 0;
+}
+
+.reasoning {
+  color: var(--muted);
+  margin-bottom: 0.3rem;
+}
+
+.reasoning summary {
+  cursor: pointer;
+  font-style: italic;
+}
+
+.reasoning.thinking summary::after {
+  content: "…";
+}
+
+.reasoning-text {
+  font-style: italic;
+  border-left: 2px solid var(--line);
+  padding-left: 0.6rem;
+  margin: 0.3rem 0;
+}
+
 .message.assistant .who {
   color: var(--accent);
 }
@@ -91,6 +117,11 @@ h2 {
 .message.streaming .text::after {
   content: "…";
   color: var(--muted);
+}
+
+/* The summary already shows the reply is coming while the model thinks. */
+.reasoning.thinking + .text::after {
+  content: none;
 }
 
 .message.interrupted .text {
