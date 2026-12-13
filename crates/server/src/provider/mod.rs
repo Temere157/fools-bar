@@ -6,7 +6,7 @@ mod openai;
 use std::collections::BTreeMap;
 
 use anyhow::{Context, bail};
-use fools_bar_protocol::schema::Role;
+use fools_bar_protocol::schema::{Report, Role};
 use futures::FutureExt;
 use futures::future::BoxFuture;
 use futures::stream::BoxStream;
@@ -22,12 +22,14 @@ pub struct Turn {
 }
 
 /// A new part of a reply, as a provider generates it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Piece {
     /// More of a reasoning model's thinking, which comes before the reply's text and isn't part of it.
     Reasoning(String),
     /// More of the reply's text.
     Text(String),
+    /// What the provider reported about generating the reply, usually once it's finished; its fields add to and replace any reported earlier.
+    Report(Report),
 }
 
 /// What to do with a reply cut off by a shutdown, a crash or a failed request.
@@ -45,7 +47,7 @@ pub trait Provider: Send + Sync + 'static {
 
     /// Generates `model`'s reply to `conversation`, carrying on from `prefill`, which the reply's text already starts with.
     ///
-    /// The stream yields the text that follows `prefill`, piece by piece, along with any reasoning the model does.
+    /// The stream yields the text that follows `prefill`, piece by piece, along with any reasoning the model does and whatever the provider reports about it.
     /// It ends once the reply is finished, or with an error if generating it fails; what it yielded before the error is kept, as a reply cut off by a crash would be.
     fn generate(
         &self,

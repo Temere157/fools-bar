@@ -2,9 +2,9 @@
 
 mod common;
 
-use common::llama::{FakeLlama, Step};
+use common::llama::{COMPLETION_ID, FINGERPRINT, FakeLlama, Step};
 use common::{Client, TestServer};
-use fools_bar_protocol::schema::{MessageStatus, Role};
+use fools_bar_protocol::schema::{MessageStatus, Metadata, Report, Role};
 use fools_bar_server::{ModelRef, OpenAi, ProviderEntry, Providers};
 use serde_json::{Value, json};
 
@@ -57,6 +57,12 @@ async fn streams_a_reply() {
     client.post(&session, "m1", "hi").await;
     let messages = client.wait_idle(&session).await;
     server.stop().await;
+    let metadata: Vec<_> = client
+        .session(&session)
+        .messages
+        .into_iter()
+        .map(|m| m.metadata)
+        .collect();
 
     assert_eq!(
         texts(&messages),
@@ -70,6 +76,7 @@ async fn streams_a_reply() {
             "model": "qwen",
             "messages": [{ "role": "user", "content": "hi" }],
             "stream": true,
+            "stream_options": { "include_usage": true },
         })
     );
     assert_eq!(requests[0].authorization.as_deref(), Some("Bearer secret"));
@@ -77,6 +84,33 @@ async fn streams_a_reply() {
         requests[0].user_agent.as_deref(),
         Some(concat!("fools-bar/", env!("CARGO_PKG_VERSION")))
     );
+    assert_eq!(
+        metadata,
+        [
+            Metadata::default(),
+            Metadata {
+                provider: Some("llama".to_owned()),
+                model: Some("qwen".to_owned()),
+                finished: Some(1_700_000_000_000),
+                report: fake_report(3),
+            }
+        ]
+    );
+}
+
+/// What the fake llama server reports about a reply of `pieces` pieces.
+fn fake_report(pieces: u64) -> Report {
+    Report {
+        finish_reason: Some("stop".to_owned()),
+        response_model: Some("fake-served".to_owned()),
+        response_id: Some(COMPLETION_ID.to_owned()),
+        fingerprint: Some(FINGERPRINT.to_owned()),
+        prompt_tokens: Some(7),
+        cached_tokens: Some(2),
+        completion_tokens: Some(pieces),
+        prompt_ms: Some(12.5),
+        generation_ms: Some(250.0),
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -157,6 +191,10 @@ async fn continues_a_dropped_reply() {
             { "role": "assistant", "content": "one two " },
         ])
     );
+    // The dropped request reported nothing, so the report is the continuation's alone.
+    let reply = &client.session(&session).messages[1];
+    assert_eq!(reply.metadata.report, fake_report(1));
+    assert_eq!(reply.metadata.model.as_deref(), Some("test"));
 }
 
 #[tokio::test(start_paused = true)]
@@ -245,6 +283,14 @@ async fn records_reasoning_apart_from_the_reply() {
         .into_iter()
         .map(|m| (m.text, m.reasoning))
         .collect();
+    // The reasoning counts towards the tokens generated.
+    assert_eq!(
+        client.session(&session).messages[1]
+            .metadata
+            .report
+            .completion_tokens,
+        Some(3)
+    );
     assert_eq!(
         reasoning,
         [

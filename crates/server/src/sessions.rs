@@ -192,11 +192,11 @@ impl SessionTask {
         prefill: &str,
     ) -> anyhow::Result<Ended> {
         let providers = &self.config.providers;
-        let mut pieces = providers.default_provider().generate(
-            &providers.default_model().model,
-            conversation,
-            prefill,
-        );
+        let model = providers.default_model();
+        doc.change(|tx| schema::start_metadata(tx, reply, &model.provider, &model.model))?;
+        let mut pieces = providers
+            .default_provider()
+            .generate(&model.model, conversation, prefill);
         loop {
             let piece = tokio::select! {
                 () = self.shutdown.cancelled() => return Ok(Ended::Shutdown),
@@ -209,6 +209,9 @@ impl SessionTask {
                 Some(Ok(Piece::Reasoning(text))) => {
                     doc.change(|tx| schema::append_reasoning(tx, reply, &text))?;
                 }
+                Some(Ok(Piece::Report(report))) => {
+                    doc.change(|tx| schema::record_report(tx, reply, &report))?;
+                }
                 Some(Err(e)) => {
                     tracing::warn!(
                         "session {}: generating reply {reply} failed: {e:#}",
@@ -217,7 +220,9 @@ impl SessionTask {
                     return Ok(Ended::Failed);
                 }
                 None => {
+                    let now = self.config.clock.now_ms();
                     doc.change(|tx| {
+                        schema::set_finished(tx, reply, now);
                         schema::set_message_status(tx, reply, MessageStatus::Complete)
                     })?;
                     return Ok(Ended::Complete);

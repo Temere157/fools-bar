@@ -6,7 +6,7 @@ expression: harness.screen()
 "│you  hello world                                │"
 "│echo ▸ thought                                  │"
 "│     hello world                                │"
-"│                                                │"
+"│     echo · 11 tokens · 1.0 tok/s               │"
 "│                                                │"
 "│                                                │"
 "└────────────────────────────────────────────────┘"

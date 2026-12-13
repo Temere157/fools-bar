@@ -68,6 +68,20 @@ A reply cut off before its text started is retried in place with its thinking cl
 
 Clients fold the thinking away by default, showing only that the model is thinking or has thought, because it can be far longer than the reply and push it out of view.
 
+## Metadata
+
+A reply records how it was generated, so a conversation can be looked back on knowing which model said what, and how well it ran.
+The server records the provider and model a reply is asked of when it starts generating it, and when it finished.
+It also records what the provider reports once the reply is done: why the model stopped, the model and build that answered, how many tokens the prompt and reply came to and how many of the prompt's were cached, and how long each took.
+Speeds aren't stored, since they follow from the counts and durations.
+Everything is optional, as providers report different things, so documents written before metadata was recorded read the same, with none.
+
+A report only comes with a finished reply, so one cut off and continued in place reports only on the request that finished it.
+Each attempt at generating a reply starts its metadata afresh, so a report never mixes attempts, and a reply the server started over keeps the model it was cut off from.
+The echo provider reports too, counting words as tokens, so clients can be tried with metadata.
+
+Clients show a short line under each finished reply: its model, how many tokens it generated and how fast, and why it stopped if not because it was done.
+
 ## Running the server
 
 The server only runs under socket activation: it serves the sockets systemd passes it and opens none of its own.

@@ -1,7 +1,7 @@
 //! The components.
 
 use fools_bar_protocol::SessionId;
-use fools_bar_protocol::schema::{MessageStatus, Role, Session, SessionStatus};
+use fools_bar_protocol::schema::{MessageStatus, Metadata, Role, Session, SessionStatus};
 use leptos::prelude::*;
 
 use crate::Client;
@@ -174,6 +174,17 @@ fn MessageRow(session: Memo<Option<Session>>, message_id: String) -> impl IntoVi
     let reasoning = Memo::new(move |_| {
         message.with(|m| m.as_ref().map(|m| m.reasoning.clone()).unwrap_or_default())
     });
+    let metadata = Memo::new(move |_| {
+        message.with(|m| m.as_ref().map(|m| m.metadata.clone()).unwrap_or_default())
+    });
+    // Shown once the reply is no longer being written.
+    let summary = move || {
+        if status.get() == Some(MessageStatus::Streaming) {
+            String::new()
+        } else {
+            metadata.with(Metadata::summary)
+        }
+    };
     // The model is still thinking until the reply's text starts.
     let thinking = move || {
         status.get() == Some(MessageStatus::Streaming) && text.with(|t| t.as_deref() == Some(""))
@@ -202,7 +213,48 @@ fn MessageRow(session: Memo<Option<Session>>, message_id: String) -> impl IntoVi
                     </details>
                 </Show>
                 <span class="text">{move || text.get().unwrap_or_default()}</span>
+                <Show when=move || !summary().is_empty()>
+                    <div class="meta" title=move || metadata.with(details)>{summary}</div>
+                </Show>
             </div>
         </li>
     }
+}
+
+/// Everything recorded about how a reply was generated, a line each, for the tooltip of its summary.
+fn details(metadata: &Metadata) -> String {
+    let report = &metadata.report;
+    let model = match (&metadata.provider, &metadata.model) {
+        (Some(provider), Some(model)) => Some(format!("{provider} / {model}")),
+        (provider, model) => provider.clone().or(model.clone()),
+    };
+    let prompt = report.prompt_tokens.map(|n| match report.cached_tokens {
+        Some(cached) if cached > 0 => format!("{n} ({cached} cached)"),
+        _ => n.to_string(),
+    });
+    let ms = |ms: Option<f64>| ms.map(|ms| format!("{:.2} s", ms / 1000.0));
+    [
+        ("Model", model),
+        ("Answered as", report.response_model.clone()),
+        ("Prompt tokens", prompt),
+        (
+            "Generated tokens",
+            report.completion_tokens.map(|n| n.to_string()),
+        ),
+        ("Prompt time", ms(report.prompt_ms)),
+        ("Generation time", ms(report.generation_ms)),
+        (
+            "Speed",
+            report
+                .tokens_per_second()
+                .map(|r| format!("{r:.1} tokens/s")),
+        ),
+        ("Finish reason", report.finish_reason.clone()),
+        ("Fingerprint", report.fingerprint.clone()),
+        ("Completion id", report.response_id.clone()),
+    ]
+    .into_iter()
+    .filter_map(|(label, value)| Some(format!("{label}: {}", value?)))
+    .collect::<Vec<_>>()
+    .join("\n")
 }

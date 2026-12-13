@@ -1,6 +1,6 @@
 //! A client for the chat completions API that OpenAI defined and other servers copy, made for llama.cpp's `llama-server`.
 //!
-//! It covers what the server's provider needs and no more: listing the models, and one streamed completion at a time, yielding the reply's text, and a reasoning model's thinking, as they're generated.
+//! It covers what the server's provider needs and no more: listing the models, and one streamed completion at a time, yielding the reply's text, and a reasoning model's thinking, as they're generated, then what the server reported about the completion.
 //! A conversation may end with an assistant message, which llama.cpp continues in place rather than answering, so a reply cut off partway can be carried on from where it stopped.
 
 use eventsource_stream::Eventsource;
@@ -98,33 +98,41 @@ impl Client {
 
     /// Starts a completion of `request`, streaming the reply piece by piece.
     ///
-    /// The stream ends after the last piece once the server says the reply is finished, and yields an error instead if the connection ends before that.
+    /// Once the server says the reply is finished, the stream yields a [`Summary`] of it and ends; it yields an error instead if the connection ends before that.
     pub async fn stream_chat(
         &self,
         request: &ChatRequest,
-    ) -> Result<BoxStream<'static, Result<Piece, Error>>, Error> {
+    ) -> Result<BoxStream<'static, Result<Update, Error>>, Error> {
         let response = self
             .request(reqwest::Method::POST, "chat/completions")
             .json(&Body {
                 request,
                 stream: true,
+                stream_options: StreamOptions {
+                    include_usage: true,
+                },
             })
             .send()
             .await?;
         let response = checked(response).await?;
         let events = response.bytes_stream().eventsource().boxed();
-        let pieces = stream::unfold(Some((events, false)), |state| async move {
-            let (mut events, mut finished) = state?;
+        let state = State {
+            events,
+            summary: Summary::default(),
+            finished: false,
+        };
+        let updates = stream::unfold(Some(state), |state| async move {
+            let mut state = state?;
             loop {
-                let event = match events.next().await {
+                let event = match state.events.next().await {
                     Some(Ok(event)) => event,
                     Some(Err(e)) => return Some((Err(Error::Stream(e.to_string())), None)),
                     // A server that said the reply was finished but dropped the connection before `[DONE]` still sent all of it.
-                    None if finished => return None,
+                    None if state.finished => return Some((Ok(Update::Done(state.summary)), None)),
                     None => return Some((Err(Error::Truncated), None)),
                 };
                 if event.data == "[DONE]" {
-                    return None;
+                    return Some((Ok(Update::Done(state.summary)), None));
                 }
                 let chunk = match serde_json::from_str::<Chunk>(&event.data) {
                     Ok(chunk) => chunk,
@@ -133,19 +141,48 @@ impl Client {
                 if let Some(error) = chunk.error {
                     return Some((Err(Error::Api(error.to_string())), None));
                 }
+                let summary = &mut state.summary;
+                summary.id = chunk.id.or(summary.id.take());
+                summary.model = chunk.model.or(summary.model.take());
+                summary.system_fingerprint = chunk
+                    .system_fingerprint
+                    .or(summary.system_fingerprint.take());
+                summary.usage = chunk.usage.or(summary.usage.take());
+                summary.timings = chunk.timings.or(summary.timings.take());
                 let mut piece = Piece::default();
                 for choice in chunk.choices {
                     piece.reasoning.extend(choice.delta.reasoning_content);
                     piece.content.extend(choice.delta.content);
-                    finished |= choice.finish_reason.is_some();
+                    if let Some(reason) = choice.finish_reason {
+                        summary.finish_reason = Some(reason);
+                        state.finished = true;
+                    }
                 }
                 if !piece.reasoning.is_empty() || !piece.content.is_empty() {
-                    return Some((Ok(piece), Some((events, finished))));
+                    return Some((Ok(Update::Piece(piece)), Some(state)));
                 }
             }
         });
-        Ok(pieces.boxed())
+        Ok(updates.boxed())
     }
+}
+
+struct State {
+    events: BoxStream<
+        'static,
+        Result<eventsource_stream::Event, eventsource_stream::EventStreamError<reqwest::Error>>,
+    >,
+    summary: Summary,
+    /// Whether a choice has had a finish reason.
+    finished: bool,
+}
+
+/// What a streamed completion yields.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Update {
+    Piece(Piece),
+    /// The reply is finished; this is the last update.
+    Done(Summary),
 }
 
 /// The new part of a streamed reply.
@@ -155,6 +192,49 @@ pub struct Piece {
     pub reasoning: String,
     /// More of the reply's text.
     pub content: String,
+}
+
+/// What the server said about a finished completion, from the last chunk that said each part.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Summary {
+    /// The completion's id.
+    pub id: Option<String>,
+    /// The model that answered, which llama.cpp gives as the one asked for, or its own alias for the one it serves.
+    pub model: Option<String>,
+    /// Identifies the server's build, which llama.cpp gives as its version and commit.
+    pub system_fingerprint: Option<String>,
+    /// Why the model stopped: `stop` when it finished, `length` when it hit the token limit.
+    pub finish_reason: Option<String>,
+    pub usage: Option<Usage>,
+    /// llama.cpp's own measure of how long the completion took, which servers other than llama.cpp don't send.
+    pub timings: Option<Timings>,
+}
+
+/// The tokens a completion used.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct Usage {
+    pub prompt_tokens: Option<u64>,
+    pub completion_tokens: Option<u64>,
+    pub prompt_tokens_details: Option<PromptTokensDetails>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct PromptTokensDetails {
+    /// How many of the prompt's tokens were reused from the cache.
+    pub cached_tokens: Option<u64>,
+}
+
+/// How long a completion took, as llama.cpp measures it.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct Timings {
+    /// How many of the prompt's tokens were taken from the cache rather than processed.
+    pub cache_n: Option<u64>,
+    /// How many of the prompt's tokens were processed.
+    pub prompt_n: Option<u64>,
+    pub prompt_ms: Option<f64>,
+    /// How many tokens were generated.
+    pub predicted_n: Option<u64>,
+    pub predicted_ms: Option<f64>,
 }
 
 /// The response, or an error holding what the server said if it failed.
@@ -184,13 +264,25 @@ struct Body<'a> {
     #[serde(flatten)]
     request: &'a ChatRequest,
     stream: bool,
+    stream_options: StreamOptions,
+}
+
+#[derive(Serialize)]
+struct StreamOptions {
+    /// Asks for a last chunk with the completion's usage, which llama.cpp only sends when asked.
+    include_usage: bool,
 }
 
 /// One event of a streamed completion.
 #[derive(Deserialize)]
 struct Chunk {
+    id: Option<String>,
+    model: Option<String>,
+    system_fingerprint: Option<String>,
     #[serde(default)]
     choices: Vec<Choice>,
+    usage: Option<Usage>,
+    timings: Option<Timings>,
     /// What llama.cpp sends in place of a chunk when generation fails partway.
     error: Option<serde_json::Value>,
 }

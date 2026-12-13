@@ -129,6 +129,37 @@ async fn completions(
         .collect();
     if end == Some(true) {
         events.push(chunk(json!({}), json!("stop")));
+        let include_usage = shared.requests.lock().unwrap().last().unwrap().body["stream_options"]
+            ["include_usage"]
+            == json!(true);
+        let timings = json!({
+            "cache_n": 2,
+            "prompt_n": 5,
+            "prompt_ms": 12.5,
+            "prompt_per_token_ms": 2.5,
+            "prompt_per_second": 400.0,
+            "predicted_n": reasoning.len() + pieces.len(),
+            "predicted_ms": 250.0,
+            "predicted_per_token_ms": 50.0,
+            "predicted_per_second": 20.0,
+        });
+        // Like llama.cpp, the timings go on the last chunk: the usage chunk if asked for, or else the one that finishes.
+        if include_usage {
+            let usage = json!({
+                "completion_tokens": reasoning.len() + pieces.len(),
+                "prompt_tokens": 7,
+                "total_tokens": 7 + reasoning.len() + pieces.len(),
+                "prompt_tokens_details": { "cached_tokens": 2 },
+            });
+            let mut last = envelope(json!([]));
+            last["usage"] = usage;
+            last["timings"] = timings;
+            events.push(format!("data: {last}\n\n"));
+        } else {
+            let mut last = envelope(json!([{ "index": 0, "delta": {}, "finish_reason": "stop" }]));
+            last["timings"] = timings;
+            *events.last_mut().unwrap() = format!("data: {last}\n\n");
+        }
         events.push("data: [DONE]\n\n".to_owned());
     }
     let body = stream::iter(events).map(Ok::<_, std::convert::Infallible>);
@@ -139,11 +170,26 @@ async fn completions(
     ([(header::CONTENT_TYPE, "text/event-stream")], body).into_response()
 }
 
+/// The id the fake gives every completion.
+pub const COMPLETION_ID: &str = "chatcmpl-fake";
+
+/// The fingerprint the fake gives every chunk, in llama.cpp's form.
+pub const FINGERPRINT: &str = "b7000-0123abcd";
+
 /// An event carrying one chunk of a streamed completion, as llama.cpp sends it.
 fn chunk(delta: Value, finish_reason: Value) -> String {
-    let chunk = json!({
-        "object": "chat.completion.chunk",
-        "choices": [{ "index": 0, "delta": delta, "finish_reason": finish_reason }],
-    });
+    let chunk = envelope(json!([{ "index": 0, "delta": delta, "finish_reason": finish_reason }]));
     format!("data: {chunk}\n\n")
+}
+
+/// A chunk with `choices`, and the fields llama.cpp puts on every chunk.
+fn envelope(choices: Value) -> Value {
+    json!({
+        "choices": choices,
+        "created": 1_700_000_000,
+        "id": COMPLETION_ID,
+        "model": "fake-served",
+        "system_fingerprint": FINGERPRINT,
+        "object": "chat.completion.chunk",
+    })
 }

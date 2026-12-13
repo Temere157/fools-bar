@@ -3,6 +3,7 @@
 //! The index is a map from session id to an entry with the session's title, creation time and status.
 //! A session's document holds the list of its messages.
 //! A reply from a reasoning model also holds the model's thinking, kept apart from its text so clients can show it differently and it isn't sent back to the model.
+//! A reply also holds its metadata: which model wrote it, and what the provider reported about generating it.
 //!
 //! Each side writes only some fields, so the CRDT's merge never has to pick between two meanings: clients create sessions and post user messages, and the server writes replies and statuses.
 //! The documents still merge whatever either side writes; the split is a convention, not enforced.
@@ -74,6 +75,17 @@ fn get_string(doc: &impl ReadDoc, obj: &ObjId, key: &str) -> Option<String> {
 
 fn get_i64(doc: &impl ReadDoc, obj: &ObjId, key: &str) -> Option<i64> {
     get_scalar(doc, obj, key).and_then(|v| v.as_i64())
+}
+
+fn get_u64(doc: &impl ReadDoc, obj: &ObjId, key: &str) -> Option<u64> {
+    get_scalar(doc, obj, key).and_then(|v| v.as_u64())
+}
+
+fn get_f64(doc: &impl ReadDoc, obj: &ObjId, key: &str) -> Option<f64> {
+    match get_scalar(doc, obj, key)? {
+        ScalarValue::F64(v) => Some(v),
+        v => v.as_i64().map(|v| v as f64),
+    }
 }
 
 fn get_text(doc: &impl ReadDoc, obj: &ObjId, key: &str) -> Option<String> {
@@ -203,12 +215,12 @@ pub fn set_session_status(tx: &mut impl Transactable, id: &SessionId, status: Se
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Session {
     pub messages: Vec<Message>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Message {
     pub id: String,
     pub role: Role,
@@ -218,6 +230,120 @@ pub struct Message {
     pub status: MessageStatus,
     /// Milliseconds since the Unix epoch.
     pub created: i64,
+    /// Empty for a user's message.
+    pub metadata: Metadata,
+}
+
+/// What is known about how a reply was generated.
+///
+/// Every field is optional, as what a provider reports varies, and a reply cut off before it finished has none of the report.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Metadata {
+    /// The name of the provider the server is configured with that the reply came from.
+    pub provider: Option<String>,
+    /// The model the reply was asked of, by the provider's id for it.
+    pub model: Option<String>,
+    /// When the reply was finished, in milliseconds since the Unix epoch.
+    pub finished: Option<i64>,
+    pub report: Report,
+}
+
+/// What a provider reported about generating a reply.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Report {
+    /// Why the model stopped, such as `stop` when it finished or `length` when it hit a limit.
+    pub finish_reason: Option<String>,
+    /// The model that answered, by the name the provider gave it, which may differ from the one asked for.
+    pub response_model: Option<String>,
+    /// The provider's id for the completion.
+    pub response_id: Option<String>,
+    /// The provider's build or configuration, which changes when the same model may answer differently.
+    pub fingerprint: Option<String>,
+    /// How many tokens the conversation handed to the model came to.
+    pub prompt_tokens: Option<u64>,
+    /// How many of the prompt's tokens were reused from a cache rather than processed again.
+    pub cached_tokens: Option<u64>,
+    /// How many tokens the model generated, its reasoning included.
+    pub completion_tokens: Option<u64>,
+    /// How long processing the prompt took, in milliseconds.
+    pub prompt_ms: Option<f64>,
+    /// How long generating the reply took, in milliseconds.
+    pub generation_ms: Option<f64>,
+}
+
+impl Report {
+    /// Fills in the fields `other` has, keeping the rest.
+    pub fn merge(&mut self, other: Report) {
+        macro_rules! take {
+            ($($field:ident),*) => { $(if other.$field.is_some() { self.$field = other.$field; })* };
+        }
+        take!(
+            finish_reason,
+            response_model,
+            response_id,
+            fingerprint,
+            prompt_tokens,
+            cached_tokens,
+            completion_tokens,
+            prompt_ms,
+            generation_ms
+        );
+    }
+
+    /// How many tokens the reply was generated at a second, if the report says.
+    pub fn tokens_per_second(&self) -> Option<f64> {
+        let tokens = self.completion_tokens? as f64;
+        let ms = self.generation_ms.filter(|ms| *ms > 0.0)?;
+        Some(tokens * 1000.0 / ms)
+    }
+}
+
+impl Metadata {
+    /// A line for clients to show under a finished reply: the model, how many tokens it generated and how fast, and why it stopped if not because it was done.
+    ///
+    /// Empty if nothing is known.
+    pub fn summary(&self) -> String {
+        let report = &self.report;
+        let parts = [
+            self.model.clone(),
+            report.completion_tokens.map(|n| match n {
+                1 => "1 token".to_owned(),
+                n => format!("{n} tokens"),
+            }),
+            report.tokens_per_second().map(|r| format!("{r:.1} tok/s")),
+            report
+                .finish_reason
+                .as_deref()
+                .filter(|r| *r != "stop")
+                .map(|r| match r {
+                    "length" => "hit the length limit".to_owned(),
+                    r => format!("stopped: {r}"),
+                }),
+        ];
+        parts.into_iter().flatten().collect::<Vec<_>>().join(" · ")
+    }
+
+    fn read(doc: &impl ReadDoc, obj: &ObjId) -> Self {
+        let Some(meta) = get_obj(doc, obj, "metadata") else {
+            return Self::default();
+        };
+        Self {
+            provider: get_string(doc, &meta, "provider"),
+            model: get_string(doc, &meta, "model"),
+            finished: get_i64(doc, &meta, "finished"),
+            report: Report {
+                finish_reason: get_string(doc, &meta, "finish_reason"),
+                response_model: get_string(doc, &meta, "response_model"),
+                response_id: get_string(doc, &meta, "response_id"),
+                fingerprint: get_string(doc, &meta, "fingerprint"),
+                prompt_tokens: get_u64(doc, &meta, "prompt_tokens"),
+                cached_tokens: get_u64(doc, &meta, "cached_tokens"),
+                completion_tokens: get_u64(doc, &meta, "completion_tokens"),
+                prompt_ms: get_f64(doc, &meta, "prompt_ms"),
+                generation_ms: get_f64(doc, &meta, "generation_ms"),
+            },
+        }
+    }
 }
 
 impl Session {
@@ -236,6 +362,7 @@ impl Session {
                     reasoning: get_text(doc, &obj, "reasoning").unwrap_or_default(),
                     status: MessageStatus::parse(&get_string(doc, &obj, "status")?)?,
                     created: get_i64(doc, &obj, "created").unwrap_or_default(),
+                    metadata: Metadata::read(doc, &obj),
                 })
             })
             .collect();
@@ -342,6 +469,81 @@ pub fn clear_reasoning(tx: &mut impl Transactable, id: &str) -> bool {
     if get_obj(tx, &msg, "reasoning").is_some() {
         tx.delete(&msg, "reasoning").expect("message is a map");
     }
+    true
+}
+
+/// Starts a message's metadata afresh, recording the model it is being generated by, returning whether the message exists.
+///
+/// Anything reported about an earlier attempt at generating it is dropped.
+pub fn start_metadata(tx: &mut impl Transactable, id: &str, provider: &str, model: &str) -> bool {
+    let Some(msg) = find_message(tx, id) else {
+        return false;
+    };
+    let meta = tx
+        .put_object(&msg, "metadata", ObjType::Map)
+        .expect("message is a map");
+    tx.put(&meta, "provider", provider)
+        .expect("metadata is a map");
+    tx.put(&meta, "model", model).expect("metadata is a map");
+    true
+}
+
+fn metadata_obj(tx: &mut impl Transactable, id: &str) -> Option<ObjId> {
+    let msg = find_message(tx, id)?;
+    Some(match get_obj(tx, &msg, "metadata") {
+        Some(meta) => meta,
+        None => tx
+            .put_object(&msg, "metadata", ObjType::Map)
+            .expect("message is a map"),
+    })
+}
+
+/// Records the fields `report` has in a message's metadata, keeping the rest, returning whether the message exists.
+pub fn record_report(tx: &mut impl Transactable, id: &str, report: &Report) -> bool {
+    let Some(meta) = metadata_obj(tx, id) else {
+        return false;
+    };
+    let strings = [
+        ("finish_reason", &report.finish_reason),
+        ("response_model", &report.response_model),
+        ("response_id", &report.response_id),
+        ("fingerprint", &report.fingerprint),
+    ];
+    for (key, value) in strings {
+        if let Some(value) = value {
+            tx.put(&meta, key, value.as_str())
+                .expect("metadata is a map");
+        }
+    }
+    let counts = [
+        ("prompt_tokens", report.prompt_tokens),
+        ("cached_tokens", report.cached_tokens),
+        ("completion_tokens", report.completion_tokens),
+    ];
+    for (key, value) in counts {
+        if let Some(value) = value {
+            tx.put(&meta, key, value).expect("metadata is a map");
+        }
+    }
+    let durations = [
+        ("prompt_ms", report.prompt_ms),
+        ("generation_ms", report.generation_ms),
+    ];
+    for (key, value) in durations {
+        if let Some(value) = value {
+            tx.put(&meta, key, value).expect("metadata is a map");
+        }
+    }
+    true
+}
+
+/// Records when a message was finished, returning whether the message exists.
+pub fn set_finished(tx: &mut impl Transactable, id: &str, finished: i64) -> bool {
+    let Some(meta) = metadata_obj(tx, id) else {
+        return false;
+    };
+    tx.put(&meta, "finished", finished)
+        .expect("metadata is a map");
     true
 }
 

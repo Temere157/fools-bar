@@ -11,6 +11,8 @@ expression: "harness.render(move || view! { <SessionView id=view_id/> }.into_any
 <!>
 <!--<() />-->
 <span class="text">hello world</span>
+<!>
+<!--<() />-->
 </div>
 </li>
 <li class="message  assistant">
@@ -21,6 +23,13 @@ expression: "harness.render(move || view! { <SessionView id=view_id/> }.into_any
 <div class="reasoning-text">They want their words back, so I'll repeat them.</div>
 </details>
 <span class="text">hello world</span>
+<div title="Model: default / echo
+Prompt tokens: 2
+Generated tokens: 11
+Prompt time: 1.00 s
+Generation time: 11.00 s
+Speed: 1.0 tokens/s
+Finish reason: stop" class="meta">echo · 11 tokens · 1.0 tok/s</div>
 </div>
 </li>
 <!>

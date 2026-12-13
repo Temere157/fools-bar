@@ -1,6 +1,7 @@
 //! The terminal client: a list of sessions, and a view of one where you post messages and watch the replies arrive.
 //!
 //! A reasoning model's thinking is shown folded to one line above its reply, and tab unfolds all of it in every reply, as there is no per-message cursor to unfold just one.
+//! Under a reply that's no longer being written goes a dim line summing up its metadata.
 //!
 //! [`App`] holds what's on screen and the client's copies of the documents, and does no I/O, so tests drive it with keys and render it to text; [`run`] connects it to the terminal and the server.
 
@@ -306,6 +307,10 @@ fn message_lines(session: Option<&Session>, show_reasoning: bool) -> Vec<Line<'s
             MessageStatus::Interrupted => text.push(Span::raw(" (interrupted)").dim()),
         }
         lines.push(Line::from(text));
+        let summary = message.metadata.summary();
+        if message.status != MessageStatus::Streaming && !summary.is_empty() {
+            lines.push(Line::from(Span::raw(format!("     {summary}")).dim()));
+        }
     }
     lines
 }
