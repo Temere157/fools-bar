@@ -97,6 +97,7 @@ impl SessionTask {
         let mut failures = 0;
         loop {
             changed.borrow_and_update();
+            self.stamp_received(&doc)?;
             let session = doc.read(Session::read)?;
             let ended = match session.pending() {
                 None => {
@@ -197,9 +198,17 @@ impl SessionTask {
         let mut pieces = providers
             .default_provider()
             .generate(&model.model, conversation, prefill);
+        // Messages the user posts while the reply is written are seen as they arrive.
+        let mut changed = doc.subscribe();
         loop {
             let piece = tokio::select! {
                 () = self.shutdown.cancelled() => return Ok(Ended::Shutdown),
+                result = changed.changed() => {
+                    if result.is_ok() {
+                        self.stamp_received(doc)?;
+                    }
+                    continue;
+                }
                 piece = pieces.next() => piece,
             };
             match piece {
@@ -229,6 +238,20 @@ impl SessionTask {
                 }
             }
         }
+    }
+
+    /// Records the server seeing the user's messages it hasn't yet.
+    fn stamp_received(&self, doc: &Entry) -> anyhow::Result<()> {
+        let unreceived = doc.read(schema::unreceived);
+        if !unreceived.is_empty() {
+            let now = self.config.clock.now_ms();
+            doc.change(|tx| {
+                for id in &unreceived {
+                    schema::set_received(tx, id, now);
+                }
+            })?;
+        }
+        Ok(())
     }
 
     fn set_status(&self, status: SessionStatus) -> anyhow::Result<()> {

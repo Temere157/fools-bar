@@ -54,6 +54,7 @@ async fn replies_by_echoing() {
                 generation_ms: Some(3000.0),
                 ..Report::default()
             },
+            ..Metadata::default()
         }
     );
     client
@@ -81,6 +82,17 @@ async fn replies_to_each_message_in_turn() {
         .await;
     // Posted while the first reply is still being written.
     client.post(&session, "m2", "four five").await;
+    // The server records seeing it straight away, not once the reply is done.
+    let reply_status = client
+        .wait_session(&session, |s| {
+            s.messages
+                .get(2)?
+                .metadata
+                .received
+                .map(|_| s.messages[1].status)
+        })
+        .await;
+    assert_eq!(reply_status, MessageStatus::Streaming);
     client
         .wait_session(&session, |s| (s.messages.len() == 4).then_some(()))
         .await;

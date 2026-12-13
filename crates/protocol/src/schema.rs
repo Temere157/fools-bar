@@ -3,7 +3,7 @@
 //! The index is a map from session id to an entry with the session's title, creation time and status.
 //! A session's document holds the list of its messages.
 //! A reply from a reasoning model also holds the model's thinking, kept apart from its text so clients can show it differently and it isn't sent back to the model.
-//! A reply also holds its metadata: which model wrote it, and what the provider reported about generating it.
+//! Every message also holds its metadata: for a user's message, which client sent it and when the server first saw it, and for a reply, which model wrote it and what the provider reported about generating it.
 //!
 //! Each side writes only some fields, so the CRDT's merge never has to pick between two meanings: clients create sessions and post user messages, and the server writes replies and statuses.
 //! The documents still merge whatever either side writes; the split is a convention, not enforced.
@@ -230,15 +230,22 @@ pub struct Message {
     pub status: MessageStatus,
     /// Milliseconds since the Unix epoch.
     pub created: i64,
-    /// Empty for a user's message.
     pub metadata: Metadata,
 }
 
-/// What is known about how a reply was generated.
+/// What is known about where a message came from.
 ///
-/// Every field is optional, as what a provider reports varies, and a reply cut off before it finished has none of the report.
+/// Every field is optional: a user's message has only the fields about clients, a reply only those about models, what a provider reports varies, and a reply cut off before it finished has none of the report.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Metadata {
+    /// The client that sent a user's message, as its name and version, such as `fools-bar-tui/0.1.0`.
+    pub client: Option<String>,
+    /// The user agent of the browser a user's message was sent from, when that client is the web UI.
+    pub user_agent: Option<String>,
+    /// When the server first saw a user's message, in milliseconds since the Unix epoch.
+    ///
+    /// The message's own creation time is by the client's clock, and it may have been written while the client was disconnected.
+    pub received: Option<i64>,
     /// The name of the provider the server is configured with that the reply came from.
     pub provider: Option<String>,
     /// The model the reply was asked of, by the provider's id for it.
@@ -328,6 +335,9 @@ impl Metadata {
             return Self::default();
         };
         Self {
+            client: get_string(doc, &meta, "client"),
+            user_agent: get_string(doc, &meta, "user_agent"),
+            received: get_i64(doc, &meta, "received"),
             provider: get_string(doc, &meta, "provider"),
             model: get_string(doc, &meta, "model"),
             finished: get_i64(doc, &meta, "finished"),
@@ -543,6 +553,61 @@ pub fn set_finished(tx: &mut impl Transactable, id: &str, finished: i64) -> bool
         return false;
     };
     tx.put(&meta, "finished", finished)
+        .expect("metadata is a map");
+    true
+}
+
+/// Records the client that sent a user's message, returning whether the message exists.
+pub fn set_client(
+    tx: &mut impl Transactable,
+    id: &str,
+    client: &str,
+    user_agent: Option<&str>,
+) -> bool {
+    let Some(meta) = metadata_obj(tx, id) else {
+        return false;
+    };
+    tx.put(&meta, "client", client).expect("metadata is a map");
+    if let Some(user_agent) = user_agent {
+        tx.put(&meta, "user_agent", user_agent)
+            .expect("metadata is a map");
+    }
+    true
+}
+
+/// The ids of the user's messages the server hasn't yet recorded seeing, oldest first.
+///
+/// Only those after the last reply are looked at, so the messages answered before receipt was recorded aren't given a time long after they arrived.
+pub fn unreceived(doc: &impl ReadDoc) -> Vec<String> {
+    let Some(list) = get_obj(doc, &ROOT, "messages") else {
+        return Vec::new();
+    };
+    let mut ids = Vec::new();
+    for at in (0..doc.length(&list)).rev() {
+        let Ok(Some((Value::Object(_), obj))) = doc.get(&list, at) else {
+            continue;
+        };
+        if get_string(doc, &obj, "role").as_deref() == Some(Role::Assistant.as_str()) {
+            break;
+        }
+        let received =
+            get_obj(doc, &obj, "metadata").and_then(|meta| get_i64(doc, &meta, "received"));
+        if received.is_none()
+            && let Some(id) = get_string(doc, &obj, "id")
+        {
+            ids.push(id);
+        }
+    }
+    ids.reverse();
+    ids
+}
+
+/// Records when the server first saw a user's message, returning whether the message exists.
+pub fn set_received(tx: &mut impl Transactable, id: &str, received: i64) -> bool {
+    let Some(meta) = metadata_obj(tx, id) else {
+        return false;
+    };
+    tx.put(&meta, "received", received)
         .expect("metadata is a map");
     true
 }

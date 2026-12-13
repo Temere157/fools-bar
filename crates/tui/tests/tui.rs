@@ -9,7 +9,7 @@ use fools_bar_protocol::connection::Connection;
 use fools_bar_protocol::schema::{Index, MessageStatus, Session, SessionStatus};
 use fools_bar_protocol::{DocId, Replica};
 use fools_bar_server::{Clock, Config, ECHO_REASONING, Echo, Listener, Providers};
-use fools_bar_tui::{App, Sources, socket_candidates};
+use fools_bar_tui::{App, CLIENT, Sources, socket_candidates};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use tokio_util::sync::CancellationToken;
@@ -165,6 +165,23 @@ async fn shows_a_reply_as_it_streams_in() {
         .reply_is("hello brave new world", MessageStatus::Complete)
         .await;
     insta::assert_snapshot!("complete", harness.screen());
+    // The message records the client that sent it, and the server records seeing it.
+    let sent = harness
+        .pump_until(|r| {
+            let id = Index::read(r.doc(&DocId::Index)?)
+                .ok()?
+                .sessions
+                .first()?
+                .id
+                .clone();
+            let session = Session::read(r.doc(&DocId::Session(id))?).ok()?;
+            let metadata = session.messages.first()?.metadata.clone();
+            metadata.received.map(|_| metadata)
+        })
+        .await;
+    assert_eq!(sent.client.as_deref(), Some(CLIENT));
+    assert_eq!(sent.user_agent, None);
+    assert_eq!(sent.received, Some(1_700_000_000_000));
 
     harness.key(KeyCode::Esc).await;
     harness

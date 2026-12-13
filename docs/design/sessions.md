@@ -70,6 +70,17 @@ Clients fold the thinking away by default, showing only that the model is thinki
 
 ## Metadata
 
+Every message records where it came from.
+
+A user's message records the client that sent it, by name and version, and the web UI adds the browser's user agent, so a message can be traced to what sent it.
+The server records when it first saw the message too.
+The message's creation time is by the client's clock, which may be wrong, and a message written while disconnected only reaches the server on reconnecting, so the server's time is the one to trust and the gap between them shows the delay.
+The server records seeing messages as they arrive, even while it's writing a reply.
+It only looks at the messages after the last reply, so those answered before receipt was recorded aren't given a time long after they arrived.
+
+Later, a client could also record which device it runs on, telling apart a laptop and a desktop running the same client.
+That would be a name the user configures the client with, sent only when set, rather than anything the client finds out on its own like the hostname, since it says more about the user than the rest.
+
 A reply records how it was generated, so a conversation can be looked back on knowing which model said what, and how well it ran.
 The server records the provider and model a reply is asked of when it starts generating it, and when it finished.
 It also records what the provider reports once the reply is done: why the model stopped, the model and build that answered, how many tokens the prompt and reply came to and how many of the prompt's were cached, and how long each took.

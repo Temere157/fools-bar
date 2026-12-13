@@ -30,6 +30,9 @@ pub fn socket_candidates(instance: &str, runtime_dir: Option<&Path>) -> Vec<Path
         .collect()
 }
 
+/// What the client records itself as on the messages it sends.
+pub const CLIENT: &str = concat!(env!("CARGO_PKG_NAME"), "/", env!("CARGO_PKG_VERSION"));
+
 /// Supplies what would otherwise make the client's output differ between runs.
 pub struct Sources {
     pub session_id: Box<dyn FnMut() -> SessionId>,
@@ -165,14 +168,16 @@ impl App {
                     let text = std::mem::take(&mut self.input);
                     let now = (self.sources.now_ms)();
                     self.replica.change(&DocId::Session(id.clone()), |tx| {
+                        let message = schema::new_message_id();
                         schema::push_message(
                             tx,
-                            &schema::new_message_id(),
+                            &message,
                             Role::User,
                             &text,
                             MessageStatus::Complete,
                             now,
                         );
+                        schema::set_client(tx, &message, CLIENT, None);
                     });
                 }
                 _ => edit(&mut self.input, key),

@@ -87,12 +87,16 @@ async fn streams_a_reply() {
     assert_eq!(
         metadata,
         [
-            Metadata::default(),
+            Metadata {
+                received: Some(1_700_000_000_000),
+                ..Metadata::default()
+            },
             Metadata {
                 provider: Some("llama".to_owned()),
                 model: Some("qwen".to_owned()),
                 finished: Some(1_700_000_000_000),
                 report: fake_report(3),
+                ..Metadata::default()
             }
         ]
     );

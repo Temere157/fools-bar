@@ -9,7 +9,7 @@ use fools_bar_protocol::connection::Connection;
 use fools_bar_protocol::schema::{Index, MessageStatus, Session, SessionStatus};
 use fools_bar_protocol::{DocId, Replica, SessionId};
 use fools_bar_server::{Clock, Config, Echo, Listener, Providers};
-use fools_bar_web::{App, Client, SessionView, Sources};
+use fools_bar_web::{App, CLIENT, Client, SessionView, Sources};
 use leptos::prelude::*;
 use tokio_util::sync::CancellationToken;
 
@@ -64,6 +64,7 @@ impl Harness {
                     SessionId::from_bytes([next; 16])
                 }),
                 now_ms: Box::new(|| 1_700_000_000_000),
+                user_agent: Some("TestBrowser/1.0".to_owned()),
             });
             provide_context(client);
             client
@@ -161,6 +162,16 @@ async fn shows_a_session_as_its_reply_streams_in() {
         })
         .await;
     insta::assert_snapshot!("app", harness.render(|| view! { <App/> }.into_any()));
+    // The message records the client and browser that sent it, and the server records seeing it.
+    let sent = harness
+        .pump_until(|r| {
+            let session = Session::read(r.doc(&DocId::Session(id.clone()))?).ok()?;
+            Some(session.messages.first()?.metadata.clone())
+        })
+        .await;
+    assert_eq!(sent.client.as_deref(), Some(CLIENT));
+    assert_eq!(sent.user_agent.as_deref(), Some("TestBrowser/1.0"));
+    assert_eq!(sent.received, Some(1_700_000_000_000));
     shutdown.cancel();
 }
 
