@@ -8,7 +8,7 @@ use fools_bar_protocol::SessionId;
 use fools_bar_protocol::connection::Connection;
 use fools_bar_protocol::schema::{Index, MessageStatus, Session, SessionStatus};
 use fools_bar_protocol::{DocId, Replica};
-use fools_bar_server::{Clock, Config, Echo, Listener, Providers};
+use fools_bar_server::{Clock, Config, ECHO_REASONING, Echo, Listener, Providers};
 use fools_bar_tui::{App, Sources, socket_candidates};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -22,7 +22,8 @@ impl Clock for FixedClock {
     }
 }
 
-fn start_server(dir: &Path) -> (PathBuf, CancellationToken) {
+/// Starts a server replying with the echo provider, which reasons first if `reasons`.
+fn start_server(dir: &Path, reasons: bool) -> (PathBuf, CancellationToken) {
     let socket = dir.join("server.sock");
     let listener = tokio::net::UnixListener::bind(&socket).unwrap();
     let shutdown = CancellationToken::new();
@@ -34,6 +35,7 @@ fn start_server(dir: &Path) -> (PathBuf, CancellationToken) {
                 delay: Duration::from_secs(1),
                 word_delay: Duration::from_secs(1),
                 continues: true,
+                reasons,
             },
             "echo",
         ),
@@ -103,11 +105,24 @@ impl Harness {
 
     /// Waits until the first session's reply reads `text`, with `status`.
     async fn reply_is(&mut self, text: &str, status: MessageStatus) {
+        self.reasoned_reply_is(None, text, status).await;
+    }
+
+    /// Waits until the first session's reply reads `text`, with `status`, after reasoning `reasoning` if given.
+    async fn reasoned_reply_is(
+        &mut self,
+        reasoning: Option<&str>,
+        text: &str,
+        status: MessageStatus,
+    ) {
         let doc = DocId::Session(SessionId::from_bytes([1; 16]));
         self.pump_until(|r| {
             let session = Session::read(r.doc(&doc)?).ok()?;
             let reply = session.messages.get(1)?;
-            (reply.text == text && reply.status == status).then_some(())
+            (reasoning.is_none_or(|r| reply.reasoning == r)
+                && reply.text == text
+                && reply.status == status)
+                .then_some(())
         })
         .await;
     }
@@ -122,7 +137,7 @@ impl Harness {
 #[tokio::test(start_paused = true)]
 async fn starts_with_no_sessions() {
     let dir = tempfile::tempdir().unwrap();
-    let (socket, shutdown) = start_server(dir.path());
+    let (socket, shutdown) = start_server(dir.path(), false);
     let harness = Harness::connect(&socket).await;
     insta::assert_snapshot!(harness.screen());
     shutdown.cancel();
@@ -131,7 +146,7 @@ async fn starts_with_no_sessions() {
 #[tokio::test(start_paused = true)]
 async fn shows_a_reply_as_it_streams_in() {
     let dir = tempfile::tempdir().unwrap();
-    let (socket, shutdown) = start_server(dir.path());
+    let (socket, shutdown) = start_server(dir.path(), false);
     let mut harness = Harness::connect(&socket).await;
 
     harness.keys("n").await;
@@ -159,6 +174,39 @@ async fn shows_a_reply_as_it_streams_in() {
         })
         .await;
     insta::assert_snapshot!("listed", harness.screen());
+    shutdown.cancel();
+}
+
+#[tokio::test(start_paused = true)]
+async fn shows_a_reply_s_reasoning_folded_until_tab() {
+    let dir = tempfile::tempdir().unwrap();
+    let (socket, shutdown) = start_server(dir.path(), true);
+    let mut harness = Harness::connect(&socket).await;
+
+    harness.keys("n").await;
+    harness.keys("greeting").await;
+    harness.key(KeyCode::Enter).await;
+    harness.keys("hello world").await;
+    harness.key(KeyCode::Enter).await;
+
+    harness
+        .reasoned_reply_is(Some("They want "), "", MessageStatus::Streaming)
+        .await;
+    insta::assert_snapshot!("thinking", harness.screen());
+
+    harness
+        .reasoned_reply_is(Some(ECHO_REASONING), "hello ", MessageStatus::Streaming)
+        .await;
+    insta::assert_snapshot!("thought", harness.screen());
+
+    harness.key(KeyCode::Tab).await;
+    insta::assert_snapshot!("thought_unfolded", harness.screen());
+
+    harness.key(KeyCode::Tab).await;
+    harness
+        .reply_is("hello world", MessageStatus::Complete)
+        .await;
+    insta::assert_snapshot!("thought_complete", harness.screen());
     shutdown.cancel();
 }
 

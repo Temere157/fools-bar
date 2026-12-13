@@ -55,7 +55,18 @@ The session's task waits, longer after each failure in a row, then recovers it t
 A cut-off reply with no text yet is started over in place, since there is nothing to keep.
 
 Besides the providers for models, an echo provider replies with the user's message word by word, for trying the clients out without a model.
-It can be set to either continue or start over, so both paths are tested.
+It can be set to either continue or start over, so both paths are tested, and to reason before replying, so clients can be tried with reasoning.
+
+## Reasoning
+
+A reasoning model thinks before it writes its reply, and the reply records that thinking alongside its text rather than in it.
+Kept apart, clients can show it differently from the reply, and the model isn't handed its own earlier thinking with the conversation, which reasoning models don't expect.
+Nothing is stored for a reply without reasoning, so documents written before it was recorded read the same.
+
+The thinking only comes before the text, so a reply continued in place keeps what it thought and doesn't think again.
+A reply cut off before its text started is retried in place with its thinking cleared, since the retry thinks again from the start.
+
+Clients fold the thinking away by default, showing only that the model is thinking or has thought, because it can be far longer than the reply and push it out of view.
 
 ## Running the server
 

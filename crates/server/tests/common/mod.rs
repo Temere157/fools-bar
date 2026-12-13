@@ -28,6 +28,7 @@ pub fn echo(continues: bool) -> Echo {
         delay: Duration::from_secs(1),
         word_delay: Duration::from_secs(1),
         continues,
+        reasons: false,
     }
 }
 

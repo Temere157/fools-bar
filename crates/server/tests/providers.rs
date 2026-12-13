@@ -14,6 +14,7 @@ fn echo() -> Echo {
         delay: Duration::ZERO,
         word_delay: Duration::ZERO,
         continues: true,
+        reasons: false,
     }
 }
 

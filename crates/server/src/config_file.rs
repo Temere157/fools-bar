@@ -81,6 +81,8 @@ pub struct EchoConfig {
     pub word_delay_ms: u64,
     /// Whether it continues cut-off replies in place, or starts them over.
     pub continues: bool,
+    /// Whether it reasons before replying, like a reasoning model.
+    pub reasons: bool,
 }
 
 impl Default for EchoConfig {
@@ -90,6 +92,7 @@ impl Default for EchoConfig {
             delay_ms: 1000,
             word_delay_ms: 200,
             continues: true,
+            reasons: false,
         }
     }
 }

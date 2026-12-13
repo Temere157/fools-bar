@@ -22,7 +22,9 @@ use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use tower_http::services::ServeDir;
 
-pub use provider::{Echo, ModelRef, OpenAi, Provider, ProviderEntry, Providers, Resume, Turn};
+pub use provider::{
+    ECHO_REASONING, Echo, ModelRef, OpenAi, Piece, Provider, ProviderEntry, Providers, Resume, Turn,
+};
 
 pub struct Config {
     /// Where the documents are kept.

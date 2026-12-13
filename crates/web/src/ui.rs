@@ -171,6 +171,13 @@ fn MessageRow(session: Memo<Option<Session>>, message_id: String) -> impl IntoVi
     let role = move || message.with(|m| m.as_ref().map(|m| m.role));
     let status = Memo::new(move |_| message.with(|m| m.as_ref().map(|m| m.status)));
     let text = Memo::new(move |_| message.with(|m| m.as_ref().map(|m| m.text.clone())));
+    let reasoning = Memo::new(move |_| {
+        message.with(|m| m.as_ref().map(|m| m.reasoning.clone()).unwrap_or_default())
+    });
+    // The model is still thinking until the reply's text starts.
+    let thinking = move || {
+        status.get() == Some(MessageStatus::Streaming) && text.with(|t| t.as_deref() == Some(""))
+    };
     view! {
         <li
             class="message"
@@ -186,7 +193,16 @@ fn MessageRow(session: Memo<Option<Session>>, message_id: String) -> impl IntoVi
                     None => "",
                 }}
             </span>
-            <span class="text">{move || text.get().unwrap_or_default()}</span>
+            <div class="body">
+                // Folded by default, so a long chain of thought doesn't push the reply out of view.
+                <Show when=move || reasoning.with(|r| !r.is_empty())>
+                    <details class="reasoning" class:thinking=thinking>
+                        <summary>{move || if thinking() { "Thinking" } else { "Thought" }}</summary>
+                        <div class="reasoning-text">{move || reasoning.get()}</div>
+                    </details>
+                </Show>
+                <span class="text">{move || text.get().unwrap_or_default()}</span>
+            </div>
         </li>
     }
 }

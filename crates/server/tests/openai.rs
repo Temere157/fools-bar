@@ -217,3 +217,76 @@ async fn continues_a_reply_cut_off_by_a_restart() {
         ])
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn records_reasoning_apart_from_the_reply() {
+    let llama = FakeLlama::start([
+        Step::Reason(&["Say ", "hi."], &["Hi"]),
+        Step::Reply(&["Bye"]),
+    ])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let server = TestServer::start(dir.path(), provider(&llama, true));
+    let mut client = Client::connect(&server.socket).await;
+
+    let session = client.create_session(1, "first").await;
+    client.post(&session, "m1", "hello").await;
+    client.wait_idle(&session).await;
+    client.post(&session, "m2", "goodbye").await;
+    client
+        .wait_session(&session, |s| (s.messages.len() == 4).then_some(()))
+        .await;
+    client.wait_idle(&session).await;
+    server.stop().await;
+
+    let reasoning: Vec<_> = client
+        .session(&session)
+        .messages
+        .into_iter()
+        .map(|m| (m.text, m.reasoning))
+        .collect();
+    assert_eq!(
+        reasoning,
+        [
+            ("hello".into(), String::new()),
+            ("Hi".into(), "Say hi.".into()),
+            ("goodbye".into(), String::new()),
+            ("Bye".into(), String::new()),
+        ]
+    );
+    // The model isn't handed its earlier reasoning.
+    assert_eq!(
+        conversations(&llama)[1],
+        json!([
+            { "role": "user", "content": "hello" },
+            { "role": "assistant", "content": "Hi" },
+            { "role": "user", "content": "goodbye" },
+        ])
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn redoes_the_reasoning_of_a_reply_dropped_before_its_text() {
+    let llama = FakeLlama::start([
+        Step::DropReasoning(&["Hmm, "]),
+        Step::Reason(&["Say ", "hi."], &["Hi"]),
+    ])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let server = TestServer::start(dir.path(), provider(&llama, true));
+    let mut client = Client::connect(&server.socket).await;
+
+    let session = client.create_session(1, "first").await;
+    client.post(&session, "m1", "hello").await;
+    client.wait_idle(&session).await;
+    server.stop().await;
+
+    let messages = client.session(&session).messages;
+    assert_eq!(messages.len(), 2);
+    assert_eq!(
+        (messages[1].text.as_str(), messages[1].reasoning.as_str()),
+        ("Hi", "Say hi.")
+    );
+    let conversations = conversations(&llama);
+    assert_eq!(conversations[0], conversations[1]);
+}

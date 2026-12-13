@@ -1,6 +1,6 @@
 //! A client for the chat completions API that OpenAI defined and other servers copy, made for llama.cpp's `llama-server`.
 //!
-//! It covers what the server's provider needs and no more: listing the models, and one streamed completion at a time, yielding the reply's text as it's generated.
+//! It covers what the server's provider needs and no more: listing the models, and one streamed completion at a time, yielding the reply's text, and a reasoning model's thinking, as they're generated.
 //! A conversation may end with an assistant message, which llama.cpp continues in place rather than answering, so a reply cut off partway can be carried on from where it stopped.
 
 use eventsource_stream::Eventsource;
@@ -96,13 +96,13 @@ impl Client {
         Ok(models.data.into_iter().map(|m| m.id).collect())
     }
 
-    /// Starts a completion of `request`, streaming the reply's text piece by piece.
+    /// Starts a completion of `request`, streaming the reply piece by piece.
     ///
     /// The stream ends after the last piece once the server says the reply is finished, and yields an error instead if the connection ends before that.
     pub async fn stream_chat(
         &self,
         request: &ChatRequest,
-    ) -> Result<BoxStream<'static, Result<String, Error>>, Error> {
+    ) -> Result<BoxStream<'static, Result<Piece, Error>>, Error> {
         let response = self
             .request(reqwest::Method::POST, "chat/completions")
             .json(&Body {
@@ -133,18 +133,28 @@ impl Client {
                 if let Some(error) = chunk.error {
                     return Some((Err(Error::Api(error.to_string())), None));
                 }
-                let mut text = String::new();
+                let mut piece = Piece::default();
                 for choice in chunk.choices {
-                    text.extend(choice.delta.content);
+                    piece.reasoning.extend(choice.delta.reasoning_content);
+                    piece.content.extend(choice.delta.content);
                     finished |= choice.finish_reason.is_some();
                 }
-                if !text.is_empty() {
-                    return Some((Ok(text), Some((events, finished))));
+                if !piece.reasoning.is_empty() || !piece.content.is_empty() {
+                    return Some((Ok(piece), Some((events, finished))));
                 }
             }
         });
         Ok(pieces.boxed())
     }
+}
+
+/// The new part of a streamed reply.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Piece {
+    /// More of a reasoning model's thinking, which comes before the reply's text.
+    pub reasoning: String,
+    /// More of the reply's text.
+    pub content: String,
 }
 
 /// The response, or an error holding what the server said if it failed.
@@ -193,9 +203,9 @@ struct Choice {
 }
 
 /// The new part of the reply.
-///
-/// Reasoning models also send their thinking, as `reasoning_content`; it's left out, as it isn't part of the reply.
 #[derive(Default, Deserialize)]
 struct Delta {
     content: Option<String>,
+    /// A reasoning model's thinking, as llama.cpp sends it when its `--reasoning-format` is left at the default.
+    reasoning_content: Option<String>,
 }

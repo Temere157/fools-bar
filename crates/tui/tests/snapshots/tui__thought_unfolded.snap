@@ -1,0 +1,16 @@
+---
+source: crates/tui/tests/tui.rs
+expression: harness.screen()
+---
+"┌greeting────────────────────────────────────────┐"
+"│you  hello world                                │"
+"│echo ▾ thought                                  │"
+"│     They want their words back, so I'll repeat │"
+"│them.                                           │"
+"│     hello …                                    │"
+"│                                                │"
+"└────────────────────────────────────────────────┘"
+"┌message─────────────────────────────────────────┐"
+"│▏                                               │"
+"└────────────────────────────────────────────────┘"
+"connected · enter send · tab thoughts · esc back  "

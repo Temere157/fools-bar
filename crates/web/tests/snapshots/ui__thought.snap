@@ -1,0 +1,32 @@
+---
+source: crates/web/tests/ui.rs
+expression: "harness.render(move || view! { <SessionView id=view_id/> }.into_any())"
+---
+<section class="session">
+<h2>greeting</h2>
+<ol class="messages">
+<li class="message user">
+<span class="who">you</span>
+<div class="body">
+<!>
+<!--<() />-->
+<span class="text">hello world</span>
+</div>
+</li>
+<li class="message  assistant">
+<span class="who">echo</span>
+<div class="body">
+<details class="reasoning">
+<summary>Thought</summary>
+<div class="reasoning-text">They want their words back, so I'll repeat them.</div>
+</details>
+<span class="text">hello world</span>
+</div>
+</li>
+<!>
+</ol>
+<form class="post">
+<input type="text" placeholder="Message">
+<button type="submit">Send</button>
+</form>
+</section>
