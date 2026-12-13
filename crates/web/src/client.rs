@@ -5,10 +5,15 @@ use fools_bar_protocol::wire::ServerMessage;
 use fools_bar_protocol::{DocId, Replica, SessionId};
 use leptos::prelude::*;
 
+/// What the UI records itself as on the messages it sends.
+pub const CLIENT: &str = concat!(env!("CARGO_PKG_NAME"), "/", env!("CARGO_PKG_VERSION"));
+
 /// Supplies what would otherwise make the UI's output differ between runs.
 pub struct Sources {
     pub session_id: Box<dyn FnMut() -> SessionId>,
     pub now_ms: Box<dyn Fn() -> i64>,
+    /// The browser's user agent, recorded on the messages it sends.
+    pub user_agent: Option<String>,
 }
 
 impl Sources {
@@ -17,6 +22,7 @@ impl Sources {
         Self {
             session_id: Box::new(SessionId::random),
             now_ms: Box::new(|| js_sys::Date::now() as i64),
+            user_agent: web_sys::window().and_then(|w| w.navigator().user_agent().ok()),
         }
     }
 }
@@ -122,17 +128,14 @@ impl Client {
     }
 
     pub fn post(&self, id: &SessionId, text: &str) {
-        let now = self.inner.with_value(|inner| (inner.sources.now_ms)());
+        let (now, user_agent) = self
+            .inner
+            .with_value(|inner| ((inner.sources.now_ms)(), inner.sources.user_agent.clone()));
         self.update(|r| {
             r.change(&DocId::Session(id.clone()), |tx| {
-                schema::push_message(
-                    tx,
-                    &schema::new_message_id(),
-                    Role::User,
-                    text,
-                    MessageStatus::Complete,
-                    now,
-                );
+                let message = schema::new_message_id();
+                schema::push_message(tx, &message, Role::User, text, MessageStatus::Complete, now);
+                schema::set_client(tx, &message, CLIENT, user_agent.as_deref());
             });
         });
     }

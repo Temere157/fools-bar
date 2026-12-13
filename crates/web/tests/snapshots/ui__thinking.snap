@@ -11,6 +11,8 @@ expression: "harness.render(move || view! { <SessionView id=view_id/> }.into_any
 <!>
 <!--<() />-->
 <span class="text">hello world</span>
+<!>
+<!--<() />-->
 </div>
 </li>
 <li class="message  assistant streaming">
@@ -21,6 +23,8 @@ expression: "harness.render(move || view! { <SessionView id=view_id/> }.into_any
 <div class="reasoning-text">They want </div>
 </details>
 <span class="text"> </span>
+<!>
+<!--<() />-->
 </div>
 </li>
 <!>

@@ -132,6 +132,13 @@ h2 {
   content: " (interrupted)";
 }
 
+.message .meta {
+  color: var(--muted);
+  font-size: 0.8em;
+  margin-top: 0.2rem;
+  cursor: help;
+}
+
 form {
   display: flex;
   gap: 0.5rem;

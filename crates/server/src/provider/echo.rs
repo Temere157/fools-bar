@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use fools_bar_protocol::schema::Role;
+use fools_bar_protocol::schema::{Report, Role};
 use futures::stream::{self, BoxStream, StreamExt};
 
 use super::{Piece, Provider, Resume, Turn};
@@ -11,6 +11,8 @@ use super::{Piece, Provider, Resume, Turn};
 pub const ECHO_REASONING: &str = "They want their words back, so I'll repeat them.";
 
 /// Stands in for a model: replies with the last user message, word by word.
+///
+/// It reports on each reply as a model's server would, counting words as tokens, its delay before the first word as processing the prompt, and the rest as generating.
 pub struct Echo {
     /// How long it waits before the first word.
     pub delay: Duration,
@@ -64,14 +66,38 @@ impl Provider for Echo {
                     .map(|word| Piece::Text(word.to_owned())),
             )
             .collect();
+        let prompt_tokens = conversation
+            .iter()
+            .map(|t| t.text.as_str())
+            .chain([prefill])
+            .map(|text| text.split_whitespace().count() as u64)
+            .sum();
+        let completion_tokens = words.len() as u64;
         let (delay, word_delay) = (self.delay, self.word_delay);
+        let started = tokio::time::Instant::now();
         stream::once(tokio::time::sleep(delay))
             .flat_map(move |()| {
-                stream::iter(words.clone()).then(move |word| async move {
+                let generating = tokio::time::Instant::now();
+                let words = stream::iter(words.clone()).then(move |word| async move {
                     tokio::time::sleep(word_delay).await;
                     Ok(word)
-                })
+                });
+                let report = stream::once(async move {
+                    Ok(Piece::Report(Report {
+                        finish_reason: Some("stop".to_owned()),
+                        prompt_tokens: Some(prompt_tokens),
+                        completion_tokens: Some(completion_tokens),
+                        prompt_ms: Some(ms(generating - started)),
+                        generation_ms: Some(ms(generating.elapsed())),
+                        ..Report::default()
+                    }))
+                });
+                words.chain(report)
             })
             .boxed()
     }
+}
+
+fn ms(duration: Duration) -> f64 {
+    duration.as_secs_f64() * 1000.0
 }

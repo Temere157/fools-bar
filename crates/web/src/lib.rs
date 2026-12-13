@@ -9,7 +9,7 @@ mod ui;
 #[cfg(target_arch = "wasm32")]
 mod socket;
 
-pub use client::{Client, Sources};
+pub use client::{CLIENT, Client, Sources};
 pub use ui::{App, SessionView};
 
 /// Mounts the UI on the page and connects it to the server it was loaded from.

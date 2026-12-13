@@ -97,6 +97,7 @@ impl SessionTask {
         let mut failures = 0;
         loop {
             changed.borrow_and_update();
+            self.stamp_received(&doc)?;
             let session = doc.read(Session::read)?;
             let ended = match session.pending() {
                 None => {
@@ -192,14 +193,22 @@ impl SessionTask {
         prefill: &str,
     ) -> anyhow::Result<Ended> {
         let providers = &self.config.providers;
-        let mut pieces = providers.default_provider().generate(
-            &providers.default_model().model,
-            conversation,
-            prefill,
-        );
+        let model = providers.default_model();
+        doc.change(|tx| schema::start_metadata(tx, reply, &model.provider, &model.model))?;
+        let mut pieces = providers
+            .default_provider()
+            .generate(&model.model, conversation, prefill);
+        // Messages the user posts while the reply is written are seen as they arrive.
+        let mut changed = doc.subscribe();
         loop {
             let piece = tokio::select! {
                 () = self.shutdown.cancelled() => return Ok(Ended::Shutdown),
+                result = changed.changed() => {
+                    if result.is_ok() {
+                        self.stamp_received(doc)?;
+                    }
+                    continue;
+                }
                 piece = pieces.next() => piece,
             };
             match piece {
@@ -209,6 +218,9 @@ impl SessionTask {
                 Some(Ok(Piece::Reasoning(text))) => {
                     doc.change(|tx| schema::append_reasoning(tx, reply, &text))?;
                 }
+                Some(Ok(Piece::Report(report))) => {
+                    doc.change(|tx| schema::record_report(tx, reply, &report))?;
+                }
                 Some(Err(e)) => {
                     tracing::warn!(
                         "session {}: generating reply {reply} failed: {e:#}",
@@ -217,13 +229,29 @@ impl SessionTask {
                     return Ok(Ended::Failed);
                 }
                 None => {
+                    let now = self.config.clock.now_ms();
                     doc.change(|tx| {
+                        schema::set_finished(tx, reply, now);
                         schema::set_message_status(tx, reply, MessageStatus::Complete)
                     })?;
                     return Ok(Ended::Complete);
                 }
             }
         }
+    }
+
+    /// Records the server seeing the user's messages it hasn't yet.
+    fn stamp_received(&self, doc: &Entry) -> anyhow::Result<()> {
+        let unreceived = doc.read(schema::unreceived);
+        if !unreceived.is_empty() {
+            let now = self.config.clock.now_ms();
+            doc.change(|tx| {
+                for id in &unreceived {
+                    schema::set_received(tx, id, now);
+                }
+            })?;
+        }
+        Ok(())
     }
 
     fn set_status(&self, status: SessionStatus) -> anyhow::Result<()> {

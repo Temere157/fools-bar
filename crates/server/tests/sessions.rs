@@ -4,7 +4,7 @@ mod common;
 
 use common::{Client, TestServer, echo};
 use fools_bar_protocol::DocId;
-use fools_bar_protocol::schema::{Index, MessageStatus, Role, SessionStatus};
+use fools_bar_protocol::schema::{Index, MessageStatus, Metadata, Report, Role, SessionStatus};
 
 use MessageStatus::{Complete, Interrupted};
 use Role::{Assistant, User};
@@ -39,6 +39,24 @@ async fn replies_by_echoing() {
             (Assistant, Complete, "hello there world"),
         ]
     );
+    // The echo provider counts words as tokens, and takes a second before the first and for each one.
+    assert_eq!(
+        client.session(&session).messages[1].metadata,
+        Metadata {
+            provider: Some("default".to_owned()),
+            model: Some("test".to_owned()),
+            finished: Some(1_700_000_000_000),
+            report: Report {
+                finish_reason: Some("stop".to_owned()),
+                prompt_tokens: Some(3),
+                completion_tokens: Some(3),
+                prompt_ms: Some(1000.0),
+                generation_ms: Some(3000.0),
+                ..Report::default()
+            },
+            ..Metadata::default()
+        }
+    );
     client
         .wait_for(|r| {
             let index = Index::read(r.doc(&DocId::Index)?).ok()?;
@@ -64,6 +82,17 @@ async fn replies_to_each_message_in_turn() {
         .await;
     // Posted while the first reply is still being written.
     client.post(&session, "m2", "four five").await;
+    // The server records seeing it straight away, not once the reply is done.
+    let reply_status = client
+        .wait_session(&session, |s| {
+            s.messages
+                .get(2)?
+                .metadata
+                .received
+                .map(|_| s.messages[1].status)
+        })
+        .await;
+    assert_eq!(reply_status, MessageStatus::Streaming);
     client
         .wait_session(&session, |s| (s.messages.len() == 4).then_some(()))
         .await;
