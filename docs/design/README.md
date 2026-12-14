@@ -6,6 +6,7 @@ Each is a living document, kept true as the project changes rather than kept as 
 <!-- lynk filesystem.map-entry docs/design/ -->
 - `README.md`: this guide to writing and keeping them.
 - `goals.md`: what the project is for, its scope and the questions still open.
+- `participants.md`: who writes a session's messages, and how each reaches the model.
 - `sessions.md`: how clients see and drive sessions, and how the server keeps and runs them.
 - `testing.md`: how the project is tested, given agents do most of the work on it.
 <!-- /lynk -->
