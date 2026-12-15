@@ -47,7 +47,7 @@ impl Provider for OpenAi {
                     Role::User => ApiRole::User,
                     Role::Assistant => ApiRole::Assistant,
                 },
-                content: turn.text.clone(),
+                content: turn.render(),
             })
             .collect();
         if !prefill.is_empty() {

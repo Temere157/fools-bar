@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use crossterm::event::{Event, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use fools_bar_protocol::connection::{self, Connection};
-use fools_bar_protocol::schema::{self, Index, MessageStatus, Role, Session, SessionStatus};
+use fools_bar_protocol::schema::{self, Author, Index, MessageStatus, Session, SessionStatus};
 use fools_bar_protocol::wire::ServerMessage;
 use fools_bar_protocol::{DocId, Replica, SessionId};
 use futures::StreamExt;
@@ -172,7 +172,7 @@ impl App {
                         schema::push_message(
                             tx,
                             &message,
-                            Role::User,
+                            &Author::User,
                             &text,
                             MessageStatus::Complete,
                             now,
@@ -277,10 +277,20 @@ fn message_lines(session: Option<&Session>, show_reasoning: bool) -> Vec<Line<'s
         return vec![Line::from("this session can't be read").red()];
     };
     let mut lines = Vec::new();
+    // Every message's text starts in the same column, after the widest label.
+    let width = session
+        .messages
+        .iter()
+        .map(|m| m.speaker().chars().count() + 1)
+        .max()
+        .unwrap_or(0);
+    let indent = " ".repeat(width);
     for message in &session.messages {
-        let mut who = match message.role {
-            Role::User => Span::raw("you  ").bold(),
-            Role::Assistant => Span::raw("echo ").bold().cyan(),
+        let label = format!("{:width$}", message.speaker());
+        let mut who = match message.author {
+            Author::User => Span::raw(label).bold(),
+            Author::Agent(_) => Span::raw(label).bold().cyan(),
+            Author::System(_) => Span::raw(label).dim(),
         };
         if !message.reasoning.is_empty() {
             // The model is still thinking until the reply's text starts.
@@ -294,18 +304,22 @@ fn message_lines(session: Option<&Session>, show_reasoning: bool) -> Vec<Line<'s
             ]));
             if show_reasoning {
                 lines.extend(
-                    message
-                        .reasoning
-                        .lines()
-                        .map(|line| Line::from(Span::raw(format!("     {line}")).dim().italic())),
+                    message.reasoning.lines().map(|line| {
+                        Line::from(Span::raw(format!("{indent}{line}")).dim().italic())
+                    }),
                 );
             }
             if thinking {
                 continue;
             }
-            who = Span::raw("     ");
+            who = Span::raw(indent.clone());
         }
-        let mut text = vec![who, Span::raw(message.text.clone())];
+        let body = Span::raw(message.text.clone());
+        let body = match message.author {
+            Author::System(_) => body.dim().italic(),
+            _ => body,
+        };
+        let mut text = vec![who, body];
         match message.status {
             MessageStatus::Complete => {}
             MessageStatus::Streaming => text.push(Span::raw("…").dim()),
@@ -314,7 +328,7 @@ fn message_lines(session: Option<&Session>, show_reasoning: bool) -> Vec<Line<'s
         lines.push(Line::from(text));
         let summary = message.metadata.summary();
         if message.status != MessageStatus::Streaming && !summary.is_empty() {
-            lines.push(Line::from(Span::raw(format!("     {summary}")).dim()));
+            lines.push(Line::from(Span::raw(format!("{indent}{summary}")).dim()));
         }
     }
     lines

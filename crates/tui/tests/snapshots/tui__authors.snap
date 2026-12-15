@@ -1,0 +1,16 @@
+---
+source: crates/tui/tests/tui.rs
+expression: harness.screen()
+---
+"┌team────────────────────────────────────────────┐"
+"│default        hi                               │"
+"│               echo · 1 token · 1.0 tok/s       │"
+"│system → other a reminder                       │"
+"│3f2a:reviewer  done                             │"
+"│default        done                             │"
+"│               echo · 1 token · 1.0 tok/s       │"
+"└────────────────────────────────────────────────┘"
+"┌message─────────────────────────────────────────┐"
+"│▏                                               │"
+"└────────────────────────────────────────────────┘"
+"connected · enter send · tab thoughts · esc back  "

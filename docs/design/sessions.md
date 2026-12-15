@@ -38,7 +38,7 @@ A crash can leave the last append torn, so loading drops a torn tail and rewrite
 ## Running sessions
 
 The documents are the only record of what is left to do.
-A session whose last message is the user's needs a reply, and one whose last message is a reply still marked as streaming was cut off.
+A session needs a reply when someone else has written since its agent last did, as [participants](participants.md#which-messages-need-a-reply) describes, and one whose agent's last message is a reply still marked as streaming was cut off.
 On startup, and whenever a session changes, the server looks at its document and carries on from there, so there is no queue to keep consistent with the documents.
 A shutdown stops replies where they are, exactly as a crash would, so both are recovered the same way.
 

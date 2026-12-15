@@ -6,7 +6,7 @@ use std::time::Duration;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use fools_bar_protocol::SessionId;
 use fools_bar_protocol::connection::Connection;
-use fools_bar_protocol::schema::{Index, MessageStatus, Session, SessionStatus};
+use fools_bar_protocol::schema::{self, Author, Index, MessageStatus, Session, SessionStatus};
 use fools_bar_protocol::{DocId, Replica};
 use fools_bar_server::{Clock, Config, ECHO_REASONING, Echo, Listener, Providers};
 use fools_bar_tui::{App, CLIENT, Sources, socket_candidates};
@@ -191,6 +191,44 @@ async fn shows_a_reply_as_it_streams_in() {
         })
         .await;
     insta::assert_snapshot!("listed", harness.screen());
+    shutdown.cancel();
+}
+
+#[tokio::test(start_paused = true)]
+async fn labels_each_message_by_who_wrote_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (socket, shutdown) = start_server(dir.path(), false);
+    let mut harness = Harness::connect(&socket).await;
+
+    harness.keys("n").await;
+    harness.keys("team").await;
+    harness.key(KeyCode::Enter).await;
+    harness.keys("hi").await;
+    harness.key(KeyCode::Enter).await;
+    harness.reply_is("hi", MessageStatus::Complete).await;
+
+    // Others' messages are posted by the server, as it will for agents in other sessions and its own notices.
+    let doc = DocId::Session(SessionId::from_bytes([1; 16]));
+    harness.app.replica.change(&doc, |tx| {
+        let notice = Author::System("scheduler".to_owned());
+        schema::push_message(tx, "n", &notice, "a reminder", MessageStatus::Complete, 0);
+        schema::set_recipient(tx, "n", &Author::Agent("other".to_owned()));
+        let reviewer = Author::Agent("3f2a:reviewer".to_owned());
+        schema::push_message(tx, "r", &reviewer, "done", MessageStatus::Complete, 0);
+    });
+    harness
+        .connection
+        .send(&mut harness.app.replica)
+        .await
+        .unwrap();
+    harness
+        .pump_until(|r| {
+            let session = Session::read(r.doc(&doc)?).ok()?;
+            let last = session.messages.last()?;
+            (session.messages.len() == 5 && last.status == MessageStatus::Complete).then_some(())
+        })
+        .await;
+    insta::assert_snapshot!("authors", harness.screen());
     shutdown.cancel();
 }
 

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use fools_bar_protocol::connection::Connection;
-use fools_bar_protocol::schema::{self, Index, MessageStatus, Role, Session};
+use fools_bar_protocol::schema::{self, Author, Index, MessageStatus, Role, Session};
 use fools_bar_protocol::{DocId, Replica, SessionId};
 use fools_bar_server::{Clock, Config, Echo, Listener, Provider, Providers};
 use tokio::net::UnixListener;
@@ -139,15 +139,32 @@ impl Client {
     }
 
     pub async fn post(&mut self, id: &SessionId, message_id: &str, text: &str) {
+        self.post_all(id, &[(message_id, Author::User, None, text)])
+            .await;
+    }
+
+    /// Posts several messages in one change, each as `(id, author, recipient, text)`, as the server will for agents and its own notices.
+    ///
+    /// Posted together, the server can't start a reply between them.
+    pub async fn post_all(
+        &mut self,
+        id: &SessionId,
+        messages: &[(&str, Author, Option<Author>, &str)],
+    ) {
         self.replica.change(&DocId::Session(id.clone()), |tx| {
-            schema::push_message(
-                tx,
-                message_id,
-                Role::User,
-                text,
-                MessageStatus::Complete,
-                FixedClock.now_ms(),
-            )
+            for (message_id, author, recipient, text) in messages {
+                schema::push_message(
+                    tx,
+                    message_id,
+                    author,
+                    text,
+                    MessageStatus::Complete,
+                    FixedClock.now_ms(),
+                );
+                if let Some(recipient) = recipient {
+                    schema::set_recipient(tx, message_id, recipient);
+                }
+            }
         });
         self.flush().await;
     }

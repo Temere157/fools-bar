@@ -3,10 +3,10 @@ source: crates/tui/tests/tui.rs
 expression: harness.screen()
 ---
 "┌greeting────────────────────────────────────────┐"
-"│you  hello world                                │"
-"│echo ▸ thought                                  │"
-"│     hello world                                │"
-"│     echo · 11 tokens · 1.0 tok/s               │"
+"│you     hello world                             │"
+"│default ▸ thought                               │"
+"│        hello world                             │"
+"│        echo · 11 tokens · 1.0 tok/s            │"
 "│                                                │"
 "│                                                │"
 "└────────────────────────────────────────────────┘"

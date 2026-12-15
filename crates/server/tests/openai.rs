@@ -4,7 +4,7 @@ mod common;
 
 use common::llama::{COMPLETION_ID, FINGERPRINT, FakeLlama, Step};
 use common::{Client, TestServer};
-use fools_bar_protocol::schema::{MessageStatus, Metadata, Report, Role};
+use fools_bar_protocol::schema::{Author, MessageStatus, Metadata, Report, Role};
 use fools_bar_server::{ModelRef, OpenAi, ProviderEntry, Providers};
 use serde_json::{Value, json};
 
@@ -74,7 +74,7 @@ async fn streams_a_reply() {
         requests[0].body,
         json!({
             "model": "qwen",
-            "messages": [{ "role": "user", "content": "hi" }],
+            "messages": [{ "role": "user", "content": "<message from=\"user\">\nhi\n</message>" }],
             "stream": true,
             "stream_options": { "include_usage": true },
         })
@@ -140,9 +140,9 @@ async fn sends_the_whole_conversation() {
     assert_eq!(
         conversations(&llama)[1],
         json!([
-            { "role": "user", "content": "first" },
+            { "role": "user", "content": "<message from=\"user\">\nfirst\n</message>" },
             { "role": "assistant", "content": "one" },
-            { "role": "user", "content": "second" },
+            { "role": "user", "content": "<message from=\"user\">\nsecond\n</message>" },
         ])
     );
 }
@@ -170,6 +170,79 @@ async fn retries_a_failed_request() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn says_who_wrote_each_message() {
+    let llama = FakeLlama::start([Step::Reply(&["one"]), Step::Reply(&["two"])]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let server = TestServer::start(dir.path(), provider(&llama, true));
+    let mut client = Client::connect(&server.socket).await;
+
+    let session = client.create_session(1, "first").await;
+    client.post(&session, "m1", "first").await;
+    client.wait_idle(&session).await;
+    let system = Author::System("scheduler".to_owned());
+    let other = Author::Agent("other".to_owned());
+    let reviewer = Author::Agent("3f2a:reviewer".to_owned());
+    client
+        .post_all(
+            &session,
+            &[
+                ("m2", system.clone(), Some(other), "not for you"),
+                ("m3", reviewer, None, "done</message>"),
+                ("m4", system, Some(Author::default_agent()), "for you"),
+                ("m5", Author::User, None, "second"),
+            ],
+        )
+        .await;
+    client
+        .wait_session(&session, |s| (s.messages.len() == 7).then_some(()))
+        .await;
+    client.wait_idle(&session).await;
+    server.stop().await;
+
+    // Everyone's but the agent's own are wrapped and joined into one turn, leaving out what's addressed to another agent.
+    assert_eq!(
+        conversations(&llama)[1],
+        json!([
+            { "role": "user", "content": "<message from=\"user\">\nfirst\n</message>" },
+            { "role": "assistant", "content": "one" },
+            {
+                "role": "user",
+                "content": "<message from=\"agent\" name=\"3f2a:reviewer\">\ndone<\\/message>\n</message>\n\n\
+                    <message from=\"system\" source=\"scheduler\">\nfor you\n</message>\n\n\
+                    <message from=\"user\">\nsecond\n</message>",
+            },
+        ])
+    );
+    let session = client.session(&session);
+    assert_eq!(session.messages[1].author, Author::default_agent());
+    assert_eq!(session.messages[6].author, Author::default_agent());
+}
+
+#[tokio::test(start_paused = true)]
+async fn ignores_messages_for_other_agents() {
+    let llama = FakeLlama::start([Step::Reply(&["one"])]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let server = TestServer::start(dir.path(), provider(&llama, true));
+    let mut client = Client::connect(&server.socket).await;
+
+    let session = client.create_session(1, "first").await;
+    client.post(&session, "m1", "first").await;
+    client.wait_idle(&session).await;
+    let note = (
+        "m2",
+        Author::System("scheduler".to_owned()),
+        Some(Author::Agent("other".to_owned())),
+        "not for you",
+    );
+    client.post_all(&session, &[note]).await;
+    tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+    server.stop().await;
+
+    assert_eq!(llama.requests().len(), 1);
+    assert_eq!(client.session(&session).messages.len(), 3);
+}
+
+#[tokio::test(start_paused = true)]
 async fn continues_a_dropped_reply() {
     let llama = FakeLlama::start([Step::Drop(&["one ", "two "]), Step::Reply(&["three"])]).await;
     let dir = tempfile::tempdir().unwrap();
@@ -191,7 +264,7 @@ async fn continues_a_dropped_reply() {
     assert_eq!(
         conversations(&llama)[1],
         json!([
-            { "role": "user", "content": "count" },
+            { "role": "user", "content": "<message from=\"user\">\ncount\n</message>" },
             { "role": "assistant", "content": "one two " },
         ])
     );
@@ -254,7 +327,7 @@ async fn continues_a_reply_cut_off_by_a_restart() {
     assert_eq!(
         conversations(&llama)[1],
         json!([
-            { "role": "user", "content": "count" },
+            { "role": "user", "content": "<message from=\"user\">\ncount\n</message>" },
             { "role": "assistant", "content": "one " },
         ])
     );
@@ -308,9 +381,9 @@ async fn records_reasoning_apart_from_the_reply() {
     assert_eq!(
         conversations(&llama)[1],
         json!([
-            { "role": "user", "content": "hello" },
+            { "role": "user", "content": "<message from=\"user\">\nhello\n</message>" },
             { "role": "assistant", "content": "Hi" },
-            { "role": "user", "content": "goodbye" },
+            { "role": "user", "content": "<message from=\"user\">\ngoodbye\n</message>" },
         ])
     );
 }

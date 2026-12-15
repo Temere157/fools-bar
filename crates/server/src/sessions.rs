@@ -1,6 +1,6 @@
-//! Running sessions: one task per session in the index, replying to each user message in turn.
+//! Running sessions: one task per session in the index, its agent replying to each new message in turn.
 //!
-//! The documents are the only record of what's left to do: a session whose last message is the user's needs a reply, and one whose last message is a reply still marked streaming was cut off.
+//! The documents are the only record of what's left to do: a session where someone has written since its agent last did needs a reply, and one whose agent's last message is a reply still marked streaming was cut off.
 //! So starting up after a shutdown or crash needs no queue of its own: every session's task looks at its document and carries on from there.
 //! A reply whose generation fails is left the same way, and picked up again after a delay.
 
@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use fools_bar_protocol::schema::{
-    self, Index, MessageStatus, Pending, Role, Session, SessionStatus,
+    self, Author, Index, MessageStatus, Pending, Role, Session, SessionStatus,
 };
 use fools_bar_protocol::{DocId, SessionId};
 use futures::StreamExt;
@@ -17,7 +17,7 @@ use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 use crate::Config;
-use crate::provider::{Piece, Resume, Turn};
+use crate::provider::{Part, Piece, Resume, Turn};
 use crate::store::{Entry, Store};
 
 /// Watches the index, starting a task for each session listed in it, until `shutdown`.
@@ -48,6 +48,7 @@ pub async fn supervise(store: Arc<Store>, config: Arc<Config>, shutdown: Cancell
                     store: store.clone(),
                     config: config.clone(),
                     shutdown: shutdown.clone(),
+                    agent: Author::default_agent(),
                 };
                 tasks.spawn(async move {
                     let id = task.id.clone();
@@ -71,6 +72,8 @@ struct SessionTask {
     store: Arc<Store>,
     config: Arc<Config>,
     shutdown: CancellationToken,
+    /// The agent replying in the session: always the default one, until sessions can choose.
+    agent: Author,
 }
 
 /// How a reply ended.
@@ -99,7 +102,7 @@ impl SessionTask {
             changed.borrow_and_update();
             self.stamp_received(&doc)?;
             let session = doc.read(Session::read)?;
-            let ended = match session.pending() {
+            let ended = match session.pending(&self.agent) {
                 None => {
                     self.set_status(SessionStatus::Idle)?;
                     tokio::select! {
@@ -110,13 +113,13 @@ impl SessionTask {
                 }
                 Some(Pending::Reply) => {
                     self.set_status(SessionStatus::Running)?;
-                    let conversation = conversation(&session, None);
+                    let conversation = conversation(&session, &self.agent, None);
                     self.reply(&doc, &conversation).await?
                 }
                 // Every reply this task starts is finished before it looks again, so one still streaming was left by an earlier run of the server.
                 Some(Pending::Unfinished(reply)) => {
                     self.set_status(SessionStatus::Running)?;
-                    let conversation = conversation(&session, Some(&reply));
+                    let conversation = conversation(&session, &self.agent, Some(&reply));
                     let partial = session
                         .messages
                         .iter()
@@ -170,14 +173,7 @@ impl SessionTask {
         let reply = schema::new_message_id();
         let now = self.config.clock.now_ms();
         doc.change(|tx| {
-            schema::push_message(
-                tx,
-                &reply,
-                Role::Assistant,
-                "",
-                MessageStatus::Streaming,
-                now,
-            );
+            schema::push_message(tx, &reply, &self.agent, "", MessageStatus::Streaming, now);
         })?;
         self.stream(doc, conversation, &reply, "").await
     }
@@ -242,7 +238,7 @@ impl SessionTask {
 
     /// Records the server seeing the user's messages it hasn't yet.
     fn stamp_received(&self, doc: &Entry) -> anyhow::Result<()> {
-        let unreceived = doc.read(schema::unreceived);
+        let unreceived = doc.read(|doc| schema::unreceived(doc, &self.agent));
         if !unreceived.is_empty() {
             let now = self.config.clock.now_ms();
             doc.change(|tx| {
@@ -260,17 +256,33 @@ impl SessionTask {
     }
 }
 
-/// The conversation to hand a provider: every message but interrupted replies and `excluding`.
+/// The conversation to hand a provider, as `agent` sees it: every message it can see but interrupted replies and `excluding`, with consecutive messages handed over as the same role joined.
 ///
-/// Replies are handed back without their reasoning, as reasoning models expect.
-fn conversation(session: &Session, excluding: Option<&str>) -> Vec<Turn> {
-    session
-        .messages
-        .iter()
-        .filter(|m| m.status != MessageStatus::Interrupted && Some(m.id.as_str()) != excluding)
-        .map(|m| Turn {
-            role: m.role,
+/// Replies are handed back without their reasoning, as reasoning models expect, and no agent is handed another's.
+fn conversation(session: &Session, agent: &Author, excluding: Option<&str>) -> Vec<Turn> {
+    let mut turns: Vec<Turn> = Vec::new();
+    let messages = session.messages.iter().filter(|m| {
+        m.status != MessageStatus::Interrupted
+            && Some(m.id.as_str()) != excluding
+            && m.visible_to(agent)
+    });
+    for m in messages {
+        let role = if &m.author == agent {
+            Role::Assistant
+        } else {
+            Role::User
+        };
+        let part = Part {
+            author: m.author.clone(),
             text: m.text.clone(),
-        })
-        .collect()
+        };
+        match turns.last_mut() {
+            Some(turn) if turn.role == role => turn.parts.push(part),
+            _ => turns.push(Turn {
+                role,
+                parts: vec![part],
+            }),
+        }
+    }
+    turns
 }

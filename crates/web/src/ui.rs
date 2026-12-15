@@ -1,7 +1,7 @@
 //! The components.
 
 use fools_bar_protocol::SessionId;
-use fools_bar_protocol::schema::{MessageStatus, Metadata, Role, Session, SessionStatus};
+use fools_bar_protocol::schema::{Author, MessageStatus, Metadata, Session, SessionStatus};
 use leptos::prelude::*;
 
 use crate::Client;
@@ -169,7 +169,8 @@ fn MessageRow(session: Memo<Option<Session>>, message_id: String) -> impl IntoVi
                 .cloned()
         })
     });
-    let role = move || message.with(|m| m.as_ref().map(|m| m.role));
+    let author = Memo::new(move |_| message.with(|m| m.as_ref().map(|m| m.author.clone())));
+    let speaker = move || message.with(|m| m.as_ref().map(|m| m.speaker()).unwrap_or_default());
     let status = Memo::new(move |_| message.with(|m| m.as_ref().map(|m| m.status)));
     let text = Memo::new(move |_| message.with(|m| m.as_ref().map(|m| m.text.clone())));
     let reasoning = Memo::new(move |_| {
@@ -193,18 +194,13 @@ fn MessageRow(session: Memo<Option<Session>>, message_id: String) -> impl IntoVi
     view! {
         <li
             class="message"
-            class:user=move || role() == Some(Role::User)
-            class:assistant=move || role() == Some(Role::Assistant)
+            class:user=move || author.with(|a| matches!(a, Some(Author::User)))
+            class:assistant=move || author.with(|a| matches!(a, Some(Author::Agent(_))))
+            class:system=move || author.with(|a| matches!(a, Some(Author::System(_))))
             class:streaming=move || status.get() == Some(MessageStatus::Streaming)
             class:interrupted=move || status.get() == Some(MessageStatus::Interrupted)
         >
-            <span class="who">
-                {move || match role() {
-                    Some(Role::User) => "you",
-                    Some(Role::Assistant) => "echo",
-                    None => "",
-                }}
-            </span>
+            <span class="who">{speaker}</span>
             <div class="body">
                 // Folded by default, so a long chain of thought doesn't push the reply out of view.
                 <Show when=move || reasoning.with(|r| !r.is_empty())>

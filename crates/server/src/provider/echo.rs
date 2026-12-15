@@ -10,7 +10,7 @@ use super::{Piece, Provider, Resume, Turn};
 /// What the echo provider thinks before replying, when it reasons.
 pub const ECHO_REASONING: &str = "They want their words back, so I'll repeat them.";
 
-/// Stands in for a model: replies with the last user message, word by word.
+/// Stands in for a model: replies with the last message handed to it as the user's, word by word, without the tag naming who wrote it.
 ///
 /// It reports on each reply as a model's server would, counting words as tokens, its delay before the first word as processing the prompt, and the rest as generating.
 pub struct Echo {
@@ -30,7 +30,8 @@ impl Echo {
             .iter()
             .rev()
             .find(|t| t.role == Role::User)
-            .map(|t| t.text.clone())
+            .and_then(|t| t.parts.last())
+            .map(|p| p.text.clone())
             .unwrap_or_default()
     }
 }
@@ -68,7 +69,8 @@ impl Provider for Echo {
             .collect();
         let prompt_tokens = conversation
             .iter()
-            .map(|t| t.text.as_str())
+            .flat_map(|t| &t.parts)
+            .map(|p| p.text.as_str())
             .chain([prefill])
             .map(|text| text.split_whitespace().count() as u64)
             .sum();

@@ -89,8 +89,9 @@ h2 {
 }
 
 .message .who {
-  flex: 0 0 3rem;
+  flex: 0 0 5rem;
   font-weight: bold;
+  overflow-wrap: anywhere;
 }
 
 .message .body {
@@ -121,6 +122,16 @@ h2 {
 
 .message.assistant .who {
   color: var(--accent);
+}
+
+/* The server's notices are set apart from the conversation. */
+.message.system {
+  color: var(--muted);
+  font-style: italic;
+}
+
+.message.system .who {
+  font-weight: normal;
 }
 
 .message.streaming .text::after {

@@ -6,7 +6,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use fools_bar_protocol::connection::Connection;
-use fools_bar_protocol::schema::{Index, MessageStatus, Session, SessionStatus};
+use fools_bar_protocol::schema::{self, Author, Index, MessageStatus, Session, SessionStatus};
 use fools_bar_protocol::{DocId, Replica, SessionId};
 use fools_bar_server::{Clock, Config, Echo, Listener, Providers};
 use fools_bar_web::{App, CLIENT, Client, SessionView, Sources};
@@ -172,6 +172,43 @@ async fn shows_a_session_as_its_reply_streams_in() {
     assert_eq!(sent.client.as_deref(), Some(CLIENT));
     assert_eq!(sent.user_agent.as_deref(), Some("TestBrowser/1.0"));
     assert_eq!(sent.received, Some(1_700_000_000_000));
+    shutdown.cancel();
+}
+
+#[tokio::test(start_paused = true)]
+async fn labels_each_message_by_who_wrote_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let shutdown = start_server(dir.path(), false);
+    let mut harness = Harness::connect(dir.path()).await;
+
+    let id = harness.client.create_session("team");
+    harness.client.open(&id);
+    harness.flush().await;
+    let doc = DocId::Session(id.clone());
+    harness.pump_until(|r| r.loaded(&doc).then_some(())).await;
+    // Others' messages are posted by the server, as it will for agents in other sessions and its own notices.
+    harness.client.update(|r| {
+        r.change(&doc, |tx| {
+            let notice = Author::System("scheduler".to_owned());
+            schema::push_message(tx, "n", &notice, "a reminder", MessageStatus::Complete, 0);
+            schema::set_recipient(tx, "n", &Author::Agent("other".to_owned()));
+            let reviewer = Author::Agent("3f2a:reviewer".to_owned());
+            schema::push_message(tx, "r", &reviewer, "done", MessageStatus::Complete, 0);
+        })
+    });
+    harness.flush().await;
+    harness
+        .pump_until(|r| {
+            let session = Session::read(r.doc(&doc)?).ok()?;
+            let last = session.messages.last()?;
+            (session.messages.len() == 3 && last.status == MessageStatus::Complete).then_some(())
+        })
+        .await;
+    let view_id = id.clone();
+    insta::assert_snapshot!(
+        "authors",
+        harness.render(move || view! { <SessionView id=view_id/> }.into_any())
+    );
     shutdown.cancel();
 }
 
