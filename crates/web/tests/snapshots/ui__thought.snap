@@ -16,7 +16,7 @@ expression: "harness.render(move || view! { <SessionView id=view_id/> }.into_any
 </div>
 </li>
 <li class="message  assistant">
-<span class="who">echo</span>
+<span class="who">default</span>
 <div class="body">
 <details class="reasoning">
 <summary>Thought</summary>

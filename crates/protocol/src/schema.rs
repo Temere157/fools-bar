@@ -3,6 +3,7 @@
 //! The index is a map from session id to an entry with the session's title, creation time and status.
 //! A session's document holds the list of its messages.
 //! A reply from a reasoning model also holds the model's thinking, kept apart from its text so clients can show it differently and it isn't sent back to the model.
+//! Every message records its author, the user, an agent or the system, and may be addressed to one participant, so only that participant is handed it.
 //! Every message also holds its metadata: for a user's message, which client sent it and when the server first saw it, and for a reply, which model wrote it and what the provider reported about generating it.
 //!
 //! Each side writes only some fields, so the CRDT's merge never has to pick between two meanings: clients create sessions and post user messages, and the server writes replies and statuses.
@@ -126,9 +127,118 @@ string_enum! {
 }
 
 string_enum! {
+    /// How a message is handed to a model: the assistant's if an agent wrote it, and the user's otherwise.
+    ///
+    /// It follows from the author, and is still recorded so builds from before authors can read newer documents.
     Role {
         User = "user",
         Assistant = "assistant",
+    }
+}
+
+impl Role {
+    /// Who wrote a message recorded with just this role, from before authors were recorded.
+    fn author(self) -> Author {
+        match self {
+            Role::User => Author::User,
+            Role::Assistant => Author::default_agent(),
+        }
+    }
+}
+
+/// The agent every session has, until sessions can choose their agents.
+///
+/// Replies written before authors were recorded are read as its.
+pub const DEFAULT_AGENT: &str = "default";
+
+/// Who wrote a message, or who it's addressed to.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Author {
+    /// The one person the server serves.
+    User,
+    /// An agent, by its id within the session, or as `session:agent` for one in another session.
+    Agent(String),
+    /// The server itself, by the part of it that wrote the message.
+    System(String),
+}
+
+impl Author {
+    /// The default agent.
+    pub fn default_agent() -> Self {
+        Author::Agent(DEFAULT_AGENT.to_owned())
+    }
+
+    /// How a message by this author is recorded for builds from before authors.
+    pub fn role(&self) -> Role {
+        match self {
+            Author::Agent(_) => Role::Assistant,
+            Author::User | Author::System(_) => Role::User,
+        }
+    }
+
+    fn kind(&self) -> &'static str {
+        match self {
+            Author::User => "user",
+            Author::Agent(_) => "agent",
+            Author::System(_) => "system",
+        }
+    }
+
+    fn name(&self) -> Option<&str> {
+        match self {
+            Author::User => None,
+            Author::Agent(name) | Author::System(name) => Some(name),
+        }
+    }
+
+    fn read(doc: &impl ReadDoc, obj: &ObjId, key: &str) -> Option<Self> {
+        let obj = get_obj(doc, obj, key)?;
+        let name = get_string(doc, &obj, "name");
+        match get_string(doc, &obj, "kind")?.as_str() {
+            "user" => Some(Author::User),
+            "agent" => Some(Author::Agent(name?)),
+            "system" => Some(Author::System(name?)),
+            _ => None,
+        }
+    }
+
+    fn write(&self, tx: &mut impl Transactable, obj: &ObjId, key: &str) {
+        let map = tx.put_object(obj, key, ObjType::Map).expect("obj is a map");
+        tx.put(&map, "kind", self.kind()).expect("author is a map");
+        if let Some(name) = self.name() {
+            tx.put(&map, "name", name).expect("author is a map");
+        }
+    }
+}
+
+impl Author {
+    /// The author's name as clients show it: "you" for the user, an agent's id, or "system".
+    pub fn label(&self) -> &str {
+        match self {
+            Author::User => "you",
+            Author::Agent(name) => name,
+            Author::System(_) => "system",
+        }
+    }
+}
+
+impl Message {
+    /// Who wrote the message, and who it's for if it's addressed to one participant, as clients label it, such as `system → default`.
+    pub fn speaker(&self) -> String {
+        match &self.recipient {
+            Some(recipient) => format!("{} → {}", self.author.label(), recipient.label()),
+            None => self.author.label().to_owned(),
+        }
+    }
+}
+
+impl fmt::Display for Author {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Author::User => f.write_str("user"),
+            Author::Agent(name) => write!(f, "agent {name}"),
+            Author::System(name) => write!(f, "system {name}"),
+        }
     }
 }
 
@@ -223,6 +333,11 @@ pub struct Session {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Message {
     pub id: String,
+    pub author: Author,
+    /// The one participant the message is for, or `None` if it's for everyone in the session.
+    ///
+    /// Only that participant is handed it, though the user sees every message.
+    pub recipient: Option<Author>,
     pub role: Role,
     pub text: String,
     /// What a reasoning model thought before writing the reply's text, or empty if it didn't.
@@ -365,9 +480,14 @@ impl Session {
             .list_range(&list, ..)
             .filter_map(|item| {
                 let obj = item.id();
+                let role = get_string(doc, &obj, "role").and_then(|r| Role::parse(&r));
+                // Messages written before authors were recorded have just a role.
+                let author = Author::read(doc, &obj, "author").or(role.map(Role::author))?;
                 Some(Message {
                     id: get_string(doc, &obj, "id")?,
-                    role: Role::parse(&get_string(doc, &obj, "role")?)?,
+                    role: role.unwrap_or_else(|| author.role()),
+                    author,
+                    recipient: Author::read(doc, &obj, "recipient"),
                     text: get_text(doc, &obj, "text").unwrap_or_default(),
                     reasoning: get_text(doc, &obj, "reasoning").unwrap_or_default(),
                     status: MessageStatus::parse(&get_string(doc, &obj, "status")?)?,
@@ -379,24 +499,37 @@ impl Session {
         Ok(Self { messages })
     }
 
-    /// What the server has left to do in this session.
-    pub fn pending(&self) -> Option<Pending> {
-        let last = self.messages.last()?;
-        match (last.role, last.status) {
-            (Role::User, _) => Some(Pending::Reply),
-            (Role::Assistant, MessageStatus::Streaming) => {
-                Some(Pending::Unfinished(last.id.clone()))
-            }
-            _ => None,
+    /// What `agent` has left to do in this session.
+    ///
+    /// It needs to reply when any message it can see, by anyone else, follows its own last one.
+    pub fn pending(&self, agent: &Author) -> Option<Pending> {
+        let last = self.messages.iter().rev().find(|m| m.visible_to(agent))?;
+        match (&last.author == agent, last.status) {
+            (false, _) => Some(Pending::Reply),
+            (true, MessageStatus::Streaming) => Some(Pending::Unfinished(last.id.clone())),
+            (true, _) => None,
         }
+    }
+}
+
+impl Message {
+    /// Whether `participant` is handed this message: one it wrote, or one for everyone or for it.
+    ///
+    /// The user sees every message regardless; this is for what a participant acts on.
+    pub fn visible_to(&self, participant: &Author) -> bool {
+        &self.author == participant
+            || self
+                .recipient
+                .as_ref()
+                .is_none_or(|recipient| recipient == participant)
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Pending {
-    /// The last message is the user's and has no reply.
+    /// Someone else has written since the agent's last message.
     Reply,
-    /// The last message is a reply still marked as streaming.
+    /// The agent's last message is a reply still marked as streaming.
     Unfinished(String),
 }
 
@@ -416,11 +549,11 @@ pub fn new_message_id() -> String {
     SessionId::random().as_str()[..16].to_owned()
 }
 
-/// Appends a message to the end of the session.
+/// Appends a message by `author` to the end of the session.
 pub fn push_message(
     tx: &mut impl Transactable,
     id: &str,
-    role: Role,
+    author: &Author,
     text: &str,
     status: MessageStatus,
     created: i64,
@@ -431,7 +564,8 @@ pub fn push_message(
         .insert_object(&list, at, ObjType::Map)
         .expect("messages is a list");
     tx.put(&msg, "id", id).expect("message is a map");
-    tx.put(&msg, "role", role.as_str())
+    author.write(tx, &msg, "author");
+    tx.put(&msg, "role", author.role().as_str())
         .expect("message is a map");
     tx.put(&msg, "status", status.as_str())
         .expect("message is a map");
@@ -441,6 +575,15 @@ pub fn push_message(
         .expect("message is a map");
     tx.splice_text(&body, 0, 0, text)
         .expect("text is a text object");
+}
+
+/// Addresses a message to just `recipient`, returning whether the message exists.
+pub fn set_recipient(tx: &mut impl Transactable, id: &str, recipient: &Author) -> bool {
+    let Some(msg) = find_message(tx, id) else {
+        return false;
+    };
+    recipient.write(tx, &msg, "recipient");
+    true
 }
 
 /// Appends text to a message, returning whether the message exists.
@@ -577,8 +720,8 @@ pub fn set_client(
 
 /// The ids of the user's messages the server hasn't yet recorded seeing, oldest first.
 ///
-/// Only those after the last reply are looked at, so the messages answered before receipt was recorded aren't given a time long after they arrived.
-pub fn unreceived(doc: &impl ReadDoc) -> Vec<String> {
+/// Only those after `agent`'s last message are looked at, so the messages answered before receipt was recorded aren't given a time long after they arrived.
+pub fn unreceived(doc: &impl ReadDoc, agent: &Author) -> Vec<String> {
     let Some(list) = get_obj(doc, &ROOT, "messages") else {
         return Vec::new();
     };
@@ -587,8 +730,16 @@ pub fn unreceived(doc: &impl ReadDoc) -> Vec<String> {
         let Ok(Some((Value::Object(_), obj))) = doc.get(&list, at) else {
             continue;
         };
-        if get_string(doc, &obj, "role").as_deref() == Some(Role::Assistant.as_str()) {
+        let author = Author::read(doc, &obj, "author").or_else(|| {
+            get_string(doc, &obj, "role")
+                .and_then(|r| Role::parse(&r))
+                .map(Role::author)
+        });
+        if author.as_ref() == Some(agent) {
             break;
+        }
+        if author != Some(Author::User) {
+            continue;
         }
         let received =
             get_obj(doc, &obj, "metadata").and_then(|meta| get_i64(doc, &meta, "received"));
@@ -627,6 +778,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn reads_authors_from_roles_written_before_them() {
+        let id = DocId::Session(SessionId::from_bytes([1; 16]));
+        let mut doc = new_doc(&id);
+        let mut tx = doc.transaction();
+        let list = messages_obj(&tx);
+        for (at, role) in ["user", "assistant"].into_iter().enumerate() {
+            let msg = tx.insert_object(&list, at, ObjType::Map).unwrap();
+            tx.put(&msg, "id", role).unwrap();
+            tx.put(&msg, "role", role).unwrap();
+            tx.put(&msg, "status", "complete").unwrap();
+        }
+        tx.commit();
+        let authors: Vec<_> = Session::read(&doc)
+            .unwrap()
+            .messages
+            .into_iter()
+            .map(|m| m.author)
+            .collect();
+        assert_eq!(authors, [Author::User, Author::default_agent()]);
+    }
+
+    #[test]
     fn new_docs_merge_into_one() {
         let id = DocId::Session(SessionId::from_bytes([1; 16]));
         let mut a = new_doc(&id);
@@ -635,7 +808,7 @@ mod tests {
         push_message(
             &mut tx,
             "a",
-            Role::User,
+            &Author::User,
             "from a",
             MessageStatus::Complete,
             1,
@@ -645,7 +818,7 @@ mod tests {
         push_message(
             &mut tx,
             "b",
-            Role::User,
+            &Author::User,
             "from b",
             MessageStatus::Complete,
             2,

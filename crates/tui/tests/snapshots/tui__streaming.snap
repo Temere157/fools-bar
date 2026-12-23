@@ -3,8 +3,8 @@ source: crates/tui/tests/tui.rs
 expression: harness.screen()
 ---
 "┌greeting────────────────────────────────────────┐"
-"│you  hello brave new world                      │"
-"│echo hello brave …                              │"
+"│you     hello brave new world                   │"
+"│default hello brave …                           │"
 "│                                                │"
 "│                                                │"
 "│                                                │"

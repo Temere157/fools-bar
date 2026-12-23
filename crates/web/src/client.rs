@@ -1,6 +1,6 @@
 //! The UI's copies of the documents, as reactive state components read from.
 
-use fools_bar_protocol::schema::{self, Index, MessageStatus, Role, Session};
+use fools_bar_protocol::schema::{self, Author, Index, MessageStatus, Session};
 use fools_bar_protocol::wire::ServerMessage;
 use fools_bar_protocol::{DocId, Replica, SessionId};
 use leptos::prelude::*;
@@ -134,7 +134,14 @@ impl Client {
         self.update(|r| {
             r.change(&DocId::Session(id.clone()), |tx| {
                 let message = schema::new_message_id();
-                schema::push_message(tx, &message, Role::User, text, MessageStatus::Complete, now);
+                schema::push_message(
+                    tx,
+                    &message,
+                    &Author::User,
+                    text,
+                    MessageStatus::Complete,
+                    now,
+                );
                 schema::set_client(tx, &message, CLIENT, user_agent.as_deref());
             });
         });

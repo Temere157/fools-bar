@@ -23,7 +23,8 @@ use tokio_util::sync::CancellationToken;
 use tower_http::services::ServeDir;
 
 pub use provider::{
-    ECHO_REASONING, Echo, ModelRef, OpenAi, Piece, Provider, ProviderEntry, Providers, Resume, Turn,
+    ECHO_REASONING, Echo, ModelRef, OpenAi, Part, Piece, Provider, ProviderEntry, Providers,
+    Resume, Turn,
 };
 
 pub struct Config {

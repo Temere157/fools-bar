@@ -15,8 +15,8 @@ expression: "harness.render(move || view! { <SessionView id=view_id/> }.into_any
 <!--<() />-->
 </div>
 </li>
-<li class="message  assistant streaming">
-<span class="who">echo</span>
+<li class="message  assistant  streaming">
+<span class="who">default</span>
 <div class="body">
 <!>
 <!--<() />-->
