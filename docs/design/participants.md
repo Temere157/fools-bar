@@ -22,7 +22,7 @@ Metadata is what's known about where a message came from, and nothing reads it b
 
 ## Agents and their ids
 
-What the configuration will define are agent templates: a model, instructions and tools under a name.
+Agents will be defined as templates, each a model, instructions and tools under a name, in files beside the configuration, as [agents](agents.md#where-templates-are-defined) plans.
 A session holds instances of them, and an agent's id need only be unique within its session.
 An instance usually takes its template's name as its id, since a session usually has one of each; a second instance of the same template gets a suffix, such as `reviewer-2`.
 The id is kept separate from the template it came from, which the session's list of agents records, so a message keeps its author when the template changes or is removed.
@@ -139,7 +139,7 @@ These are notes for when each is built.
   A notice that only informs should be marked as needing no reply, so it doesn't start a reply the user didn't ask for.
 - Messages from other sessions arrive with the tools for sessions to talk that the [goals](goals.md) anticipate.
   Clients should name the session such a message came from and link to it.
-- Agent templates, their instances in a session's list of agents, and a name for each that clients show in place of its id.
+- Agent templates, their instances in a session's list of agents, and a name for each that clients show in place of its id, which [agents](agents.md) plans.
 - Before a session has a second agent, the rule for replying has to change, or two agents would answer each other forever.
   The plan is for an agent to reply only to the user's messages and to messages addressed to it, and for the server to stop answering between agents after a few exchanges with no message from the user.
 - A message addressed to one agent should only ask that agent for a reply, which the rule above gives once agents other than the default exist.

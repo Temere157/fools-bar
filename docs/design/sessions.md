@@ -123,7 +123,7 @@ A browser test also runs the built bundle in headless Chromium against the packa
 
 - Deleting sessions: nothing removes a session from the index, or a document from disk, yet.
 - Choosing a model: the configuration can set up several providers, each offering several models, but every reply comes from the default.
-  Clients should see the models on offer and choose one per session, which is when the lists will reach them.
+  Clients should see the models on offer, which is when the lists will reach them, but the model will be chosen by choosing an agent, as [agents](agents.md) plans, rather than per session.
 - Showing failures: a reply that keeps failing, such as one the model's server refuses outright, is retried forever, and the reason is only logged; clients see the session running with no progress.
 - Schema migrations: documents carry a version, and a build refuses documents newer than it knows, but nothing migrates them.
 - The server saves to disk while holding a document's lock, on the async runtime's threads; that's fine for one user, but would want moving off the runtime if it shows up.
