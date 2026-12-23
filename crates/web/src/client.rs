@@ -1,6 +1,8 @@
 //! The UI's copies of the documents, as reactive state components read from.
 
-use fools_bar_protocol::schema::{self, Author, Index, MessageStatus, Session};
+use fools_bar_protocol::schema::{
+    self, Author, Catalogue, DEFAULT_AGENT, Index, Instance, MessageStatus, Session,
+};
 use fools_bar_protocol::wire::ServerMessage;
 use fools_bar_protocol::{DocId, Replica, SessionId};
 use leptos::prelude::*;
@@ -47,6 +49,7 @@ impl Client {
     pub fn new(sources: Sources) -> Self {
         let mut replica = Replica::new();
         replica.open(DocId::Index);
+        replica.open(DocId::Agents);
         Self {
             inner: StoredValue::new_local(Inner {
                 replica,
@@ -98,6 +101,12 @@ impl Client {
             })
     }
 
+    /// The agent templates the server offers.
+    pub fn catalogue(&self) -> Catalogue {
+        self.with(|r| r.doc(&DocId::Agents).and_then(|d| Catalogue::read(d).ok()))
+            .unwrap_or_default()
+    }
+
     /// The session, once the server has sent it.
     pub fn session(&self, id: &SessionId) -> Option<Session> {
         let doc = DocId::Session(id.clone());
@@ -116,13 +125,24 @@ impl Client {
         self.update(|r| r.close(&DocId::Session(id.clone())));
     }
 
-    pub fn create_session(&self, title: &str) -> SessionId {
+    /// Creates a session whose agent is an instance of `template`.
+    pub fn create_session(&self, title: &str, template: &str) -> SessionId {
         let (id, now) = self
             .inner
             .try_update_value(|inner| ((inner.sources.session_id)(), (inner.sources.now_ms)()))
             .expect("client outlived its owner");
         self.update(|r| {
             r.change(&DocId::Index, |tx| schema::add_session(tx, &id, title, now));
+            let doc = DocId::Session(id.clone());
+            r.open(doc.clone());
+            // A session without a list of agents has just the default, so it needs none.
+            if template != DEFAULT_AGENT {
+                let agent = Instance {
+                    id: template.to_owned(),
+                    template: template.to_owned(),
+                };
+                r.change(&doc, |tx| schema::set_agents(tx, &[agent]));
+            }
         });
         id
     }

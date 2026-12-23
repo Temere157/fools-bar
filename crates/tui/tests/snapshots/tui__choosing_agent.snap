@@ -1,0 +1,16 @@
+---
+source: crates/tui/tests/tui.rs
+expression: harness.screen()
+---
+"┌agent───────────────────────────────────────────┐"
+"│  default                                       │"
+"│> Reviewer  Reviews changes.                    │"
+"│                                                │"
+"│                                                │"
+"│                                                │"
+"│                                                │"
+"└────────────────────────────────────────────────┘"
+"┌title───────────────────────────────────────────┐"
+"│review▏                                         │"
+"└────────────────────────────────────────────────┘"
+"connected · enter create · ↑↓ agent · esc cancel  "

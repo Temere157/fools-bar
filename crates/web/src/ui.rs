@@ -1,7 +1,9 @@
 //! The components.
 
 use fools_bar_protocol::SessionId;
-use fools_bar_protocol::schema::{Author, MessageStatus, Metadata, Session, SessionStatus};
+use fools_bar_protocol::schema::{
+    Author, DEFAULT_AGENT, MessageStatus, Metadata, Names, Session, SessionStatus,
+};
 use leptos::prelude::*;
 
 use crate::Client;
@@ -40,7 +42,9 @@ fn ConnectionStatus() -> impl IntoView {
 fn Sessions(selected: RwSignal<Option<SessionId>>) -> impl IntoView {
     let client = expect_context::<Client>();
     let index = Memo::new(move |_| client.index());
+    let catalogue = Memo::new(move |_| client.catalogue());
     let title = RwSignal::new(String::new());
+    let agent = RwSignal::new(DEFAULT_AGENT.to_owned());
     let create = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
         let text = title.get_untracked();
@@ -49,7 +53,7 @@ fn Sessions(selected: RwSignal<Option<SessionId>>) -> impl IntoView {
         } else {
             text
         };
-        let id = client.create_session(&text);
+        let id = client.create_session(&text, &agent.get_untracked());
         title.set(String::new());
         selected.set(Some(id));
     };
@@ -86,6 +90,30 @@ fn Sessions(selected: RwSignal<Option<SessionId>>) -> impl IntoView {
             </ul>
             <form class="new-session" on:submit=create>
                 <input type="text" placeholder="New session title" bind:value=title/>
+                <select
+                    title="Agent"
+                    prop:value=move || agent.get()
+                    on:change=move |ev| agent.set(event_target_value(&ev))
+                >
+                    {move || {
+                        catalogue
+                            .with(|c| c.agents.clone())
+                            .into_iter()
+                            .map(|info| {
+                                let selected = info.name == agent.get_untracked();
+                                view! {
+                                    <option
+                                        value=info.name.clone()
+                                        title=(!info.description.is_empty()).then(|| info.description.clone())
+                                        selected=selected
+                                    >
+                                        {info.label().to_owned()}
+                                    </option>
+                                }
+                            })
+                            .collect_view()
+                    }}
+                </select>
                 <button type="submit">"Start"</button>
             </form>
         </nav>
@@ -116,6 +144,14 @@ pub fn SessionView(id: SessionId) -> impl IntoView {
                 .unwrap_or_default()
         }
     });
+    let names = Memo::new(move |_| {
+        let catalogue = client.catalogue();
+        session.with(|s| {
+            s.as_ref()
+                .map(|s| Names::new(s, &catalogue))
+                .unwrap_or_default()
+        })
+    });
     let message_ids = Memo::new(move |_| {
         session.with(|s| {
             s.as_ref()
@@ -145,7 +181,7 @@ pub fn SessionView(id: SessionId) -> impl IntoView {
                     <For
                         each=move || message_ids.get()
                         key=String::clone
-                        children=move |message_id| view! { <MessageRow session message_id/> }
+                        children=move |message_id| view! { <MessageRow session names message_id/> }
                     />
                 </ol>
             </Show>
@@ -159,7 +195,11 @@ pub fn SessionView(id: SessionId) -> impl IntoView {
 
 /// A message, rerendering only the parts of it that change.
 #[component]
-fn MessageRow(session: Memo<Option<Session>>, message_id: String) -> impl IntoView {
+fn MessageRow(
+    session: Memo<Option<Session>>,
+    names: Memo<Names>,
+    message_id: String,
+) -> impl IntoView {
     let message = Memo::new(move |_| {
         session.with(|s| {
             s.as_ref()?
@@ -170,7 +210,13 @@ fn MessageRow(session: Memo<Option<Session>>, message_id: String) -> impl IntoVi
         })
     });
     let author = Memo::new(move |_| message.with(|m| m.as_ref().map(|m| m.author.clone())));
-    let speaker = move || message.with(|m| m.as_ref().map(|m| m.speaker()).unwrap_or_default());
+    let speaker = move || {
+        message.with(|m| {
+            m.as_ref()
+                .map(|m| names.with(|n| n.speaker(m)))
+                .unwrap_or_default()
+        })
+    };
     let status = Memo::new(move |_| message.with(|m| m.as_ref().map(|m| m.status)));
     let text = Memo::new(move |_| message.with(|m| m.as_ref().map(|m| m.text.clone())));
     let reasoning = Memo::new(move |_| {

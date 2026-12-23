@@ -12,6 +12,10 @@ expression: "harness.render(|| view! { <App/> }.into_any())"
 </ul>
 <form class="new-session">
 <input type="text" placeholder="New session title">
+<select title="Agent">
+<option value="default" selected>default</option>
+<!>
+</select>
 <button type="submit">Start</button>
 </form>
 </nav>

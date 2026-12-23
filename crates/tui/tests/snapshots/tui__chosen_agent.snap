@@ -1,0 +1,16 @@
+---
+source: crates/tui/tests/tui.rs
+expression: harness.screen()
+---
+"┌review──────────────────────────────────────────┐"
+"│you      hi                                     │"
+"│Reviewer hi                                     │"
+"│         echo · 1 token · 1.0 tok/s             │"
+"│                                                │"
+"│                                                │"
+"│                                                │"
+"└────────────────────────────────────────────────┘"
+"┌message─────────────────────────────────────────┐"
+"│▏                                               │"
+"└────────────────────────────────────────────────┘"
+"connected · enter send · tab thoughts · esc back  "

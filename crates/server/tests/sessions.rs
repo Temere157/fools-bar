@@ -45,6 +45,7 @@ async fn replies_by_echoing() {
         Metadata {
             provider: Some("default".to_owned()),
             model: Some("test".to_owned()),
+            template: Some("default".to_owned()),
             finished: Some(1_700_000_000_000),
             report: Report {
                 finish_reason: Some("stop".to_owned()),

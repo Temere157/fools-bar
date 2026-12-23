@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use fools_bar_protocol::connection::Connection;
-use fools_bar_protocol::schema::{self, Author, Index, MessageStatus, Role, Session};
+use fools_bar_protocol::schema::{
+    self, Author, Catalogue, Index, Instance, MessageStatus, Role, Session,
+};
 use fools_bar_protocol::{DocId, Replica, SessionId};
 use fools_bar_server::{Clock, Config, Echo, Listener, Provider, Providers};
 use tokio::net::UnixListener;
@@ -45,6 +47,11 @@ impl TestServer {
     }
 
     pub fn with_providers(dir: &Path, providers: Providers) -> Self {
+        Self::with_agents(dir, providers, None)
+    }
+
+    /// Starts a server as [`TestServer::with_providers`] does, reading agent templates from `agents`.
+    pub fn with_agents(dir: &Path, providers: Providers, agents: Option<PathBuf>) -> Self {
         let socket = dir.join("server.sock");
         let _ = std::fs::remove_file(&socket);
         let listener = UnixListener::bind(&socket).unwrap();
@@ -53,6 +60,7 @@ impl TestServer {
             state_dir: dir.join("state"),
             web_root: None,
             providers,
+            agents_dir: agents,
             clock: Box::new(FixedClock),
         };
         let task = tokio::spawn(fools_bar_server::run(
@@ -171,6 +179,24 @@ impl Client {
 
     pub fn session(&self, id: &SessionId) -> Session {
         Session::read(self.replica.doc(&DocId::Session(id.clone())).unwrap()).unwrap()
+    }
+
+    /// Chooses a session's agents, as the client that creates it does.
+    pub async fn set_agents(&mut self, id: &SessionId, agents: &[Instance]) {
+        self.replica.change(&DocId::Session(id.clone()), |tx| {
+            schema::set_agents(tx, agents)
+        });
+        self.flush().await;
+    }
+
+    /// Opens the catalogue of agents, waiting until it satisfies `f`.
+    pub async fn wait_catalogue<T>(&mut self, mut f: impl FnMut(&Catalogue) -> Option<T>) -> T {
+        if !self.replica.is_open(&DocId::Agents) {
+            self.replica.open(DocId::Agents);
+            self.flush().await;
+        }
+        self.wait_for(|r| f(&Catalogue::read(r.doc(&DocId::Agents)?).ok()?))
+            .await
     }
 
     pub fn index(&self) -> Index {

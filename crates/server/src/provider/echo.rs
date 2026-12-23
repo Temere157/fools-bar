@@ -48,6 +48,7 @@ impl Provider for Echo {
     fn generate(
         &self,
         _model: &str,
+        _system: &str,
         conversation: &[Turn],
         prefill: &str,
     ) -> BoxStream<'static, anyhow::Result<Piece>> {

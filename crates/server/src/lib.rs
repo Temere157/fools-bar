@@ -3,6 +3,7 @@
 //! It never opens a socket of its own; it serves the listeners it's handed, which in production come from systemd's socket activation.
 //! The binary does only that and reading its configuration from the environment, so tests run the same server with listeners, a clock and a provider of their own.
 
+mod agents;
 mod provider;
 mod sessions;
 mod store;
@@ -33,6 +34,8 @@ pub struct Config {
     /// The web UI's files, served at `/`.
     pub web_root: Option<PathBuf>,
     pub providers: Providers,
+    /// The directory of agent templates, or `None` for just the built-in `default`.
+    pub agents_dir: Option<PathBuf>,
     pub clock: Box<dyn Clock>,
 }
 
@@ -73,6 +76,7 @@ pub async fn run(
 ) -> anyhow::Result<()> {
     let store = Arc::new(store::Store::new(&config.state_dir)?);
     let web_root = config.web_root.clone();
+    let templates = Arc::new(agents::Templates::new(config.agents_dir.clone()));
     let config = Arc::new(config);
 
     let mut router = Router::new()
@@ -88,7 +92,18 @@ pub async fn run(
 
     let mut tasks = JoinSet::new();
     tasks.spawn(check_providers(config.clone(), shutdown.clone()));
-    tasks.spawn(sessions::supervise(store, config, shutdown.clone()));
+    tasks.spawn(agents::publish(
+        store.clone(),
+        templates.clone(),
+        config.clone(),
+        shutdown.clone(),
+    ));
+    tasks.spawn(sessions::supervise(
+        store,
+        templates,
+        config,
+        shutdown.clone(),
+    ));
     for listener in listeners {
         let router = router.clone();
         let shutdown = shutdown.clone().cancelled_owned();

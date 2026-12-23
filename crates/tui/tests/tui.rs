@@ -6,7 +6,9 @@ use std::time::Duration;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use fools_bar_protocol::SessionId;
 use fools_bar_protocol::connection::Connection;
-use fools_bar_protocol::schema::{self, Author, Index, MessageStatus, Session, SessionStatus};
+use fools_bar_protocol::schema::{
+    self, Author, Catalogue, Index, Instance, MessageStatus, Session, SessionStatus,
+};
 use fools_bar_protocol::{DocId, Replica};
 use fools_bar_server::{Clock, Config, ECHO_REASONING, Echo, Listener, Providers};
 use fools_bar_tui::{App, CLIENT, Sources, socket_candidates};
@@ -24,6 +26,15 @@ impl Clock for FixedClock {
 
 /// Starts a server replying with the echo provider, which reasons first if `reasons`.
 fn start_server(dir: &Path, reasons: bool) -> (PathBuf, CancellationToken) {
+    start_server_with_agents(dir, reasons, None)
+}
+
+/// Starts a server as [`start_server`] does, reading agent templates from `agents`.
+fn start_server_with_agents(
+    dir: &Path,
+    reasons: bool,
+    agents: Option<PathBuf>,
+) -> (PathBuf, CancellationToken) {
     let socket = dir.join("server.sock");
     let listener = tokio::net::UnixListener::bind(&socket).unwrap();
     let shutdown = CancellationToken::new();
@@ -39,6 +50,7 @@ fn start_server(dir: &Path, reasons: bool) -> (PathBuf, CancellationToken) {
             },
             "echo",
         ),
+        agents_dir: agents,
         clock: Box::new(FixedClock),
     };
     tokio::spawn(fools_bar_server::run(
@@ -72,7 +84,10 @@ impl Harness {
         app.set_connected(true);
         let mut harness = Self { app, connection };
         harness
-            .pump_until(|r| r.loaded(&DocId::Index).then_some(()))
+            .pump_until(|r| {
+                let catalogue = Catalogue::read(r.doc(&DocId::Agents)?).ok()?;
+                (r.loaded(&DocId::Index) && !catalogue.agents.is_empty()).then_some(())
+            })
             .await;
         harness
     }
@@ -229,6 +244,51 @@ async fn labels_each_message_by_who_wrote_it() {
         })
         .await;
     insta::assert_snapshot!("authors", harness.screen());
+    shutdown.cancel();
+}
+
+#[tokio::test(start_paused = true)]
+async fn starts_a_session_with_the_chosen_agent() {
+    let dir = tempfile::tempdir().unwrap();
+    let agents = dir.path().join("agents");
+    std::fs::create_dir(&agents).unwrap();
+    std::fs::write(
+        agents.join("reviewer.md"),
+        "---\ndisplay_name: Reviewer\ndescription: Reviews changes.\n---\nReview.\n",
+    )
+    .unwrap();
+    let (socket, shutdown) = start_server_with_agents(dir.path(), false, Some(agents));
+    let mut harness = Harness::connect(&socket).await;
+    harness
+        .pump_until(|r| {
+            let catalogue = Catalogue::read(r.doc(&DocId::Agents)?).ok()?;
+            (catalogue.agents.len() == 2).then_some(())
+        })
+        .await;
+
+    harness.keys("n").await;
+    harness.keys("review").await;
+    harness.key(KeyCode::Down).await;
+    insta::assert_snapshot!("choosing_agent", harness.screen());
+    harness.key(KeyCode::Enter).await;
+    harness.keys("hi").await;
+    harness.key(KeyCode::Enter).await;
+    harness.reply_is("hi", MessageStatus::Complete).await;
+    insta::assert_snapshot!("chosen_agent", harness.screen());
+
+    let doc = DocId::Session(SessionId::from_bytes([1; 16]));
+    let session = Session::read(harness.app.replica.doc(&doc).unwrap()).unwrap();
+    assert_eq!(
+        session.agents,
+        [Instance {
+            id: "reviewer".to_owned(),
+            template: "reviewer".to_owned(),
+        }]
+    );
+    assert_eq!(
+        session.messages[1].author,
+        Author::Agent("reviewer".to_owned())
+    );
     shutdown.cancel();
 }
 

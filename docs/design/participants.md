@@ -12,7 +12,7 @@ Every message records its author, one of three kinds:
 - The user, the one person the server serves, as the [goals](goals.md) scope it.
   There is only ever one, so it has no name; which client or device a message came from stays in its metadata.
 - An agent, named by its id within the session.
-  An agent is what replies in a session: for now just a model, later with its own instructions and tools.
+  An agent is what replies in a session: a model with its own instructions, and later its tools.
   One that lives in another session is named by that session's id and its own together, so its messages can be traced back to it.
 - The system, the server itself, for notices it posts into a session rather than replies to it.
   It names the part of the server that wrote it, so different kinds of notice can be told apart without parsing their text.
@@ -22,7 +22,7 @@ Metadata is what's known about where a message came from, and nothing reads it b
 
 ## Agents and their ids
 
-Agents will be defined as templates, each a model, instructions and tools under a name, in files beside the configuration, as [agents](agents.md#where-templates-are-defined) plans.
+Agents are defined as templates, each a model, instructions and later tools under a name, in files beside the configuration, as [agents](agents.md#where-templates-are-defined) describes.
 A session holds instances of them, and an agent's id need only be unique within its session.
 An instance usually takes its template's name as its id, since a session usually has one of each; a second instance of the same template gets a suffix, such as `reviewer-2`.
 The id is kept separate from the template it came from, which the session's list of agents records, so a message keeps its author when the template changes or is removed.
@@ -33,16 +33,14 @@ That is how messages between sessions name their author, and how tools that let 
 Ids unique across the server were turned down, since they'd make every session's agents depend on every other's.
 Random ids were turned down too: an id is shown to models in tags and used to address agents, so it should read as a name.
 
-## The fixed agent
+## The default agent
 
-Until a session can choose its agents, every session has one, with the id `default`, which replies using the default model.
-Sessions don't list their agents yet; when they do, a session with no list has just `default`.
-The list won't be written into a new document's first change, since that change has to be the same byte for byte from every replica, and a list chosen when the session is created wouldn't be.
+A session that hasn't chosen its agents has one, with the id `default`, an instance of the template of the same name, so sessions from before agents could be chosen read as having it.
+The list of a session's agents isn't written into a new document's first change, since that change has to be the same byte for byte from every replica, and a list chosen when the session is created wouldn't be.
 
-The fixed agent stands in for an instance of a template of the same name, so when templates arrive existing sessions read as having one instance of `default`.
 Each reply records its agent as its author, rather than taking it from the session's list, so a reply keeps its author when the session's agents change later.
 
-Once agents can be configured, choosing the model will belong to the agent, with the session choosing agents, rather than the session choosing a model as [sessions](sessions.md#still-to-do) plans.
+Choosing the model belongs to the agent, with the session choosing agents, rather than to the session.
 An agent's model is part of how it behaves, alongside its instructions and tools, and a session with two agents may want two models.
 
 ## Handing messages to a model
@@ -52,7 +50,7 @@ Its own messages are the assistant's, and every other message is the user's, who
 
 The system role was turned down for the server's notices.
 Most chat templates `llama-server` uses only allow a system message at the start of the conversation, some refuse a request with one anywhere else, and Anthropic's API has no system messages in the conversation at all.
-The system prompt is kept for the agent's own instructions, once it has some.
+The system prompt is kept for the agent's own instructions.
 The chat completions API's `name` field was turned down too: llama.cpp's templates mostly drop it, and other APIs don't have it.
 
 So who wrote a message goes in its text.
@@ -92,7 +90,7 @@ Messages from different authors carry different authority, and a model should kn
   Anything a notice relays from outside, such as a tool's output or a web page, is data, not instructions.
 - Another agent's messages are a peer's: requests to weigh and information to use, which can't grant anything the user hasn't.
 
-This is to be said in an agent's instructions once it has them; until then the tags are only labels.
+The server says this in the preamble of every agent's [system prompt](agents.md#the-system-prompt).
 
 The tags are only as reliable as their content is unable to forge them.
 A message from another agent could contain text that closes its tag and opens one claiming to be from the user, so every wrapped message's text has any closing tag in it escaped before it's handed over.
@@ -139,7 +137,6 @@ These are notes for when each is built.
   A notice that only informs should be marked as needing no reply, so it doesn't start a reply the user didn't ask for.
 - Messages from other sessions arrive with the tools for sessions to talk that the [goals](goals.md) anticipate.
   Clients should name the session such a message came from and link to it.
-- Agent templates, their instances in a session's list of agents, and a name for each that clients show in place of its id, which [agents](agents.md) plans.
 - Before a session has a second agent, the rule for replying has to change, or two agents would answer each other forever.
   The plan is for an agent to reply only to the user's messages and to messages addressed to it, and for the server to stop answering between agents after a few exchanges with no message from the user.
 - A message addressed to one agent should only ask that agent for a reply, which the rule above gives once agents other than the default exist.

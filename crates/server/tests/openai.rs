@@ -22,12 +22,16 @@ fn provider(llama: &FakeLlama, prefill: bool) -> OpenAi {
     OpenAi::new(&llama.url, None, prefill).unwrap()
 }
 
-/// The messages each request asked to have completed.
+/// The messages each request asked to have completed, after the system prompt.
 fn conversations(llama: &FakeLlama) -> Vec<Value> {
     llama
         .requests()
         .into_iter()
-        .map(|r| r.body["messages"].clone())
+        .map(|r| {
+            let messages = r.body["messages"].as_array().unwrap();
+            assert_eq!(messages[0]["role"], "system");
+            Value::Array(messages[1..].to_vec())
+        })
         .collect()
 }
 
@@ -70,8 +74,12 @@ async fn streams_a_reply() {
     );
     let requests = llama.requests();
     assert_eq!(requests.len(), 1);
+    // The system prompt's own test checks what it says.
+    let mut body = requests[0].body.clone();
+    let system = body["messages"].as_array_mut().unwrap().remove(0);
+    assert_eq!(system["role"], "system");
     assert_eq!(
-        requests[0].body,
+        body,
         json!({
             "model": "qwen",
             "messages": [{ "role": "user", "content": "<message from=\"user\">\nhi\n</message>" }],
@@ -94,6 +102,7 @@ async fn streams_a_reply() {
             Metadata {
                 provider: Some("llama".to_owned()),
                 model: Some("qwen".to_owned()),
+                template: Some("default".to_owned()),
                 finished: Some(1_700_000_000_000),
                 report: fake_report(3),
                 ..Metadata::default()

@@ -72,7 +72,8 @@ url = "http://127.0.0.1:8080/v1"
 ```
 
 The [settings](crates/server/src/config_file.rs) each have a default; the echo provider's slow its replies down or make cut-off replies start over.
-Git ignores a `config.toml` at the root of the checkout, so a development configuration can be kept there and passed to either command above as `--config $PWD/config.toml`.
+Agents are defined in Markdown files in an `agents` directory beside the configuration file, as the [templates](crates/server/src/agents.rs) module describes; without any, sessions get a `default` agent with no instructions.
+Git ignores a `config` directory at the root of the checkout, so a development configuration, with its agents, can be kept there and passed to either command above as `--config $PWD/config/config.toml`.
 
 To install it, the server's package holds template units for [user](systemd/user/fools-bar@.service) and [system](systemd/system/fools-bar@.service) services, under `lib/systemd/user` and `lib/systemd/system`.
 Enable the socket of an instance, and its service too for sessions to carry on at boot or login rather than at the first connection, for example `systemctl --user enable --now fools-bar@default.socket fools-bar@default.service`.

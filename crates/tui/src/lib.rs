@@ -2,6 +2,8 @@
 //!
 //! A reasoning model's thinking is shown folded to one line above its reply, and tab unfolds all of it in every reply, as there is no per-message cursor to unfold just one.
 //! Under a reply that's no longer being written goes a dim line summing up its metadata.
+//! Agents are labelled by their template's display name, if it has one, from the catalogue the server keeps.
+//! A new session is given the agent picked from the catalogue below its title.
 //!
 //! [`App`] holds what's on screen and the client's copies of the documents, and does no I/O, so tests drive it with keys and render it to text; [`run`] connects it to the terminal and the server.
 
@@ -10,7 +12,10 @@ use std::time::Duration;
 
 use crossterm::event::{Event, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use fools_bar_protocol::connection::{self, Connection};
-use fools_bar_protocol::schema::{self, Author, Index, MessageStatus, Session, SessionStatus};
+use fools_bar_protocol::schema::{
+    self, Author, Catalogue, DEFAULT_AGENT, Index, Instance, MessageStatus, Names, Session,
+    SessionStatus,
+};
 use fools_bar_protocol::wire::ServerMessage;
 use fools_bar_protocol::{DocId, Replica, SessionId};
 use futures::StreamExt;
@@ -53,9 +58,16 @@ impl Default for Sources {
 }
 
 enum Screen {
-    Sessions { selected: usize },
-    NewSession,
-    Session { id: SessionId },
+    Sessions {
+        selected: usize,
+    },
+    /// Naming a new session and picking its agent, by its place in the catalogue.
+    NewSession {
+        agent: usize,
+    },
+    Session {
+        id: SessionId,
+    },
 }
 
 pub struct App {
@@ -73,6 +85,7 @@ impl App {
     pub fn new(sources: Sources) -> Self {
         let mut replica = Replica::new();
         replica.open(DocId::Index);
+        replica.open(DocId::Agents);
         Self {
             replica,
             screen: Screen::Sessions { selected: 0 },
@@ -101,6 +114,13 @@ impl App {
             })
     }
 
+    fn catalogue(&self) -> Catalogue {
+        self.replica
+            .doc(&DocId::Agents)
+            .and_then(|doc| Catalogue::read(doc).ok())
+            .unwrap_or_default()
+    }
+
     fn open_session(&mut self, id: SessionId) {
         self.replica.open(DocId::Session(id.clone()));
         self.input.clear();
@@ -116,6 +136,7 @@ impl App {
             return;
         }
         let index = self.index();
+        let catalogue = self.catalogue();
         match &mut self.screen {
             Screen::Sessions { selected } => {
                 let count = index.sessions.len();
@@ -123,7 +144,12 @@ impl App {
                     KeyCode::Char('q') => self.quit = true,
                     KeyCode::Char('n') => {
                         self.input.clear();
-                        self.screen = Screen::NewSession;
+                        let agent = catalogue
+                            .agents
+                            .iter()
+                            .position(|a| a.name == DEFAULT_AGENT)
+                            .unwrap_or(0);
+                        self.screen = Screen::NewSession { agent };
                     }
                     KeyCode::Up | KeyCode::Char('k') => *selected = selected.saturating_sub(1),
                     KeyCode::Down | KeyCode::Char('j') => {
@@ -137,9 +163,14 @@ impl App {
                     _ => {}
                 }
             }
-            Screen::NewSession => match key.code {
+            Screen::NewSession { agent } => match key.code {
                 KeyCode::Esc => self.screen = Screen::Sessions { selected: 0 },
+                KeyCode::Up => *agent = agent.saturating_sub(1),
+                KeyCode::Down => {
+                    *agent = (*agent + 1).min(catalogue.agents.len().saturating_sub(1));
+                }
                 KeyCode::Enter => {
+                    let template = catalogue.agents.get(*agent).map(|a| a.name.clone());
                     let id = (self.sources.session_id)();
                     let now = (self.sources.now_ms)();
                     let title = std::mem::take(&mut self.input);
@@ -151,7 +182,17 @@ impl App {
                     self.replica.change(&DocId::Index, |tx| {
                         schema::add_session(tx, &id, &title, now);
                     });
-                    self.open_session(id);
+                    self.open_session(id.clone());
+                    // A session without a list of agents has just the default, so it needs none.
+                    if let Some(template) = template.filter(|t| t != DEFAULT_AGENT) {
+                        let agent = Instance {
+                            id: template.clone(),
+                            template,
+                        };
+                        self.replica.change(&DocId::Session(id), |tx| {
+                            schema::set_agents(tx, &[agent]);
+                        });
+                    }
                 }
                 _ => edit(&mut self.input, key),
             },
@@ -188,7 +229,7 @@ impl App {
     pub fn draw(&self, frame: &mut Frame) {
         let input_title = match &self.screen {
             Screen::Sessions { .. } => None,
-            Screen::NewSession => Some("title"),
+            Screen::NewSession { .. } => Some("title"),
             Screen::Session { .. } => Some("message"),
         };
         let [main, input, status] = Layout::vertical([
@@ -200,7 +241,7 @@ impl App {
 
         let hints = match &self.screen {
             Screen::Sessions { .. } => "enter open · n new · q quit",
-            Screen::NewSession => "enter create · esc cancel",
+            Screen::NewSession { .. } => "enter create · ↑↓ agent · esc cancel",
             Screen::Session { .. } => "enter send · tab thoughts · esc back",
         };
         let connection = if self.connected {
@@ -221,11 +262,28 @@ impl App {
         }
 
         match &self.screen {
-            Screen::Sessions { .. } | Screen::NewSession => {
-                let selected = match &self.screen {
-                    Screen::Sessions { selected } => Some(*selected),
-                    _ => None,
-                };
+            Screen::NewSession { agent } => {
+                let items: Vec<ListItem> = self
+                    .catalogue()
+                    .agents
+                    .into_iter()
+                    .map(|info| {
+                        let mut line = vec![Span::raw(info.label().to_owned())];
+                        if !info.description.is_empty() {
+                            line.push(Span::raw(format!("  {}", info.description)).dim());
+                        }
+                        ListItem::new(Line::from(line))
+                    })
+                    .collect();
+                let list = List::new(items)
+                    .block(Block::bordered().title("agent"))
+                    .highlight_symbol("> ")
+                    .highlight_style(Style::new().add_modifier(Modifier::BOLD));
+                let mut state = ListState::default().with_selected(Some(*agent));
+                frame.render_stateful_widget(list, main, &mut state);
+            }
+            Screen::Sessions { selected } => {
+                let selected = Some(*selected);
                 let items: Vec<ListItem> = self
                     .index()
                     .sessions
@@ -256,7 +314,12 @@ impl App {
                     Text::from("loading…").dim()
                 } else {
                     let session = self.replica.doc(&doc).and_then(|d| Session::read(d).ok());
-                    Text::from(message_lines(session.as_ref(), self.show_reasoning))
+                    let catalogue = self.catalogue();
+                    Text::from(message_lines(
+                        session.as_ref(),
+                        &catalogue,
+                        self.show_reasoning,
+                    ))
                 };
                 let height = main.height.saturating_sub(2);
                 let width = main.width.saturating_sub(2);
@@ -272,21 +335,26 @@ impl App {
     }
 }
 
-fn message_lines(session: Option<&Session>, show_reasoning: bool) -> Vec<Line<'static>> {
+fn message_lines(
+    session: Option<&Session>,
+    catalogue: &Catalogue,
+    show_reasoning: bool,
+) -> Vec<Line<'static>> {
     let Some(session) = session else {
         return vec![Line::from("this session can't be read").red()];
     };
+    let names = Names::new(session, catalogue);
     let mut lines = Vec::new();
     // Every message's text starts in the same column, after the widest label.
     let width = session
         .messages
         .iter()
-        .map(|m| m.speaker().chars().count() + 1)
+        .map(|m| names.speaker(m).chars().count() + 1)
         .max()
         .unwrap_or(0);
     let indent = " ".repeat(width);
     for message in &session.messages {
-        let label = format!("{:width$}", message.speaker());
+        let label = format!("{:width$}", names.speaker(message));
         let mut who = match message.author {
             Author::User => Span::raw(label).bold(),
             Author::Agent(_) => Span::raw(label).bold().cyan(),
