@@ -27,7 +27,12 @@ pub enum Step {
     Reason(&'static [&'static str], &'static [&'static str]),
     /// Stream these pieces as reasoning, then close the connection as if the server had died.
     DropReasoning(&'static [&'static str]),
+    /// Stream a call to the tool named first, its arguments in the pieces that follow, then say the reply is finished with tool calls.
+    Call(&'static str, &'static [&'static str]),
 }
+
+/// The id the fake gives every tool call.
+pub const CALL_ID: &str = "call_fake";
 
 /// A request as the fake received it.
 #[derive(Clone, Debug)]
@@ -109,6 +114,33 @@ async fn completions(
         .pop_front()
         .expect("a request past the end of the script");
     let (reasoning, pieces, end): (&[&str], &[&str], _) = match step {
+        Step::Call(name, arguments) => {
+            let first = json!({ "tool_calls": [{
+                "index": 0,
+                "id": CALL_ID,
+                "type": "function",
+                "function": { "name": name, "arguments": "" },
+            }] });
+            let events: Vec<String> = std::iter::once(chunk(first, Value::Null))
+                .chain(arguments.iter().map(|piece| {
+                    let delta = json!({ "tool_calls": [{
+                        "index": 0,
+                        "function": { "arguments": piece },
+                    }] });
+                    chunk(delta, Value::Null)
+                }))
+                .chain([
+                    chunk(json!({}), json!("tool_calls")),
+                    "data: [DONE]\n\n".to_owned(),
+                ])
+                .collect();
+            let body = stream::iter(events).map(Ok::<_, std::convert::Infallible>);
+            return (
+                [(header::CONTENT_TYPE, "text/event-stream")],
+                Body::from_stream(body),
+            )
+                .into_response();
+        }
         Step::Status(status) => {
             return (StatusCode::from_u16(status).unwrap(), "scripted failure").into_response();
         }

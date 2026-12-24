@@ -1,0 +1,16 @@
+---
+source: crates/tui/tests/tui.rs
+expression: harness.screen()
+---
+"┌lister──────────────────────────────────────────┐"
+"│          1 session · 1 running                 │"
+"│          ● lister 01010101 (this session)      │"
+"│        echo                                    │"
+"│default - 01010101010101010101010101010101:     │"
+"│lister (running, this session)                  │"
+"│        echo · 6 tokens · 1.0 tok/s             │"
+"└────────────────────────────────────────────────┘"
+"┌message─────────────────────────────────────────┐"
+"│▏                                               │"
+"└────────────────────────────────────────────────┘"
+"connected · enter send · tab unfold · esc back    "

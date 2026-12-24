@@ -1,12 +1,15 @@
 //! Replies from a model served over the OpenAI-compatible chat completions API, such as llama.cpp's `llama-server`.
 
-use fools_bar_openai::{ChatRequest, Client, Message, Role as ApiRole, Summary, Update};
+use fools_bar_openai::{
+    ChatRequest, Client, Function, FunctionCall, FunctionKind, Message, Role as ApiRole, Summary,
+    Tool, ToolCall, Update,
+};
 use fools_bar_protocol::schema::{Report, Role};
 use futures::FutureExt;
 use futures::future::BoxFuture;
 use futures::stream::{self, BoxStream, StreamExt, TryStreamExt};
 
-use super::{Piece, Provider, Resume, Turn};
+use super::{Piece, Provider, Resume, ToolSpec, Turn};
 
 pub struct OpenAi {
     client: Client,
@@ -38,36 +41,60 @@ impl Provider for OpenAi {
         &self,
         model: &str,
         system: &str,
+        tools: &[ToolSpec],
         conversation: &[Turn],
         prefill: &str,
     ) -> BoxStream<'static, anyhow::Result<Piece>> {
-        let system = Some(system).filter(|s| !s.is_empty()).map(|s| Message {
-            role: ApiRole::System,
-            content: s.to_owned(),
-        });
+        let system = Some(system)
+            .filter(|s| !s.is_empty())
+            .map(|s| Message::text(ApiRole::System, s));
         let turns = conversation.iter().map(|turn| Message {
-            role: match turn.role {
-                Role::User => ApiRole::User,
-                Role::Assistant => ApiRole::Assistant,
+            role: match (turn.role, &turn.result_of) {
+                (_, Some(_)) => ApiRole::Tool,
+                (Role::User, None) => ApiRole::User,
+                (Role::Assistant, None) => ApiRole::Assistant,
             },
             content: turn.render(),
+            tool_calls: turn
+                .calls
+                .iter()
+                .map(|call| ToolCall {
+                    id: call.id.clone(),
+                    kind: FunctionKind::Function,
+                    function: FunctionCall {
+                        name: call.name.clone(),
+                        arguments: call.arguments.clone(),
+                    },
+                })
+                .collect(),
+            tool_call_id: turn.result_of.clone(),
         });
         let mut messages: Vec<Message> = system.into_iter().chain(turns).collect();
         if !prefill.is_empty() {
-            messages.push(Message {
-                role: ApiRole::Assistant,
-                content: prefill.to_owned(),
-            });
+            messages.push(Message::text(ApiRole::Assistant, prefill));
         }
         let request = ChatRequest {
             model: Some(model.to_owned()),
             messages,
+            tools: tools
+                .iter()
+                .map(|tool| Tool {
+                    kind: FunctionKind::Function,
+                    function: Function {
+                        name: tool.name.clone(),
+                        description: tool.description.clone(),
+                        parameters: tool.parameters.clone(),
+                    },
+                })
+                .collect(),
         };
         let client = self.client.clone();
+        // The index of the call the deltas are adding to, so a delta for a later index starts a new one.
+        let mut call = None;
         stream::once(async move { client.stream_chat(&request).await })
             .try_flatten()
             .map_err(anyhow::Error::from)
-            .map_ok(|update| {
+            .map_ok(move |update| {
                 let pieces: Vec<Piece> = match update {
                     Update::Piece(piece) => {
                         let reasoning = Some(piece.reasoning)
@@ -76,7 +103,20 @@ impl Provider for OpenAi {
                         let text = Some(piece.content)
                             .filter(|t| !t.is_empty())
                             .map(Piece::Text);
-                        reasoning.into_iter().chain(text).collect()
+                        let mut calls = Vec::new();
+                        for delta in piece.tool_calls {
+                            if call != Some(delta.index) {
+                                call = Some(delta.index);
+                                calls.push(Piece::Call {
+                                    id: delta.id.filter(|id| !id.is_empty()),
+                                    name: delta.name.unwrap_or_default(),
+                                });
+                            }
+                            if !delta.arguments.is_empty() {
+                                calls.push(Piece::CallArguments(delta.arguments));
+                            }
+                        }
+                        reasoning.into_iter().chain(text).chain(calls).collect()
                     }
                     Update::Done(summary) => vec![Piece::Report(report(summary))],
                 };

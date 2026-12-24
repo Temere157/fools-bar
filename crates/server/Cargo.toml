@@ -18,10 +18,12 @@ axum = { version = "0.8", features = ["ws"] }
 clap = { version = "4", features = ["derive", "env"] }
 fools-bar-openai = { path = "../openai" }
 fools-bar-protocol = { path = "../protocol" }
+fools-bar-tools = { path = "../tools" }
 futures = "0.3"
 listenfd = "1"
 serde = { version = "1", features = ["derive"] }
 serde-saphyr = "3"
+serde_json = "1"
 tokio = { version = "1", features = [
   "fs",
   "macros",

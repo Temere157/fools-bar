@@ -3,7 +3,7 @@
 How agents are defined, how a session comes to have them, and what's left before a session can have several.
 
 [Participants](participants.md#agents-and-their-ids) settled what an agent is to a session: an instance of a template, under an id unique within the session.
-A template is a named definition of an agent: the model it replies with, its instructions, a description and display name for clients, and later its tools.
+A template is a named definition of an agent: the model it replies with, its instructions, the [tools](tools.md#tools-in-templates) it can call, and a description and display name for clients.
 Its name is what an instance takes as its id, so it follows the same rule: it reads as a name, and is shown to models and used to address agents.
 
 ## Where templates are defined
@@ -67,7 +67,6 @@ Adding an agent to a running session will add to the list, and an instance is ne
   With one agent that rule gives the same replies as now.
   Each instance replies independently, so the server will run one task per instance rather than per session, each looking at the document from its own agent's point of view as the single task does now.
   Clients will choose several agents for a session, add them later, and address a message to one by setting its recipient.
-- Tools in templates, as [tools](tools.md#tools-in-templates) plans.
 - Whether a template can inherit from another, such as a reviewer that is the default with extra instructions.
   Left until there are enough templates to repeat themselves.
 - Whether the instructions should be able to refer to the session, such as its id or the other agents in it, through placeholders the server fills in.

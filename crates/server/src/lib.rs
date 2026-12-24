@@ -8,6 +8,7 @@ mod provider;
 mod sessions;
 mod store;
 mod sync;
+mod tools;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -25,7 +26,7 @@ use tower_http::services::ServeDir;
 
 pub use provider::{
     ECHO_REASONING, Echo, ModelRef, OpenAi, Part, Piece, Provider, ProviderEntry, Providers,
-    Resume, Turn,
+    Resume, ToolSpec, Turn,
 };
 
 pub struct Config {

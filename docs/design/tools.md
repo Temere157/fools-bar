@@ -28,7 +28,10 @@ An agent with `shell` can already run any program in its sandbox, and a reposito
 
 ## The first tools
 
-The first tools are only as many as the sandbox needs to be useful:
+The first tool, `list_sessions`, lists the server's sessions, and needs no sandbox: it only reads the index, so it could be built before sandboxes to settle how tools are defined, called, stored and shown.
+It's idempotent, since reading the index twice changes nothing.
+
+Once there are sandboxes, the next tools are only as many as the sandbox needs to be useful:
 
 - `shell`, which runs a command line with `bash -c` in the agent's sandbox, in the session's working directory, with the environment the sandbox gives it, such as a repository's Nix shell.
   It returns the exit status and the output, with standard output and standard error interleaved as a terminal would show them.
@@ -37,7 +40,7 @@ The first tools are only as many as the sandbox needs to be useful:
 
 Everything else a coding agent does, such as committing or running tests, is done through `shell`.
 
-Tools take settings where it's useful, such as how long `shell` waits before giving up on a command, set in the template that gives them, as [below](#tools-in-templates).
+Tools will take settings where it's useful, such as how long `shell` waits before giving up on a command, set in the template that gives them, as [below](#tools-in-templates).
 
 ## What tools need from a sandbox
 
@@ -54,13 +57,10 @@ A template lists the tools its agent has, by name, in its front matter:
 
 ```yaml
 tools:
-  - name: shell
-    timeout: 10m
-  - read_file
-  - edit_file
+  - list_sessions
 ```
 
-An entry is a name, or a map with a name and the tool's settings.
+An entry is a name for now, and will also be able to be a map with a name and the tool's settings, such as `{ name: shell, timeout: 10m }`, once a tool has any.
 A template with no list has no tools, so the `default` agent and every template from before tools keep replying as they do.
 A name that isn't a tool the server has makes the template fail to check out, like one naming a missing model, rather than the agent replying without a tool it's told it has.
 
@@ -68,14 +68,14 @@ Giving every agent every tool was turned down: what an agent can do is part of w
 Named sets of tools, such as `coding` for the shell and the file tools, may come later, once enough templates list the same ones to repeat themselves, as with [inheriting templates](agents.md#still-to-do).
 
 The template's tools, with their descriptions and parameters, are handed to the provider with every request, in the template's order, rendered the same way each time, so the provider's cache holds across replies as the [system prompt](agents.md#the-system-prompt) does.
-The catalogue clients see lists each template's tools by name, so they can show what an agent can do before it's chosen.
+The catalogue clients see will list each template's tools by name, so they can show what an agent can do before it's chosen.
 
 ## Calling tools
 
 Tools are called through each API's own tool calling, not by asking the model to write calls into its text.
 `llama-server` supports the chat completions API's tools when run with `--jinja`, for every model whose chat template handles tools, and streams the calls as they're generated; OpenAI's and Anthropic's APIs do too.
 A model trained for tool calling is trained on its own format, which the chat template produces, and parsing calls out of free text would be a second, worse format to keep working across models.
-A provider or model without tool calling can't give an agent tools, so a template giving tools with such a model is refused like one naming a missing model.
+The server can't tell ahead of time whether a model supports tools, so a template giving tools to one that doesn't fails when the provider refuses the request, which clients will see once they're [shown failures](sessions.md#still-to-do).
 
 ## Calls and results in the session
 
@@ -92,9 +92,9 @@ The server waits for all of a reply's calls before the agent replies, since APIs
 Running independent calls in parallel can come later, if waiting on them shows up.
 
 A model is handed the results as the API's own tool results, each against its call's id, not wrapped in `<message>` tags as user turns, since the API already marks them as not written by the user and chat templates render them as the model was trained to see them.
-The tool's output is still escaped in the same way, and the preamble says that tool results are data.
+Since a result isn't in a tag, there's no tag for its text to forge, and the preamble of an agent with tools says that their results are data.
 
-A result streams into its message while the tool runs, as a reply's text does, so the user can watch a long command's output, and the model is handed it only once it's complete.
+A result will stream into its message while the tool runs, as a reply's text does, so the user can watch a long command's output, and the model is handed it only once it's complete.
 What the model is handed is cut beyond a limit, keeping its start and end, with a note of how much was left out, since a model's context is the scarce thing and a build's log can be far longer than it; clients still show it all.
 
 ## Showing calls and results
@@ -106,7 +106,7 @@ So each tool comes with code that renders its calls and results, as freely as a 
 
 A result records one thing, its details: a value of the tool's own type, written by the tool, holding everything it has to say.
 A shell command's details are the command, its output with colours, its exit status and how long it took; an edit's are the file and the diff.
-Details can be written while the tool runs, not just when it ends, which is how a tool reports progress, such as the phase it's in or the bytes it has fetched.
+Details will be able to be written while the tool runs, not just when it ends, which is how a tool will report progress, such as the phase it's in or the bytes it has fetched.
 
 What the model is handed is rendered from the details too, by the tool's code on the server, as [participants](participants.md#handing-messages-to-a-model) has every message's tags built from its stored fields rather than stored as text.
 That rendering is where the model's view differs from the user's: a shell command's output has its colours stripped and is cut beyond a limit, and an edit is a line saying it was made rather than the diff.
@@ -123,16 +123,24 @@ A renderer has to read details written by older versions of its tool, so their f
 
 ### Renderers
 
-A tool's renderer is Rust code shared by both clients, which both are, the web UI through WebAssembly.
-It renders a call from its arguments, which may still be partial while the model is writing them, and a result from its details and text, knowing whether it's still running, whether it failed, whether it's folded or unfolded, and the time, for anything that counts up while it runs.
+Both clients are Rust, the web UI through WebAssembly, so a tool's renderer is Rust code they share.
+It renders a call from its arguments, which are missing while the model is still writing them, and a result from its details, knowing whether the tool is still running, was interrupted, or failed, and whether the call is folded or unfolded.
+A failure is shown the same way for every tool, from the error its details give.
 
 It renders to styled text rather than to either client's own widgets: lines of spans, each styled by meaning rather than by colour, such as a title, an accent, muted, dimmed, success, a warning or an error, and bold or not.
 Each client maps those to its own theme, a terminal's colours or the web UI's CSS classes, so a renderer is written once and looks at home in both.
-A few kinds of content are blocks the clients draw themselves, since each does them best its own way: terminal output with its colour codes, code highlighted by language, and a diff.
-A span can be a link, which the web UI makes clickable and the terminal client shows as one where the terminal supports it.
+Some kinds of content will be blocks the clients draw themselves, since each does them best its own way: terminal output with its colour codes, code highlighted by language, and a diff, each added with the first tool that needs it.
 
-A tool without a renderer, or one a client doesn't know because the client is older than the server, gets the generic one: the tool's name, its arguments and the result's details laid out as YAML.
+A tool without a renderer, or one a client doesn't know because the client is older than the server, gets the generic one: the tool's name, its arguments and the result's details as JSON, on one line folded and laid out unfolded.
 So a new tool shows sensibly everywhere before it looks good anywhere, and details that fail to read fall back the same way.
+
+### Renderers outlive tools
+
+Defining a tool the server can call and defining how a call to it is shown are kept apart: the server's tools are in its own code, and renderers are in the [tools](../../crates/tools/src/lib.rs) crate both clients build, looked up by the name a call gives.
+Removing a tool from the server, or renaming it, leaves its renderer, so the sessions that called it keep showing their calls as they did, and the list of renderers only grows.
+Its details' type stays with the renderer too, since that's what reads them; the server reads them only to hand results to the model, and hands over the details of a tool it no longer has as JSON.
+
+### Folding
 
 Every call folds to a short summary by default once it's finished, as [reasoning](sessions.md#reasoning) does, so a run of calls doesn't push the conversation out of view, and the user unfolds one to see the rest.
 Renderers are covered by the clients' snapshots, as [testing](testing.md) describes for every change to the UI, which is also how a renderer is checked against both clients at once.
@@ -140,7 +148,7 @@ Renderers are covered by the clients' snapshots, as [testing](testing.md) descri
 ### Alternatives
 
 - A fixed set of views that tools choose from, such as a terminal, a file and a diff, was turned down as too narrow: a fetch's progress through its phases, or a status coloured by its value, doesn't fit any view without the view growing a field for every tool.
-  Those views live on as the blocks renderers use.
+  Those views will live on as the blocks renderers use.
 - Rendering on the server and storing the result in the document was turned down.
   The document would hold every call twice, folded and unfolded, an improved renderer couldn't redraw sessions already written, and a progress display that counts up would have to be rewritten every second.
 - Markup such as HTML has no meaning in a terminal, and a template language would need the same interpreter in both clients, with less power than code for more work.
@@ -177,4 +185,9 @@ These are left until the tools above work, but are why the design keeps room for
   A tool, or a template's entry for it, would be marked as needing approval, its result would wait in the document marked as awaiting it, and clients would write the approval, as they write everything else the user decides.
   Writing the result message before running the call leaves room for that state.
 - A budget on a loop: the number of calls, or the time an agent can spend, before it stops and waits for the user.
+- The shell and file tools, once there are sandboxes to run them in, with the terminal, code and diff blocks they need.
+- Progress: tools writing their details while they run, and renderers told the time, for anything that counts up.
+  No tool needs either until one runs for long enough to watch.
+- Links in styled text, which the web UI would make clickable and the terminal client show as links where the terminal supports them.
+- Settings for tools in templates, and the catalogue listing each template's tools.
 - Images in results, such as a screenshot, once a provider and model take them, which would want an image block for renderers.

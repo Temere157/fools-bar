@@ -12,6 +12,7 @@ expression: "harness.render(move || view! { <SessionView id=view_id/> }.into_any
 <!--<() />-->
 <span class="text">a reminder</span>
 <!>
+<!>
 <!--<() />-->
 </div>
 </li>
@@ -22,6 +23,7 @@ expression: "harness.render(move || view! { <SessionView id=view_id/> }.into_any
 <!--<() />-->
 <span class="text">done</span>
 <!>
+<!>
 <!--<() />-->
 </div>
 </li>
@@ -31,6 +33,7 @@ expression: "harness.render(move || view! { <SessionView id=view_id/> }.into_any
 <!>
 <!--<() />-->
 <span class="text">done</span>
+<!>
 <div title="Model: default / echo
 Prompt tokens: 1
 Generated tokens: 1

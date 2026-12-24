@@ -1112,6 +1112,7 @@ dependencies = [
  "getrandom 0.4.4",
  "postcard",
  "serde",
+ "serde_json",
  "thiserror 2.0.21",
  "tokio",
  "tokio-tungstenite 0.28.0",
@@ -1128,6 +1129,7 @@ dependencies = [
  "command-fds",
  "fools-bar-openai",
  "fools-bar-protocol",
+ "fools-bar-tools",
  "futures",
  "listenfd",
  "serde",
@@ -1144,6 +1146,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "fools-bar-tools"
+version = "0.1.0"
+dependencies = [
+ "fools-bar-protocol",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "fools-bar-tui"
 version = "0.1.0"
 dependencies = [
@@ -1152,6 +1163,7 @@ dependencies = [
  "crossterm",
  "fools-bar-protocol",
  "fools-bar-server",
+ "fools-bar-tools",
  "futures",
  "insta",
  "ratatui",
@@ -1167,6 +1179,7 @@ dependencies = [
  "console_error_panic_hook",
  "fools-bar-protocol",
  "fools-bar-server",
+ "fools-bar-tools",
  "insta",
  "js-sys",
  "leptos",

@@ -5,13 +5,17 @@
 //! The documents are the only record of what's left to do: a session where someone has written since its agent last did needs a reply, and one whose agent's last message is a reply still marked streaming was cut off.
 //! So starting up after a shutdown or crash needs no queue of its own: every session's task looks at its document and carries on from there.
 //! A reply whose generation fails is left the same way, and picked up again after a delay.
+//!
+//! A reply that makes tool calls is followed by their results, each run in turn once the reply is finished, and the agent replies again once they all are.
+//! A result's message is written, marked streaming, before its tool runs, so a crash partway through leaves a sign: the call is run again if its tool is idempotent, and its result marked interrupted otherwise.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
 use fools_bar_protocol::schema::{
-    self, Author, Index, Instance, MessageStatus, Pending, Role, Session, SessionStatus,
+    self, Author, Index, Instance, Message, MessageStatus, Pending, Role, Session, SessionStatus,
+    ToolCall,
 };
 use fools_bar_protocol::{DocId, SessionId};
 use futures::StreamExt;
@@ -20,8 +24,9 @@ use tokio_util::sync::CancellationToken;
 
 use crate::Config;
 use crate::agents::{self, Template, Templates};
-use crate::provider::{Part, Piece, Provider, Resume, Turn};
+use crate::provider::{Part, Piece, Provider, Resume, ToolSpec, Turn};
 use crate::store::{Entry, Store};
+use crate::tools::{self, Tool};
 
 /// Watches the index, starting a task for each session listed in it, until `shutdown`.
 pub async fn supervise(
@@ -88,6 +93,7 @@ struct Agent<'a> {
     author: Author,
     template: Template,
     system: String,
+    tools: Vec<ToolSpec>,
     provider: &'a dyn Provider,
 }
 
@@ -141,6 +147,10 @@ impl SessionTask {
                     }
                     continue;
                 }
+                (Some(Pending::Calls(reply)), Some(agent)) => {
+                    self.set_status(SessionStatus::Running)?;
+                    self.run_calls(&doc, &agent, &reply).await?
+                }
                 (Some(Pending::Reply), Some(agent)) => {
                     self.set_status(SessionStatus::Running)?;
                     let conversation = conversation(&session, &agent.author, None);
@@ -150,18 +160,24 @@ impl SessionTask {
                 (Some(Pending::Unfinished(reply)), Some(agent)) => {
                     self.set_status(SessionStatus::Running)?;
                     let conversation = conversation(&session, &agent.author, Some(&reply));
-                    let partial = session
-                        .messages
-                        .iter()
-                        .find(|m| m.id == reply)
-                        .map(|m| m.text.clone())
-                        .unwrap_or_default();
+                    let message = session.messages.iter().find(|m| m.id == reply);
+                    let partial = message.map(|m| m.text.clone()).unwrap_or_default();
+                    // Calls can't be continued in place, as a call cut off partway may have had more arguments to come.
+                    let calling = message.is_some_and(|m| !m.calls.is_empty());
                     let model = &agent.template.model.model;
-                    match agent.provider.resume(model, &conversation, &partial) {
-                        // There's nothing to keep but perhaps some reasoning, which the retry will redo, so it's started over in place.
+                    let resume = if calling {
+                        Resume::Restart
+                    } else {
+                        agent.provider.resume(model, &conversation, &partial)
+                    };
+                    match resume {
+                        // There's nothing to keep but perhaps some reasoning and calls, which the retry will redo, so it's started over in place.
                         _ if partial.is_empty() => {
                             tracing::info!("session {}: retrying reply {reply}", self.id);
-                            doc.change(|tx| schema::clear_reasoning(tx, &reply))?;
+                            doc.change(|tx| {
+                                schema::clear_reasoning(tx, &reply);
+                                schema::clear_calls(tx, &reply)
+                            })?;
                             self.stream(&doc, &agent, &conversation, &reply, "").await?
                         }
                         Resume::Continue => {
@@ -220,9 +236,16 @@ impl SessionTask {
         let provider = providers
             .get(&template.model.provider)
             .expect("templates are checked against the providers");
+        let tools = template
+            .tools
+            .iter()
+            .filter_map(|name| tools::get(name))
+            .map(tools::spec)
+            .collect();
         Ok(Agent {
             author: instance.author(),
             system: agents::system_prompt(&instance.id, &template),
+            tools,
             template,
             provider,
         })
@@ -259,10 +282,13 @@ impl SessionTask {
         doc.change(|tx| {
             schema::start_metadata(tx, reply, &template.name, &model.provider, &model.model)
         })?;
-        let mut pieces =
-            agent
-                .provider
-                .generate(&model.model, &agent.system, conversation, prefill);
+        let mut pieces = agent.provider.generate(
+            &model.model,
+            &agent.system,
+            &agent.tools,
+            conversation,
+            prefill,
+        );
         // Messages the user posts while the reply is written are seen as they arrive.
         let mut changed = doc.subscribe();
         loop {
@@ -283,6 +309,13 @@ impl SessionTask {
                 Some(Ok(Piece::Reasoning(text))) => {
                     doc.change(|tx| schema::append_reasoning(tx, reply, &text))?;
                 }
+                Some(Ok(Piece::Call { id, name })) => {
+                    let id = self.call_id(doc, reply, id)?;
+                    doc.change(|tx| schema::push_call(tx, reply, &id, &name))?;
+                }
+                Some(Ok(Piece::CallArguments(text))) => {
+                    doc.change(|tx| schema::append_call_arguments(tx, reply, &text))?;
+                }
                 Some(Ok(Piece::Report(report))) => {
                     doc.change(|tx| schema::record_report(tx, reply, &report))?;
                 }
@@ -302,6 +335,109 @@ impl SessionTask {
                     return Ok(Ended::Complete);
                 }
             }
+        }
+    }
+
+    /// The id to record a new call of `reply` under: the one the model gave it, unless that's missing or already taken in the session, and otherwise one made from the reply's.
+    fn call_id(&self, doc: &Entry, reply: &str, given: Option<String>) -> anyhow::Result<String> {
+        let session = doc.read(Session::read)?;
+        let taken = |id: &str| {
+            session
+                .messages
+                .iter()
+                .flat_map(|m| &m.calls)
+                .any(|c| c.id == id)
+        };
+        if let Some(id) = given.filter(|id| !id.is_empty() && !taken(id)) {
+            return Ok(id);
+        }
+        let made = session
+            .messages
+            .iter()
+            .find(|m| m.id == reply)
+            .map_or(0, |m| m.calls.len());
+        Ok(format!("{reply}-{made}"))
+    }
+
+    /// Runs the calls of `reply` that haven't finished, in the order they were made, recording each result.
+    async fn run_calls(
+        &self,
+        doc: &Entry,
+        agent: &Agent<'_>,
+        reply: &str,
+    ) -> anyhow::Result<Ended> {
+        let session = doc.read(Session::read)?;
+        let calls = session
+            .messages
+            .iter()
+            .find(|m| m.id == reply)
+            .map(|m| m.calls.clone())
+            .unwrap_or_default();
+        for call in &calls {
+            let session = doc.read(Session::read)?;
+            let tool = self.tool(agent, call);
+            let result = match session.result(&call.id) {
+                Some(result) if result.status != MessageStatus::Streaming => continue,
+                // A crash cut it off while its tool ran.
+                Some(result) => {
+                    let id = result.id.clone();
+                    if tool.as_ref().is_ok_and(|tool| tool.idempotent()) {
+                        tracing::info!("session {}: running call {} again", self.id, call.id);
+                        doc.change(|tx| {
+                            schema::set_result(tx, &id, &serde_json::Value::Null, false)
+                        })?;
+                        id
+                    } else {
+                        tracing::info!("session {}: call {} was interrupted", self.id, call.id);
+                        doc.change(|tx| {
+                            schema::set_message_status(tx, &id, MessageStatus::Interrupted)
+                        })?;
+                        continue;
+                    }
+                }
+                None => {
+                    let id = schema::new_message_id();
+                    let now = self.config.clock.now_ms();
+                    doc.change(|tx| {
+                        schema::push_result(tx, &id, &agent.author, &call.id, &call.name, now);
+                    })?;
+                    id
+                }
+            };
+            let outcome = match (tool, call.parsed_arguments()) {
+                (Err(error), _) => Err(error),
+                (Ok(_), None) => Err("the arguments aren't valid JSON".to_owned()),
+                (Ok(tool), Some(arguments)) => {
+                    let cx = tools::Context {
+                        store: &self.store,
+                        session: &self.id,
+                    };
+                    tokio::select! {
+                        () = self.shutdown.cancelled() => return Ok(Ended::Shutdown),
+                        outcome = tool.run(cx, arguments) => outcome,
+                    }
+                }
+            };
+            let (details, failed) = match outcome {
+                Ok(details) => (details, false),
+                Err(error) => (tools::failure(error), true),
+            };
+            let now = self.config.clock.now_ms();
+            doc.change(|tx| {
+                schema::set_result(tx, &result, &details, failed);
+                schema::set_finished(tx, &result, now);
+                schema::set_message_status(tx, &result, MessageStatus::Complete)
+            })?;
+        }
+        Ok(Ended::Complete)
+    }
+
+    /// The tool `call` asks for, if it's one of the agent's, or why the call can't be run.
+    fn tool(&self, agent: &Agent<'_>, call: &ToolCall) -> Result<&'static dyn Tool, String> {
+        match tools::get(&call.name) {
+            Some(tool) if agent.template.tools.contains(&call.name) => Ok(tool),
+            Some(_) => Err(format!("{} isn't one of your tools", call.name)),
+            None => Err(format!("there's no tool named {}", call.name)),
         }
     }
 
@@ -328,10 +464,18 @@ impl SessionTask {
 /// The conversation to hand a provider, as `agent` sees it: every message it can see but interrupted replies and `excluding`, with consecutive messages handed over as the same role joined.
 ///
 /// Replies are handed back without their reasoning, as reasoning models expect, and no agent is handed another's.
+/// Each finished result of a reply's tool calls follows the reply directly, in the order of the calls, since APIs expect them there, even if other messages were posted while the tools ran.
 fn conversation(session: &Session, agent: &Author, excluding: Option<&str>) -> Vec<Turn> {
+    let results: HashMap<&str, &Message> = session
+        .messages
+        .iter()
+        .filter(|m| m.visible_to(agent) && m.status != MessageStatus::Streaming)
+        .filter_map(|m| Some((m.result.as_ref()?.call.as_str(), m)))
+        .collect();
     let mut turns: Vec<Turn> = Vec::new();
     let messages = session.messages.iter().filter(|m| {
         m.status != MessageStatus::Interrupted
+            && m.result.is_none()
             && Some(m.id.as_str()) != excluding
             && m.visible_to(agent)
     });
@@ -346,11 +490,31 @@ fn conversation(session: &Session, agent: &Author, excluding: Option<&str>) -> V
             text: m.text.clone(),
         };
         match turns.last_mut() {
-            Some(turn) if turn.role == role => turn.parts.push(part),
+            Some(turn) if turn.role == role && turn.result_of.is_none() => {
+                turn.parts.push(part);
+                turn.calls.extend(m.calls.iter().cloned());
+            }
             _ => turns.push(Turn {
                 role,
                 parts: vec![part],
+                calls: m.calls.clone(),
+                result_of: None,
             }),
+        }
+        for call in &m.calls {
+            let Some(message) = results.get(call.id.as_str()) else {
+                continue;
+            };
+            let result = message.result.as_ref().expect("only results are listed");
+            turns.push(Turn {
+                role: Role::User,
+                parts: vec![Part {
+                    author: message.author.clone(),
+                    text: tools::for_model(result, message.status),
+                }],
+                calls: Vec::new(),
+                result_of: Some(call.id.clone()),
+            });
         }
     }
     turns

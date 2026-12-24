@@ -317,3 +317,39 @@ async fn folds_a_reply_s_reasoning_away() {
     );
     shutdown.cancel();
 }
+
+#[tokio::test(start_paused = true)]
+async fn shows_a_tool_call_with_its_result() {
+    let dir = tempfile::tempdir().unwrap();
+    let agents = dir.path().join("agents");
+    std::fs::create_dir(&agents).unwrap();
+    std::fs::write(
+        agents.join("default.md"),
+        "---\ntools: [list_sessions]\n---\n",
+    )
+    .unwrap();
+    let shutdown = start_server_with_agents(dir.path(), false, Some(agents));
+    let mut harness = Harness::connect(dir.path()).await;
+
+    let id = harness.client.create_session("lister", "default");
+    harness.client.open(&id);
+    harness.flush().await;
+    harness
+        .pump_until(|r| r.loaded(&DocId::Session(id.clone())).then_some(()))
+        .await;
+    harness.client.post(&id, "/call list_sessions");
+    harness.flush().await;
+    harness
+        .pump_until(|r| {
+            let session = Session::read(r.doc(&DocId::Session(id.clone()))?).ok()?;
+            let last = session.messages.last()?;
+            (session.messages.len() == 4 && last.status == MessageStatus::Complete).then_some(())
+        })
+        .await;
+    let view_id = id.clone();
+    insta::assert_snapshot!(
+        "tool_call",
+        harness.render(move || view! { <SessionView id=view_id/> }.into_any())
+    );
+    shutdown.cancel();
+}

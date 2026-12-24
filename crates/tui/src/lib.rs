@@ -1,6 +1,7 @@
 //! The terminal client: a list of sessions, and a view of one where you post messages and watch the replies arrive.
 //!
 //! A reasoning model's thinking is shown folded to one line above its reply, and tab unfolds all of it in every reply, as there is no per-message cursor to unfold just one.
+//! A reply's tool calls follow its text, each with its result, rendered by the tools crate's renderers, folded to a summary and unfolded by tab with the thinking.
 //! Under a reply that's no longer being written goes a dim line summing up its metadata.
 //! Agents are labelled by their template's display name, if it has one, from the catalogue the server keeps.
 //! A new session is given the agent picked from the catalogue below its title.
@@ -18,9 +19,11 @@ use fools_bar_protocol::schema::{
 };
 use fools_bar_protocol::wire::ServerMessage;
 use fools_bar_protocol::{DocId, Replica, SessionId};
+use fools_bar_tools::State;
+use fools_bar_tools::styled::{self, Style as Meaning};
 use futures::StreamExt;
 use ratatui::layout::{Constraint, Layout};
-use ratatui::style::{Modifier, Style, Stylize};
+use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, List, ListItem, ListState, Paragraph, Wrap};
 use ratatui::{DefaultTerminal, Frame};
@@ -74,8 +77,8 @@ pub struct App {
     pub replica: Replica,
     screen: Screen,
     input: String,
-    /// Whether replies' reasoning is shown in full, rather than folded.
-    show_reasoning: bool,
+    /// Whether replies' reasoning and tool calls are shown in full, rather than folded.
+    unfold: bool,
     connected: bool,
     quit: bool,
     sources: Sources,
@@ -90,7 +93,7 @@ impl App {
             replica,
             screen: Screen::Sessions { selected: 0 },
             input: String::new(),
-            show_reasoning: false,
+            unfold: false,
             connected: false,
             quit: false,
             sources,
@@ -204,7 +207,7 @@ impl App {
                     self.input.clear();
                     self.screen = Screen::Sessions { selected };
                 }
-                KeyCode::Tab => self.show_reasoning = !self.show_reasoning,
+                KeyCode::Tab => self.unfold = !self.unfold,
                 KeyCode::Enter if !self.input.trim().is_empty() => {
                     let text = std::mem::take(&mut self.input);
                     let now = (self.sources.now_ms)();
@@ -242,7 +245,7 @@ impl App {
         let hints = match &self.screen {
             Screen::Sessions { .. } => "enter open · n new · q quit",
             Screen::NewSession { .. } => "enter create · ↑↓ agent · esc cancel",
-            Screen::Session { .. } => "enter send · tab thoughts · esc back",
+            Screen::Session { .. } => "enter send · tab unfold · esc back",
         };
         let connection = if self.connected {
             Span::raw("connected")
@@ -315,11 +318,7 @@ impl App {
                 } else {
                     let session = self.replica.doc(&doc).and_then(|d| Session::read(d).ok());
                     let catalogue = self.catalogue();
-                    Text::from(message_lines(
-                        session.as_ref(),
-                        &catalogue,
-                        self.show_reasoning,
-                    ))
+                    Text::from(message_lines(session.as_ref(), &catalogue, self.unfold))
                 };
                 let height = main.height.saturating_sub(2);
                 let width = main.width.saturating_sub(2);
@@ -338,22 +337,23 @@ impl App {
 fn message_lines(
     session: Option<&Session>,
     catalogue: &Catalogue,
-    show_reasoning: bool,
+    unfold: bool,
 ) -> Vec<Line<'static>> {
+    let show_reasoning = unfold;
     let Some(session) = session else {
         return vec![Line::from("this session can't be read").red()];
     };
     let names = Names::new(session, catalogue);
     let mut lines = Vec::new();
     // Every message's text starts in the same column, after the widest label.
-    let width = session
-        .messages
-        .iter()
+    // Results are shown with the calls they answer, not as messages of their own.
+    let messages = || session.messages.iter().filter(|m| m.result.is_none());
+    let width = messages()
         .map(|m| names.speaker(m).chars().count() + 1)
         .max()
         .unwrap_or(0);
     let indent = " ".repeat(width);
-    for message in &session.messages {
+    for message in messages() {
         let label = format!("{:width$}", names.speaker(message));
         let mut who = match message.author {
             Author::User => Span::raw(label).bold(),
@@ -390,16 +390,71 @@ fn message_lines(
         let mut text = vec![who, body];
         match message.status {
             MessageStatus::Complete => {}
+            MessageStatus::Streaming if !message.calls.is_empty() => {}
             MessageStatus::Streaming => text.push(Span::raw("…").dim()),
             MessageStatus::Interrupted => text.push(Span::raw(" (interrupted)").dim()),
         }
-        lines.push(Line::from(text));
+        // A reply that only calls tools has no line of text, so its calls start beside its label.
+        let mut who = if message.text.is_empty() && !message.calls.is_empty() {
+            text.swap_remove(0)
+        } else {
+            lines.push(Line::from(text));
+            Span::raw(indent.clone())
+        };
+        for call in &message.calls {
+            let result = session.result(&call.id);
+            let state = State::of(message.status, result.map(|r| r.status));
+            let rendered = fools_bar_tools::render(
+                call,
+                result.and_then(|r| r.result.as_ref()),
+                state,
+                unfold,
+            );
+            for (at, line) in rendered.into_iter().enumerate() {
+                let lead = if at == 0 {
+                    std::mem::replace(&mut who, Span::raw(indent.clone()))
+                } else {
+                    Span::raw(format!("{indent}  "))
+                };
+                let marker = if at == 0 {
+                    Span::raw(if unfold { "▾ " } else { "▸ " }).dim()
+                } else {
+                    Span::raw("")
+                };
+                lines.push(Line::from(
+                    [lead, marker]
+                        .into_iter()
+                        .chain(line.into_iter().map(styled_span))
+                        .collect::<Vec<_>>(),
+                ));
+            }
+        }
         let summary = message.metadata.summary();
         if message.status != MessageStatus::Streaming && !summary.is_empty() {
             lines.push(Line::from(Span::raw(format!("{indent}{summary}")).dim()));
         }
     }
     lines
+}
+
+/// A span a renderer styled by meaning, in the terminal's colours.
+fn styled_span(span: styled::Span) -> Span<'static> {
+    let style = match span.style {
+        Meaning::Plain => Style::new(),
+        Meaning::Title => Style::new().fg(Color::Cyan),
+        Meaning::Accent => Style::new().fg(Color::Magenta),
+        Meaning::Muted => Style::new().fg(Color::Gray),
+        Meaning::Dim => Style::new().add_modifier(Modifier::DIM),
+        Meaning::Success => Style::new().fg(Color::Green),
+        Meaning::Warning => Style::new().fg(Color::Yellow),
+        Meaning::Error => Style::new().fg(Color::Red),
+    };
+    let style = if span.bold {
+        style.add_modifier(Modifier::BOLD)
+    } else {
+        style
+    };
+    Span::styled(span.text, style)
 }
 
 fn edit(input: &mut String, key: KeyEvent) {
