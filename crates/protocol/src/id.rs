@@ -60,11 +60,13 @@ impl fmt::Display for SessionId {
     }
 }
 
-/// A document: the index or one session's.
+/// A document: the index, the catalogue of agents, or one session's.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum DocId {
     Index,
     Session(SessionId),
+    /// The agent templates the server offers, which only the server writes.
+    Agents,
 }
 
 impl DocId {
@@ -72,14 +74,17 @@ impl DocId {
     pub fn file_stem(&self) -> String {
         match self {
             DocId::Index => "index".to_owned(),
+            DocId::Agents => "agents".to_owned(),
             DocId::Session(id) => format!("session-{id}"),
         }
     }
 
     /// The inverse of [`DocId::file_stem`].
     pub fn from_file_stem(stem: &str) -> Option<Self> {
-        if stem == "index" {
-            return Some(DocId::Index);
+        match stem {
+            "index" => return Some(DocId::Index),
+            "agents" => return Some(DocId::Agents),
+            _ => {}
         }
         SessionId::parse(stem.strip_prefix("session-")?)
             .ok()

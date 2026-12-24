@@ -37,19 +37,22 @@ impl Provider for OpenAi {
     fn generate(
         &self,
         model: &str,
+        system: &str,
         conversation: &[Turn],
         prefill: &str,
     ) -> BoxStream<'static, anyhow::Result<Piece>> {
-        let mut messages: Vec<Message> = conversation
-            .iter()
-            .map(|turn| Message {
-                role: match turn.role {
-                    Role::User => ApiRole::User,
-                    Role::Assistant => ApiRole::Assistant,
-                },
-                content: turn.render(),
-            })
-            .collect();
+        let system = Some(system).filter(|s| !s.is_empty()).map(|s| Message {
+            role: ApiRole::System,
+            content: s.to_owned(),
+        });
+        let turns = conversation.iter().map(|turn| Message {
+            role: match turn.role {
+                Role::User => ApiRole::User,
+                Role::Assistant => ApiRole::Assistant,
+            },
+            content: turn.render(),
+        });
+        let mut messages: Vec<Message> = system.into_iter().chain(turns).collect();
         if !prefill.is_empty() {
             messages.push(Message {
                 role: ApiRole::Assistant,

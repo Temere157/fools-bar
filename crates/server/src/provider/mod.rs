@@ -110,11 +110,14 @@ pub trait Provider: Send + Sync + 'static {
 
     /// Generates `model`'s reply to `conversation`, carrying on from `prefill`, which the reply's text already starts with.
     ///
+    /// `system` is the replying agent's system prompt, handed over ahead of the conversation.
+    ///
     /// The stream yields the text that follows `prefill`, piece by piece, along with any reasoning the model does and whatever the provider reports about it.
     /// It ends once the reply is finished, or with an error if generating it fails; what it yielded before the error is kept, as a reply cut off by a crash would be.
     fn generate(
         &self,
         model: &str,
+        system: &str,
         conversation: &[Turn],
         prefill: &str,
     ) -> BoxStream<'static, anyhow::Result<Piece>>;
@@ -144,7 +147,7 @@ pub struct ProviderEntry {
     pub models: Option<Vec<String>>,
 }
 
-/// Every configured provider, and the model replies come from.
+/// Every configured provider, and the default model, which agents use unless they choose another.
 pub struct Providers {
     providers: BTreeMap<String, ProviderEntry>,
     default: ModelRef,
@@ -158,23 +161,30 @@ impl Providers {
         providers: impl IntoIterator<Item = (String, ProviderEntry)>,
         default: ModelRef,
     ) -> anyhow::Result<Self> {
-        let providers: BTreeMap<_, _> = providers.into_iter().collect();
-        let Some(entry) = providers.get(&default.provider) else {
-            bail!(
-                "the default provider {:?} isn't configured",
-                default.provider
-            );
+        let this = Self {
+            providers: providers.into_iter().collect(),
+            default,
+        };
+        this.check(&this.default)
+            .context("checking the default model")?;
+        Ok(this)
+    }
+
+    /// Checks that `model` names one of the providers, and one of its models if it has a list of them.
+    pub fn check(&self, model: &ModelRef) -> anyhow::Result<()> {
+        let Some(entry) = self.providers.get(&model.provider) else {
+            bail!("the provider {:?} isn't configured", model.provider);
         };
         if let Some(models) = &entry.models
-            && !models.contains(&default.model)
+            && !models.contains(&model.model)
         {
             bail!(
-                "the default model {:?} isn't among provider {:?}'s models",
-                default.model,
-                default.provider
+                "the model {:?} isn't among provider {:?}'s models",
+                model.model,
+                model.provider
             );
         }
-        Ok(Self { providers, default })
+        Ok(())
     }
 
     /// Just `provider`, offering just `model`, named `default`.
@@ -191,14 +201,14 @@ impl Providers {
             .expect("the default is the only model")
     }
 
-    /// The model every reply comes from, as nothing chooses another yet.
+    /// The model agents reply with when their template doesn't choose one.
     pub fn default_model(&self) -> &ModelRef {
         &self.default
     }
 
-    /// The default model's provider.
-    pub(crate) fn default_provider(&self) -> &dyn Provider {
-        &*self.providers[&self.default.provider].provider
+    /// The provider configured as `name`.
+    pub(crate) fn get(&self, name: &str) -> Option<&dyn Provider> {
+        self.providers.get(name).map(|entry| &*entry.provider)
     }
 
     /// The names of the configured providers, in order.

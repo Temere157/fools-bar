@@ -2,8 +2,8 @@
 source: crates/tui/tests/tui.rs
 expression: harness.screen()
 ---
-"┌sessions────────────────────────────────────────┐"
-"│                                                │"
+"┌agent───────────────────────────────────────────┐"
+"│> default                                       │"
 "│                                                │"
 "│                                                │"
 "│                                                │"
@@ -13,4 +13,4 @@ expression: harness.screen()
 "┌title───────────────────────────────────────────┐"
 "│greeting▏                                       │"
 "└────────────────────────────────────────────────┘"
-"connected · enter create · esc cancel             "
+"connected · enter create · ↑↓ agent · esc cancel  "

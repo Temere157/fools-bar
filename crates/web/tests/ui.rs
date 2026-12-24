@@ -6,7 +6,9 @@ use std::path::Path;
 use std::time::Duration;
 
 use fools_bar_protocol::connection::Connection;
-use fools_bar_protocol::schema::{self, Author, Index, MessageStatus, Session, SessionStatus};
+use fools_bar_protocol::schema::{
+    self, Author, Catalogue, Index, Instance, MessageStatus, Session, SessionStatus,
+};
 use fools_bar_protocol::{DocId, Replica, SessionId};
 use fools_bar_server::{Clock, Config, Echo, Listener, Providers};
 use fools_bar_web::{App, CLIENT, Client, SessionView, Sources};
@@ -23,6 +25,15 @@ impl Clock for FixedClock {
 
 /// Starts a server replying with the echo provider, which reasons first if `reasons`.
 fn start_server(dir: &Path, reasons: bool) -> CancellationToken {
+    start_server_with_agents(dir, reasons, None)
+}
+
+/// Starts a server as [`start_server`] does, reading agent templates from `agents`.
+fn start_server_with_agents(
+    dir: &Path,
+    reasons: bool,
+    agents: Option<std::path::PathBuf>,
+) -> CancellationToken {
     let listener = tokio::net::UnixListener::bind(dir.join("server.sock")).unwrap();
     let shutdown = CancellationToken::new();
     let config = Config {
@@ -37,6 +48,7 @@ fn start_server(dir: &Path, reasons: bool) -> CancellationToken {
             },
             "echo",
         ),
+        agents_dir: agents,
         clock: Box::new(FixedClock),
     };
     tokio::spawn(fools_bar_server::run(
@@ -82,7 +94,10 @@ impl Harness {
         };
         harness.flush().await;
         harness
-            .pump_until(|r| r.loaded(&DocId::Index).then_some(()))
+            .pump_until(|r| {
+                let catalogue = Catalogue::read(r.doc(&DocId::Agents)?).ok()?;
+                (r.loaded(&DocId::Index) && !catalogue.agents.is_empty()).then_some(())
+            })
             .await;
         harness
     }
@@ -132,7 +147,7 @@ async fn shows_a_session_as_its_reply_streams_in() {
     let shutdown = start_server(dir.path(), false);
     let mut harness = Harness::connect(dir.path()).await;
 
-    let id = harness.client.create_session("greeting");
+    let id = harness.client.create_session("greeting", "default");
     harness.client.open(&id);
     harness.flush().await;
     harness
@@ -176,12 +191,65 @@ async fn shows_a_session_as_its_reply_streams_in() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn starts_a_session_with_the_chosen_agent() {
+    let dir = tempfile::tempdir().unwrap();
+    let agents = dir.path().join("agents");
+    std::fs::create_dir(&agents).unwrap();
+    std::fs::write(
+        agents.join("reviewer.md"),
+        "---\ndisplay_name: Reviewer\ndescription: Reviews changes.\n---\nReview.\n",
+    )
+    .unwrap();
+    let shutdown = start_server_with_agents(dir.path(), false, Some(agents));
+    let mut harness = Harness::connect(dir.path()).await;
+    harness
+        .pump_until(|r| {
+            let catalogue = Catalogue::read(r.doc(&DocId::Agents)?).ok()?;
+            (catalogue.agents.len() == 2).then_some(())
+        })
+        .await;
+    insta::assert_snapshot!(
+        "choosing_agent",
+        harness.render(|| view! { <App/> }.into_any())
+    );
+
+    let id = harness.client.create_session("review", "reviewer");
+    harness.flush().await;
+    harness
+        .pump_until(|r| r.loaded(&DocId::Session(id.clone())).then_some(()))
+        .await;
+    harness.client.post(&id, "hi");
+    harness.flush().await;
+    harness
+        .pump_until(|r| (reply(r, &id)? == ("hi".into(), MessageStatus::Complete)).then_some(()))
+        .await;
+    let view_id = id.clone();
+    insta::assert_snapshot!(
+        "chosen_agent",
+        harness.render(move || view! { <SessionView id=view_id/> }.into_any())
+    );
+    let session = harness.client.session(&id).unwrap();
+    assert_eq!(
+        session.agents,
+        [Instance {
+            id: "reviewer".to_owned(),
+            template: "reviewer".to_owned(),
+        }]
+    );
+    assert_eq!(
+        session.messages[1].author,
+        Author::Agent("reviewer".to_owned())
+    );
+    shutdown.cancel();
+}
+
+#[tokio::test(start_paused = true)]
 async fn labels_each_message_by_who_wrote_it() {
     let dir = tempfile::tempdir().unwrap();
     let shutdown = start_server(dir.path(), false);
     let mut harness = Harness::connect(dir.path()).await;
 
-    let id = harness.client.create_session("team");
+    let id = harness.client.create_session("team", "default");
     harness.client.open(&id);
     harness.flush().await;
     let doc = DocId::Session(id.clone());
@@ -218,7 +286,7 @@ async fn folds_a_reply_s_reasoning_away() {
     let shutdown = start_server(dir.path(), true);
     let mut harness = Harness::connect(dir.path()).await;
 
-    let id = harness.client.create_session("greeting");
+    let id = harness.client.create_session("greeting", "default");
     harness.client.open(&id);
     harness.flush().await;
     harness

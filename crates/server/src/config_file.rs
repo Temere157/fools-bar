@@ -1,5 +1,7 @@
 //! The configuration file, which sets up the providers replies come from and chooses the default model.
 //!
+//! Agents are defined in files of their own, in the `agents` directory beside it.
+//!
 //! ```toml
 //! [default]
 //! provider = "llama"
@@ -25,7 +27,7 @@ use serde::Deserialize;
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ConfigFile {
-    /// The model replies come from; nothing chooses another yet.
+    /// The model agents reply with when their template doesn't choose one.
     pub default: DefaultModel,
     /// The providers, by the names `default` refers to them by.
     pub providers: BTreeMap<String, ProviderConfig>,

@@ -1,12 +1,13 @@
 //! The layout of the documents, and the reads and edits clients and the server make to them.
 //!
 //! The index is a map from session id to an entry with the session's title, creation time and status.
-//! A session's document holds the list of its messages.
+//! The catalogue is a map from the name of each agent template the server offers to what clients show of it.
+//! A session's document holds the list of its messages, and once it has chosen them, its agents.
 //! A reply from a reasoning model also holds the model's thinking, kept apart from its text so clients can show it differently and it isn't sent back to the model.
 //! Every message records its author, the user, an agent or the system, and may be addressed to one participant, so only that participant is handed it.
 //! Every message also holds its metadata: for a user's message, which client sent it and when the server first saw it, and for a reply, which model wrote it and what the provider reported about generating it.
 //!
-//! Each side writes only some fields, so the CRDT's merge never has to pick between two meanings: clients create sessions and post user messages, and the server writes replies and statuses.
+//! Each side writes only some fields, so the CRDT's merge never has to pick between two meanings: clients create sessions, choose their agents and post user messages, and the server writes the catalogue, replies and statuses.
 //! The documents still merge whatever either side writes; the split is a convention, not enforced.
 
 use std::fmt;
@@ -33,6 +34,7 @@ pub fn new_doc(id: &DocId) -> Automerge {
     let (key, kind) = match id {
         DocId::Index => ("sessions", ObjType::Map),
         DocId::Session(_) => ("messages", ObjType::List),
+        DocId::Agents => ("agents", ObjType::Map),
     };
     tx.put_object(ROOT, key, kind).expect("root is a map");
     tx.commit();
@@ -146,7 +148,7 @@ impl Role {
     }
 }
 
-/// The agent every session has, until sessions can choose their agents.
+/// The agent a session has when it hasn't chosen its agents, and the template it's an instance of.
 ///
 /// Replies written before authors were recorded are read as its.
 pub const DEFAULT_AGENT: &str = "default";
@@ -218,16 +220,6 @@ impl Author {
             Author::User => "you",
             Author::Agent(name) => name,
             Author::System(_) => "system",
-        }
-    }
-}
-
-impl Message {
-    /// Who wrote the message, and who it's for if it's addressed to one participant, as clients label it, such as `system → default`.
-    pub fn speaker(&self) -> String {
-        match &self.recipient {
-            Some(recipient) => format!("{} → {}", self.author.label(), recipient.label()),
-            None => self.author.label().to_owned(),
         }
     }
 }
@@ -328,6 +320,32 @@ pub fn set_session_status(tx: &mut impl Transactable, id: &SessionId, status: Se
 #[derive(Clone, Debug, PartialEq)]
 pub struct Session {
     pub messages: Vec<Message>,
+    /// The session's agents, ordered by id.
+    ///
+    /// A session that hasn't chosen any has just the `default` agent.
+    pub agents: Vec<Instance>,
+}
+
+/// An agent of a session: an instance of a template, under an id unique within the session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Instance {
+    pub id: String,
+    /// The name of the template it was made from, which may since have changed or gone.
+    pub template: String,
+}
+
+impl Instance {
+    /// The `default` agent, an instance of the template of the same name, which a session has when it hasn't chosen its agents.
+    pub fn default_agent() -> Self {
+        Self {
+            id: DEFAULT_AGENT.to_owned(),
+            template: DEFAULT_AGENT.to_owned(),
+        }
+    }
+
+    pub fn author(&self) -> Author {
+        Author::Agent(self.id.clone())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -365,6 +383,8 @@ pub struct Metadata {
     pub provider: Option<String>,
     /// The model the reply was asked of, by the provider's id for it.
     pub model: Option<String>,
+    /// The name of the agent template the reply was generated from, as it was defined when the reply started.
+    pub template: Option<String>,
     /// When the reply was finished, in milliseconds since the Unix epoch.
     pub finished: Option<i64>,
     pub report: Report,
@@ -455,6 +475,7 @@ impl Metadata {
             received: get_i64(doc, &meta, "received"),
             provider: get_string(doc, &meta, "provider"),
             model: get_string(doc, &meta, "model"),
+            template: get_string(doc, &meta, "template"),
             finished: get_i64(doc, &meta, "finished"),
             report: Report {
                 finish_reason: get_string(doc, &meta, "finish_reason"),
@@ -496,7 +517,22 @@ impl Session {
                 })
             })
             .collect();
-        Ok(Self { messages })
+        let mut agents: Vec<Instance> = get_obj(doc, &ROOT, "agents")
+            .map(|agents| {
+                doc.map_range(&agents, ..)
+                    .filter_map(|item| {
+                        Some(Instance {
+                            id: item.key.to_string(),
+                            template: get_string(doc, &item.id(), "template")?,
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        if agents.is_empty() {
+            agents.push(Instance::default_agent());
+        }
+        Ok(Self { messages, agents })
     }
 
     /// What `agent` has left to do in this session.
@@ -625,20 +661,48 @@ pub fn clear_reasoning(tx: &mut impl Transactable, id: &str) -> bool {
     true
 }
 
-/// Starts a message's metadata afresh, recording the model it is being generated by, returning whether the message exists.
+/// Starts a message's metadata afresh, recording the agent template and model it is being generated by, returning whether the message exists.
 ///
 /// Anything reported about an earlier attempt at generating it is dropped.
-pub fn start_metadata(tx: &mut impl Transactable, id: &str, provider: &str, model: &str) -> bool {
+pub fn start_metadata(
+    tx: &mut impl Transactable,
+    id: &str,
+    template: &str,
+    provider: &str,
+    model: &str,
+) -> bool {
     let Some(msg) = find_message(tx, id) else {
         return false;
     };
     let meta = tx
         .put_object(&msg, "metadata", ObjType::Map)
         .expect("message is a map");
+    tx.put(&meta, "template", template)
+        .expect("metadata is a map");
     tx.put(&meta, "provider", provider)
         .expect("metadata is a map");
     tx.put(&meta, "model", model).expect("metadata is a map");
     true
+}
+
+/// Chooses a session's agents, each an instance of a template under its own id.
+///
+/// The list is written by the client that creates the session, in the change after its document's first, since the first has to be the same from every replica.
+/// A session that keeps just the `default` agent needs no list.
+pub fn set_agents(tx: &mut impl Transactable, agents: &[Instance]) {
+    let map = match get_obj(tx, &ROOT, "agents") {
+        Some(map) => map,
+        None => tx
+            .put_object(ROOT, "agents", ObjType::Map)
+            .expect("root is a map"),
+    };
+    for agent in agents {
+        let entry = tx
+            .put_object(&map, agent.id.as_str(), ObjType::Map)
+            .expect("agents is a map");
+        tx.put(&entry, "template", agent.template.as_str())
+            .expect("agent is a map");
+    }
 }
 
 fn metadata_obj(tx: &mut impl Transactable, id: &str) -> Option<ObjId> {
@@ -771,6 +835,140 @@ pub fn set_message_status(tx: &mut impl Transactable, id: &str, status: MessageS
     tx.put(&msg, "status", status.as_str())
         .expect("message is a map");
     true
+}
+
+/// The agent templates the server offers, as clients show them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Catalogue {
+    /// Ordered by name.
+    pub agents: Vec<AgentInfo>,
+}
+
+/// What clients are told of an agent template: everything but its instructions.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentInfo {
+    /// The template's name, which its instances take as their id.
+    pub name: String,
+    /// The name clients show in place of an instance's id, if the template sets one.
+    pub display_name: Option<String>,
+    pub description: String,
+    /// The provider and model it replies with.
+    pub provider: String,
+    pub model: String,
+}
+
+impl AgentInfo {
+    /// The name clients show for the template.
+    pub fn label(&self) -> &str {
+        self.display_name.as_deref().unwrap_or(&self.name)
+    }
+}
+
+impl Catalogue {
+    /// Reads the catalogue, skipping any entry it can't make sense of.
+    pub fn read(doc: &impl ReadDoc) -> Result<Self, SchemaError> {
+        check_version(doc)?;
+        let map = get_obj(doc, &ROOT, "agents").ok_or(SchemaError::Missing("agents"))?;
+        let agents = doc
+            .map_range(&map, ..)
+            .filter_map(|item| {
+                let obj = item.id();
+                Some(AgentInfo {
+                    name: item.key.to_string(),
+                    display_name: get_string(doc, &obj, "display_name"),
+                    description: get_string(doc, &obj, "description").unwrap_or_default(),
+                    provider: get_string(doc, &obj, "provider")?,
+                    model: get_string(doc, &obj, "model")?,
+                })
+            })
+            .collect();
+        Ok(Self { agents })
+    }
+
+    pub fn get(&self, name: &str) -> Option<&AgentInfo> {
+        self.agents.iter().find(|a| a.name == name)
+    }
+}
+
+/// Makes the catalogue list exactly `agents`, changing only what differs so an unchanged template makes no change.
+pub fn set_catalogue(tx: &mut impl Transactable, agents: &[AgentInfo]) {
+    let map = get_obj(tx, &ROOT, "agents").expect("catalogue documents start with an agents map");
+    let gone: Vec<String> = tx
+        .map_range(&map, ..)
+        .map(|item| item.key.to_string())
+        .filter(|name| !agents.iter().any(|a| &a.name == name))
+        .collect();
+    for name in gone {
+        tx.delete(&map, name.as_str()).expect("agents is a map");
+    }
+    for agent in agents {
+        let entry = match get_obj(tx, &map, &agent.name) {
+            Some(entry) => entry,
+            None => tx
+                .put_object(&map, agent.name.as_str(), ObjType::Map)
+                .expect("agents is a map"),
+        };
+        let fields = [
+            ("display_name", agent.display_name.as_deref()),
+            ("description", Some(agent.description.as_str())),
+            ("provider", Some(agent.provider.as_str())),
+            ("model", Some(agent.model.as_str())),
+        ];
+        for (key, value) in fields {
+            match value {
+                Some(value) if get_string(tx, &entry, key).as_deref() != Some(value) => {
+                    tx.put(&entry, key, value).expect("agent is a map");
+                }
+                None if get_scalar(tx, &entry, key).is_some() => {
+                    tx.delete(&entry, key).expect("agent is a map");
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// How clients name a session's participants: an agent by its template's display name if it has one, and otherwise as [`Author::label`] does.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Names {
+    display: Vec<(String, String)>,
+}
+
+impl Names {
+    pub fn new(session: &Session, catalogue: &Catalogue) -> Self {
+        let display = session
+            .agents
+            .iter()
+            .filter_map(|agent| {
+                let name = catalogue.get(&agent.template)?.display_name.clone()?;
+                Some((agent.id.clone(), name))
+            })
+            .collect();
+        Self { display }
+    }
+
+    pub fn label<'a>(&'a self, author: &'a Author) -> &'a str {
+        match author {
+            Author::Agent(id) => self
+                .display
+                .iter()
+                .find(|(agent, _)| agent == id)
+                .map_or(id, |(_, name)| name),
+            _ => author.label(),
+        }
+    }
+
+    /// Who wrote the message, and who it's for if it's addressed to one participant, such as `system → Reviewer`.
+    pub fn speaker(&self, message: &Message) -> String {
+        match &message.recipient {
+            Some(recipient) => format!(
+                "{} → {}",
+                self.label(&message.author),
+                self.label(recipient)
+            ),
+            None => self.label(&message.author).to_owned(),
+        }
+    }
 }
 
 #[cfg(test)]

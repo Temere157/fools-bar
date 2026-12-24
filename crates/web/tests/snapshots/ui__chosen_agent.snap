@@ -1,0 +1,39 @@
+---
+source: crates/web/tests/ui.rs
+expression: "harness.render(move || view! { <SessionView id=view_id/> }.into_any())"
+---
+<section class="session">
+<h2>review</h2>
+<ol class="messages">
+<li class="message user">
+<span class="who">you</span>
+<div class="body">
+<!>
+<!--<() />-->
+<span class="text">hi</span>
+<!>
+<!--<() />-->
+</div>
+</li>
+<li class="message  assistant">
+<span class="who">Reviewer</span>
+<div class="body">
+<!>
+<!--<() />-->
+<span class="text">hi</span>
+<div title="Model: default / echo
+Prompt tokens: 1
+Generated tokens: 1
+Prompt time: 1.00 s
+Generation time: 1.00 s
+Speed: 1.0 tokens/s
+Finish reason: stop" class="meta">echo · 1 token · 1.0 tok/s</div>
+</div>
+</li>
+<!>
+</ol>
+<form class="post">
+<input type="text" placeholder="Message">
+<button type="submit">Send</button>
+</form>
+</section>

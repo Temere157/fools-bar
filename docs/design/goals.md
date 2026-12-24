@@ -29,7 +29,7 @@ Other servers that copy the API work too, starting cut-off replies over if they 
 
 The server is configured with any number of named providers, each offering several models.
 A provider whose API lists its models, as `llama-server` does, offers what it lists, so models added there show up without editing the configuration, which can still narrow the list to the ones wanted; one that can't list them offers those the configuration lists.
-One provider's model is the default, and every reply uses it until clients can choose.
+One provider's model is the default, which an agent replies with unless its [template](agents.md) chooses another.
 
 A provider's API key is read from a file, normally a systemd credential named for the provider that the unit loads with `LoadCredential=`, so it is never in the configuration file, the unit's environment or its command line, and the system instance's dynamic user can read it without owning it.
 

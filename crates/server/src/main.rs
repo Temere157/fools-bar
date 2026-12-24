@@ -30,7 +30,7 @@ struct Args {
     #[arg(long, env = "FOOLS_BAR_WEB_ROOT")]
     web_root: Option<PathBuf>,
 
-    /// The configuration file.
+    /// The configuration file, beside which the `agents` directory holds the agent templates.
     ///
     /// Without it, `config.toml` is read from the directory systemd sets from the unit's `ConfigurationDirectory=`, if there is one there; otherwise every setting has its default.
     #[arg(long, env = "FOOLS_BAR_CONFIG")]
@@ -71,6 +71,7 @@ async fn run() -> anyhow::Result<()> {
         );
     };
     let providers = providers(config_file(&args)?)?;
+    let agents_dir = agents_dir(&args);
     let listeners = listeners()?;
 
     let shutdown = CancellationToken::new();
@@ -92,6 +93,7 @@ async fn run() -> anyhow::Result<()> {
         state_dir,
         web_root: args.web_root,
         providers,
+        agents_dir,
         clock: Box::new(SystemClock),
     };
     fools_bar_server::run(config, listeners, shutdown).await
@@ -107,6 +109,15 @@ fn config_file(args: &Args) -> anyhow::Result<ConfigFile> {
     let text = std::fs::read_to_string(&path)
         .with_context(|| format!("reading the configuration from {}", path.display()))?;
     toml::from_str(&text).with_context(|| format!("in the configuration {}", path.display()))
+}
+
+/// The directory of agent templates: `agents` beside the configuration file, or in the configuration directory if no file was given.
+fn agents_dir(args: &Args) -> Option<PathBuf> {
+    match (&args.config, args.configuration_directory.first()) {
+        (Some(path), _) => Some(path.parent()?.join("agents")),
+        (None, Some(dir)) => Some(dir.join("agents")),
+        (None, None) => None,
+    }
 }
 
 fn providers(config: ConfigFile) -> anyhow::Result<Providers> {
