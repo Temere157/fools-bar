@@ -10,6 +10,7 @@ Each is a living document, kept true as the project changes rather than kept as 
 - `participants.md`: who writes a session's messages, and how each reaches the model.
 - `sessions.md`: how clients see and drive sessions, and how the server keeps and runs them.
 - `testing.md`: how the project is tested, given agents do most of the work on it.
+- `tools.md`: how tools are defined and given to agents, how clients show their calls, and how calls are recovered after a crash.
 <!-- /lynk -->
 
 ## What goes in one

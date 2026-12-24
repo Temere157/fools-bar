@@ -67,7 +67,7 @@ Adding an agent to a running session will add to the list, and an instance is ne
   With one agent that rule gives the same replies as now.
   Each instance replies independently, so the server will run one task per instance rather than per session, each looking at the document from its own agent's point of view as the single task does now.
   Clients will choose several agents for a session, add them later, and address a message to one by setting its recipient.
-- Tools in templates, once the [goals](goals.md#open-questions) settle where an agent does its work.
+- Tools in templates, as [tools](tools.md#tools-in-templates) plans.
 - Whether a template can inherit from another, such as a reviewer that is the default with extra instructions.
   Left until there are enough templates to repeat themselves.
 - Whether the instructions should be able to refer to the session, such as its id or the other agents in it, through placeholders the server fills in.
