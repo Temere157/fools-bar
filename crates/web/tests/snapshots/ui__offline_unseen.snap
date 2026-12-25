@@ -1,0 +1,13 @@
+---
+source: crates/web/tests/ui.rs
+expression: "render(&owner, move || view! { <SessionView id=view_id/> }.into_any())"
+---
+<section class="session">
+<header>
+<!>
+<h2>elsewhere</h2>
+</header>
+<p class="placeholder">This session hasn't been opened on this device while connected, so it can't be shown until it reconnects.</p>
+<!>
+<!--<() />-->
+</section>

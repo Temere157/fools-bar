@@ -116,13 +116,24 @@ Leptos updates the DOM through fine-grained reactivity: a change edits only the 
 Yew and Dioxus were turned down because they diff a virtual DOM instead, and Sycamore, which works like Leptos, has fewer people working on it.
 
 It shares the client's copies of the documents and its sync with the terminal client, so the two behave alike.
+
+On a phone-sized screen it shows one pane at a time, the sessions until one is picked and then that session, since the two side by side leave neither room to read.
+Picking a session adds to the browser's history, so going back returns to the sessions, where it would otherwise leave the page or close the installed app.
+
+It's meant to be usable on a phone whose connection comes and goes, so it installs as a progressive web app and opens without a connection.
+A service worker keeps the page and its bundle, trying the network first because the files aren't versioned by name, so the UI is never older than the server whenever the server can be reached.
+The page keeps a copy of each document it has open in the browser's local storage, so sessions seen before can be read offline, and messages posted then sync once it reconnects, as Automerge merges them like any other change.
+Until the server records receiving one of the user's messages, the message is shown as not yet sent, which is what the user needs to know, rather than whether its change has merely left the browser.
+Only documents the page holds whole are stored: one it opened but never heard from the server about would be stored empty, and taken for a whole one on the next visit.
+Local storage was chosen over IndexedDB for its synchronous API, which lets the page store its copies as it's being hidden or closed, when a phone may give it no later chance; its few megabytes are plenty for a person's sessions, and a copy that doesn't fit is skipped rather than evicting others.
 Its components are tested by rendering them to HTML in native tests, against a real server.
-A browser test also runs the built bundle in headless Chromium against the packaged server, and kills the server partway through a reply to check that the page reconnects and the reply finishes.
+A browser test also runs the built bundle in headless Chromium against the packaged server, and kills the server partway through a reply to check that the page reconnects and the reply finishes, then kills it again to check that the page reopens offline with the session it stored.
 
 ## Still to do
 
 - Deleting sessions: nothing removes a session from the index, or a document from disk, yet.
 - Showing models: the configuration can set up several providers, each offering several models, and an agent's template chooses one, but clients only see the model each template uses, not the lists on offer.
 - Showing failures: a reply that keeps failing, such as one the model's server refuses outright, is retried forever, and the reason is only logged; clients see the session running with no progress.
+- Telling servers apart: the web UI stores its copies by the page's address, so if a different server's state comes to be served there, such as after its state is wiped, the stored copies merge into it and bring back the old sessions; the server's state wants an identity the stored copies are checked against.
 - Schema migrations: documents carry a version, and a build refuses documents newer than it knows, but nothing migrates them.
 - The server saves to disk while holding a document's lock, on the async runtime's threads; that's fine for one user, but would want moving off the runtime if it shows up.

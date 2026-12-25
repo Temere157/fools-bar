@@ -15,6 +15,8 @@ body {
   display: grid;
   grid-template: "aside main" 1fr "status status" auto / 16rem 1fr;
   height: 100vh;
+  /* The visible height, which shrinks for a phone's browser bars and keyboard. */
+  height: 100dvh;
 }
 
 aside {
@@ -43,6 +45,25 @@ main {
 
 h2 {
   font-size: 1rem;
+}
+
+.session header {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.session header h2 {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Only needed where the sessions don't show beside the session. */
+.back {
+  display: none;
 }
 
 .sessions {
@@ -152,6 +173,16 @@ h2 {
   content: " (interrupted)";
 }
 
+/* A message of the user's the server hasn't seen yet, dimmed until it has. */
+.message.unsent .text {
+  color: var(--muted);
+}
+
+.message .meta.pending {
+  font-style: italic;
+  cursor: default;
+}
+
 .message .meta {
   color: var(--muted);
   font-size: 0.8em;
@@ -172,6 +203,11 @@ form input {
 
 .placeholder {
   color: var(--muted);
+}
+
+/* Stands in for the messages while there are none to show, so the box to post stays at the bottom. */
+.session > .placeholder {
+  flex: 1;
 }
 
 .status {
@@ -235,4 +271,80 @@ form input {
 
 .bold {
   font-weight: bold;
+}
+
+/* A phone: one pane at a time, the sessions until one is picked and then the session, with room to tap and nothing that makes the browser zoom. */
+@media (max-width: 40rem) {
+  .app {
+    grid-template: "pane" 1fr "status" auto / 1fr;
+  }
+
+  aside,
+  main {
+    grid-area: pane;
+    border-right: none;
+    padding-left: max(0.75rem, env(safe-area-inset-left));
+    padding-right: max(0.75rem, env(safe-area-inset-right));
+  }
+
+  .app.picked aside,
+  .app:not(.picked) main {
+    display: none;
+  }
+
+  aside .logo {
+    width: 6rem;
+    align-self: center;
+  }
+
+  .sessions li {
+    padding: 0.75rem 0.5rem;
+  }
+
+  .back {
+    display: block;
+    font-size: 1.6rem;
+    line-height: 1;
+    padding: 0.2rem 0.7rem 0.35rem;
+    margin-left: -0.25rem;
+    background: none;
+    border: none;
+    color: var(--accent);
+    cursor: pointer;
+  }
+
+  /* The speaker goes above the message, leaving the text the whole width. */
+  .message {
+    flex-direction: column;
+    gap: 0.1rem;
+  }
+
+  .message .who {
+    flex: none;
+  }
+
+  form {
+    flex-wrap: wrap;
+  }
+
+  .new-session input {
+    flex-basis: 100%;
+  }
+
+  .new-session select {
+    flex: 1;
+  }
+
+  /* Browsers on phones zoom in on a field whose text is smaller than this. */
+  input,
+  select,
+  button {
+    font-size: 1rem;
+    padding: 0.5rem;
+  }
+
+  .status {
+    padding-left: max(0.75rem, env(safe-area-inset-left));
+    padding-bottom: max(0.25rem, env(safe-area-inset-bottom));
+  }
 }

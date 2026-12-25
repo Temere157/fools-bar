@@ -1,0 +1,85 @@
+---
+source: crates/web/tests/ui.rs
+expression: "render(&owner, move ||\n{\n    view!\n    {\n        <App/><SessionView id=view_id on_back=Callback::new(|()| ())/>\n    }.into_any()\n})"
+---
+<div class="app">
+<aside>
+<nav>
+<h2>Sessions</h2>
+<ul class="sessions">
+<li class="">elsewhere</li>
+<li class="">trip</li>
+<!>
+</ul>
+<form class="new-session">
+<input type="text" placeholder="New session title">
+<select title="Agent">
+<option value="default" selected>default</option>
+<!>
+</select>
+<button type="submit">Start</button>
+</form>
+</nav>
+<img class="logo" src="logo.svg" alt="fools-bar">
+</aside>
+<main>
+<p class="placeholder">Pick a session or start one.</p>
+</main>
+<footer class="status disconnected">disconnected</footer>
+</div>
+<section class="session">
+<header>
+<button type="button" aria-label="Back to sessions" class="back">‹</button>
+<h2>trip</h2>
+</header>
+<ol class="messages">
+<li class="message user">
+<span class="who">you</span>
+<div class="body">
+<!>
+<!--<() />-->
+<span class="text">pack light</span>
+<!>
+<!>
+<!--<() />-->
+<!>
+<!--<() />-->
+</div>
+</li>
+<li class="message  assistant">
+<span class="who">default</span>
+<div class="body">
+<!>
+<!--<() />-->
+<span class="text">pack light</span>
+<!>
+<!>
+<!--<() />-->
+<div title="Model: default / echo
+Prompt tokens: 2
+Generated tokens: 2
+Prompt time: 1.00 s
+Generation time: 2.00 s
+Speed: 1.0 tokens/s
+Finish reason: stop" class="meta">echo · 2 tokens · 1.0 tok/s</div>
+</div>
+</li>
+<li class="message user     unsent">
+<span class="who">you</span>
+<div class="body">
+<!>
+<!--<() />-->
+<span class="text">and an umbrella</span>
+<!>
+<div class="meta pending">Not sent yet: waiting for a connection</div>
+<!>
+<!--<() />-->
+</div>
+</li>
+<!>
+</ol>
+<form class="post">
+<input type="text" placeholder="Message">
+<button type="submit">Send</button>
+</form>
+</section>

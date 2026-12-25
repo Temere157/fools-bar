@@ -2,7 +2,10 @@
 //!
 //! The browser's WebSocket is swapped for a native connection; the components and the client state they read are the same ones the browser runs.
 
+use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::path::Path;
+use std::rc::Rc;
 use std::time::Duration;
 
 use fools_bar_protocol::connection::Connection;
@@ -11,7 +14,7 @@ use fools_bar_protocol::schema::{
 };
 use fools_bar_protocol::{DocId, Replica, SessionId};
 use fools_bar_server::{Clock, Config, Echo, Listener, Providers};
-use fools_bar_web::{App, CLIENT, Client, SessionView, Sources};
+use fools_bar_web::{App, CLIENT, Client, SessionView, Sources, Storage};
 use leptos::prelude::*;
 use tokio_util::sync::CancellationToken;
 
@@ -65,22 +68,53 @@ struct Harness {
     connection: Connection,
 }
 
+/// Stands in for the browser's local storage, shared by the clients of one test as by the visits to one page.
+#[derive(Clone, Default)]
+struct MemoryStorage(Rc<RefCell<BTreeMap<DocId, Vec<u8>>>>);
+
+impl Storage for MemoryStorage {
+    fn load(&self, id: &DocId) -> Option<Vec<u8>> {
+        self.0.borrow().get(id).cloned()
+    }
+
+    fn store(&self, id: &DocId, saved: &[u8]) {
+        self.0.borrow_mut().insert(id.clone(), saved.to_vec());
+    }
+}
+
+/// A client that hasn't connected, as the page is before its socket opens.
+fn new_client(storage: Option<MemoryStorage>) -> (Owner, Client) {
+    let owner = Owner::new();
+    let client = owner.with(|| {
+        let mut next = 0u8;
+        let client = Client::new(Sources {
+            session_id: Box::new(move || {
+                next += 1;
+                SessionId::from_bytes([next; 16])
+            }),
+            now_ms: Box::new(|| 1_700_000_000_000),
+            user_agent: Some("TestBrowser/1.0".to_owned()),
+            storage: storage.map(|s| Box::new(s) as Box<dyn Storage>),
+        });
+        provide_context(client);
+        client
+    });
+    (owner, client)
+}
+
+fn render(owner: &Owner, view: impl FnOnce() -> AnyView) -> String {
+    let html = owner.with(|| view().to_html());
+    html.replace("><", ">\n<")
+}
+
 impl Harness {
     async fn connect(dir: &Path) -> Self {
-        let owner = Owner::new();
-        let client = owner.with(|| {
-            let mut next = 0u8;
-            let client = Client::new(Sources {
-                session_id: Box::new(move || {
-                    next += 1;
-                    SessionId::from_bytes([next; 16])
-                }),
-                now_ms: Box::new(|| 1_700_000_000_000),
-                user_agent: Some("TestBrowser/1.0".to_owned()),
-            });
-            provide_context(client);
-            client
-        });
+        let (owner, client) = new_client(None);
+        Self::attach(dir, owner, client).await
+    }
+
+    /// Connects a client made with [`new_client`].
+    async fn attach(dir: &Path, owner: Owner, client: Client) -> Self {
         let mut replica = Replica::new();
         let connection = Connection::connect(&dir.join("server.sock"), &mut replica)
             .await
@@ -124,8 +158,7 @@ impl Harness {
     }
 
     fn render(&self, view: impl FnOnce() -> AnyView) -> String {
-        let html = self.owner.with(|| view().to_html());
-        html.replace("><", ">\n<")
+        render(&self.owner, view)
     }
 }
 
@@ -351,5 +384,81 @@ async fn shows_a_tool_call_with_its_result() {
         "tool_call",
         harness.render(move || view! { <SessionView id=view_id/> }.into_any())
     );
+    shutdown.cancel();
+}
+
+#[tokio::test(start_paused = true)]
+async fn shows_stored_sessions_and_takes_messages_while_offline() {
+    let dir = tempfile::tempdir().unwrap();
+    let shutdown = start_server(dir.path(), false);
+    let storage = MemoryStorage::default();
+    let (owner, client) = new_client(Some(storage.clone()));
+    let mut harness = Harness::attach(dir.path(), owner, client).await;
+
+    let id = harness.client.create_session("trip", "default");
+    harness.flush().await;
+    let doc = DocId::Session(id.clone());
+    harness.pump_until(|r| r.loaded(&doc).then_some(())).await;
+    harness.client.post(&id, "pack light");
+    harness.flush().await;
+    harness
+        .pump_until(|r| {
+            (reply(r, &id)? == ("pack light".into(), MessageStatus::Complete)).then_some(())
+        })
+        .await;
+    harness
+        .pump_until(|r| {
+            let index = Index::read(r.doc(&DocId::Index)?).ok()?;
+            (index.get(&id)?.status == SessionStatus::Idle).then_some(())
+        })
+        .await;
+    // Another session, started elsewhere, that this page never opens while connected.
+    let elsewhere = SessionId::from_bytes([9; 16]);
+    harness.client.update(|r| {
+        r.change(&DocId::Index, |tx| {
+            schema::add_session(tx, &elsewhere, "elsewhere", 0)
+        })
+    });
+    harness.flush().await;
+    // The page closing stores what it has, as leaving the session does.
+    harness.client.close(&id);
+    drop(harness);
+
+    // A later visit with no connection opens what was stored, and keeps what's posted for when it connects.
+    let (owner, client) = new_client(Some(storage));
+    client.open(&id);
+    client.post(&id, "and an umbrella");
+    let view_id = id.clone();
+    insta::assert_snapshot!(
+        "offline",
+        render(&owner, move || {
+            view! { <App/><SessionView id=view_id on_back=Callback::new(|()| ())/> }.into_any()
+        })
+    );
+
+    // A session it never had says why it can't be shown, and still does after it's left and opened again.
+    for _ in 0..2 {
+        client.open(&elsewhere);
+        let view_id = elsewhere.clone();
+        insta::assert_snapshot!(
+            "offline_unseen",
+            render(&owner, move || view! { <SessionView id=view_id/> }
+                .into_any())
+        );
+        client.close(&elsewhere);
+    }
+
+    let mut harness = Harness::attach(dir.path(), owner, client).await;
+    let seen = harness
+        .pump_until(|r| {
+            let session = Session::read(r.doc(&doc)?).ok()?;
+            let posted = session
+                .messages
+                .iter()
+                .find(|m| m.text == "and an umbrella")?;
+            posted.metadata.received
+        })
+        .await;
+    assert_eq!(seen, 1_700_000_000_000);
     shutdown.cancel();
 }

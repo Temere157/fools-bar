@@ -8,8 +8,10 @@ mod ui;
 
 #[cfg(target_arch = "wasm32")]
 mod socket;
+#[cfg(target_arch = "wasm32")]
+mod storage;
 
-pub use client::{CLIENT, Client, Sources};
+pub use client::{CLIENT, Client, Sources, Storage};
 pub use ui::{App, SessionView};
 
 /// Mounts the UI on the page and connects it to the server it was loaded from.
@@ -20,6 +22,10 @@ pub fn start() {
     console_error_panic_hook::set_once();
     leptos::mount::mount_to_body(|| {
         let client = Client::new(Sources::browser());
+        // Stored now and then rather than on every change, as a streaming reply changes many times a second, and when the page is hidden, since a phone may then close it without warning.
+        set_interval(move || client.store(), std::time::Duration::from_secs(5));
+        window_event_listener(leptos::ev::pagehide, move |_| client.store());
+        window_event_listener(leptos::ev::visibilitychange, move |_| client.store());
         socket::connect(client);
         provide_context(client);
         view! { <App/> }

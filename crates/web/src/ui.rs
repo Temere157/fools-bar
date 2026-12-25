@@ -13,15 +13,17 @@ use crate::Client;
 #[component]
 pub fn App() -> impl IntoView {
     let selected = RwSignal::new(None::<SessionId>);
+    let back = history::track(selected);
     view! {
-        <div class="app">
+        // On a narrow screen only one of the sessions and the session shows, so which depends on whether one is picked.
+        <div class="app" class:picked=move || selected.with(Option::is_some)>
             <aside>
                 <Sessions selected/>
                 <img class="logo" src="logo.svg" alt="fools-bar"/>
             </aside>
             <main>
                 {move || match selected.get() {
-                    Some(id) => view! { <SessionView id/> }.into_any(),
+                    Some(id) => view! { <SessionView id on_back=back/> }.into_any(),
                     None => view! { <p class="placeholder">"Pick a session or start one."</p> }.into_any(),
                 }}
             </main>
@@ -123,8 +125,13 @@ fn Sessions(selected: RwSignal<Option<SessionId>>) -> impl IntoView {
 }
 
 /// One session: its messages, and a box to post a new one.
+///
+/// `on_back` is called by a button to go back to the sessions, shown only where they don't show beside it.
 #[component]
-pub fn SessionView(id: SessionId) -> impl IntoView {
+pub fn SessionView(
+    id: SessionId,
+    #[prop(optional, into)] on_back: Option<Callback<()>>,
+) -> impl IntoView {
     let client = expect_context::<Client>();
     client.open(&id);
     on_cleanup({
@@ -169,6 +176,24 @@ pub fn SessionView(id: SessionId) -> impl IntoView {
         })
     });
 
+    // The user's messages the server hasn't recorded seeing, so they're shown as not yet sent.
+    // Messages before the last one by anyone else were answered, so they reached the server even if, being older than receipts, they carry none.
+    let unsent = Memo::new(move |_| {
+        session.with(|s| {
+            s.as_ref()
+                .map(|s| {
+                    s.messages
+                        .iter()
+                        .rev()
+                        .take_while(|m| m.author == Author::User)
+                        .filter(|m| m.metadata.received.is_none())
+                        .map(|m| m.id.clone())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        })
+    });
+
     let draft = RwSignal::new(String::new());
     let post = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
@@ -181,23 +206,43 @@ pub fn SessionView(id: SessionId) -> impl IntoView {
 
     view! {
         <section class="session">
-            <h2>{title}</h2>
+            <header>
+                {on_back.map(|back| view! {
+                    <button type="button" class="back" aria-label="Back to sessions" on:click=move |_| back.run(())>"‹"</button>
+                })}
+                <h2>{title}</h2>
+            </header>
             <Show
                 when=move || session.with(Option::is_some)
-                fallback=|| view! { <p class="placeholder">"Loading…"</p> }
+                fallback=move || {
+                    view! {
+                        <p class="placeholder">
+                            {move || {
+                                if client.connected.get() {
+                                    "Loading…"
+                                } else {
+                                    "This session hasn't been opened on this device while connected, so it can't be shown until it reconnects."
+                                }
+                            }}
+                        </p>
+                    }
+                }
             >
                 <ol class="messages">
                     <For
                         each=move || message_ids.get()
                         key=String::clone
-                        children=move |message_id| view! { <MessageRow session names message_id/> }
+                        children=move |message_id| view! { <MessageRow session names unsent message_id/> }
                     />
                 </ol>
             </Show>
-            <form class="post" on:submit=post>
-                <input type="text" placeholder="Message" bind:value=draft/>
-                <button type="submit">"Send"</button>
-            </form>
+            // A message posted to a copy that isn't whole wouldn't show, nor be stored if the page closed before it was sent.
+            <Show when=move || session.with(Option::is_some)>
+                <form class="post" on:submit=post.clone()>
+                    <input type="text" placeholder="Message" bind:value=draft/>
+                    <button type="submit">"Send"</button>
+                </form>
+            </Show>
         </section>
     }
 }
@@ -207,8 +252,14 @@ pub fn SessionView(id: SessionId) -> impl IntoView {
 fn MessageRow(
     session: Memo<Option<Session>>,
     names: Memo<Names>,
+    unsent: Memo<Vec<String>>,
     message_id: String,
 ) -> impl IntoView {
+    let client = expect_context::<Client>();
+    let is_unsent = {
+        let message_id = message_id.clone();
+        Memo::new(move |_| unsent.with(|u| u.contains(&message_id)))
+    };
     let message = Memo::new({
         let message_id = message_id.clone();
         move |_| {
@@ -264,6 +315,7 @@ fn MessageRow(
             class:system=move || author.with(|a| matches!(a, Some(Author::System(_))))
             class:streaming=move || status.get() == Some(MessageStatus::Streaming)
             class:interrupted=move || status.get() == Some(MessageStatus::Interrupted)
+            class:unsent=move || is_unsent.get()
         >
             <span class="who">{speaker}</span>
             <div class="body">
@@ -280,6 +332,11 @@ fn MessageRow(
                     key=String::clone
                     children=move |call_id| view! { <ToolCallView session message_id=message_id.clone() call_id/> }
                 />
+                <Show when=move || is_unsent.get()>
+                    <div class="meta pending">
+                        {move || if client.connected.get() { "Sending…" } else { "Not sent yet: waiting for a connection" }}
+                    </div>
+                </Show>
                 <Show when=move || !summary().is_empty()>
                     <div class="meta" title=move || metadata.with(details)>{summary}</div>
                 </Show>
@@ -376,4 +433,42 @@ fn details(metadata: &Metadata) -> String {
     .filter_map(|(label, value)| Some(format!("{label}: {}", value?)))
     .collect::<Vec<_>>()
     .join("\n")
+}
+
+/// Ties picking a session to the browser's history, so the back button or gesture goes back to the sessions instead of leaving the page, which in the installed app closes it.
+mod history {
+    use fools_bar_protocol::SessionId;
+    use leptos::prelude::*;
+
+    /// Returns what the session's own back button calls.
+    #[cfg(target_arch = "wasm32")]
+    pub fn track(selected: RwSignal<Option<SessionId>>) -> Callback<()> {
+        // Whether the entry for the picked session is on the history, so going back pops it rather than leaving.
+        let pushed = StoredValue::new(false);
+        Effect::new(move || {
+            if selected.with(Option::is_some) && !pushed.get_value() {
+                let _ = window()
+                    .history()
+                    .and_then(|h| h.push_state(&wasm_bindgen::JsValue::NULL, ""));
+                pushed.set_value(true);
+            }
+        });
+        let _ = window_event_listener(leptos::ev::popstate, move |_| {
+            pushed.set_value(false);
+            selected.set(None);
+        });
+        Callback::new(move |()| {
+            if pushed.get_value() {
+                let _ = window().history().and_then(|h| h.back());
+            } else {
+                selected.set(None);
+            }
+        })
+    }
+
+    /// Natively there's no history; going back just clears the pick.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn track(selected: RwSignal<Option<SessionId>>) -> Callback<()> {
+        Callback::new(move |()| selected.set(None))
+    }
 }

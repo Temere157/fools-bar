@@ -3,7 +3,10 @@ source: crates/web/tests/ui.rs
 expression: "harness.render(move || view! { <SessionView id=view_id/> }.into_any())"
 ---
 <section class="session">
+<header>
+<!>
 <h2>greeting</h2>
+</header>
 <ol class="messages">
 <li class="message user">
 <span class="who">you</span>
@@ -12,6 +15,8 @@ expression: "harness.render(move || view! { <SessionView id=view_id/> }.into_any
 <!--<() />-->
 <span class="text">hello brave new world</span>
 <!>
+<!>
+<!--<() />-->
 <!>
 <!--<() />-->
 </div>
@@ -23,6 +28,8 @@ expression: "harness.render(move || view! { <SessionView id=view_id/> }.into_any
 <!--<() />-->
 <span class="text">hello brave </span>
 <!>
+<!>
+<!--<() />-->
 <!>
 <!--<() />-->
 </div>

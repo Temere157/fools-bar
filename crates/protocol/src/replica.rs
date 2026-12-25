@@ -23,6 +23,8 @@ struct Doc {
     sync: sync::State,
     /// Whether anything has come from the server for it since it was opened or the connection was last reset.
     heard_from_server: bool,
+    /// Whether the copy is whole without anything from the server: restored from one saved earlier, or created here.
+    whole: bool,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -45,12 +47,54 @@ impl Replica {
         if self.docs.contains_key(&id) {
             return;
         }
+        let doc = new_doc(&id);
+        self.insert(id, doc, false);
+    }
+
+    /// Starts syncing a document new to the server, created by this client, doing nothing if it's already open.
+    ///
+    /// Unlike [`open`](Self::open), the empty copy counts as [loaded](Self::loaded) straight away, since there's nothing more for the server to send, so a client can show it while it can't reach the server.
+    pub fn create(&mut self, id: DocId) {
+        if self.docs.contains_key(&id) {
+            return;
+        }
+        let doc = new_doc(&id);
+        self.insert(id, doc, true);
+    }
+
+    /// Starts syncing a document from a copy [saved](Self::save) earlier, doing nothing if it's already open.
+    ///
+    /// The copy counts as [loaded](Self::loaded) straight away, so a client can show it while it can't reach the server, and changes made to it then reach the server once it can.
+    /// A copy that can't be read is dropped and the document opened empty, as it would be without one.
+    pub fn open_saved(&mut self, id: DocId, saved: &[u8]) {
+        if self.docs.contains_key(&id) {
+            return;
+        }
+        // Loading gives the copy an actor of its own, so two clients restoring the same copy don't share one.
+        match Automerge::load(saved) {
+            Ok(doc) => self.insert(id, doc, true),
+            Err(_) => self.open(id),
+        }
+    }
+
+    /// The document as it stands, to be opened again with [`open_saved`](Self::open_saved).
+    pub fn save(&self, id: &DocId) -> Option<Vec<u8>> {
+        self.docs.get(id).map(|d| d.doc.save())
+    }
+
+    /// The documents that are open.
+    pub fn open_docs(&self) -> impl Iterator<Item = &DocId> {
+        self.docs.keys()
+    }
+
+    fn insert(&mut self, id: DocId, doc: Automerge, whole: bool) {
         self.docs.insert(
             id.clone(),
             Doc {
-                doc: new_doc(&id),
+                doc,
                 sync: sync::State::new(),
                 heard_from_server: false,
+                whole,
             },
         );
         self.outbox.push(ClientMessage::Open(id.clone()));
@@ -72,9 +116,11 @@ impl Replica {
         self.docs.get(id).map(|d| &d.doc)
     }
 
-    /// Whether the server has sent anything for the document yet, so it's more than an empty copy.
+    /// Whether the document is more than an empty copy: the server has sent something for it, or it was restored from a saved one or created here.
     pub fn loaded(&self, id: &DocId) -> bool {
-        self.docs.get(id).is_some_and(|d| d.heard_from_server)
+        self.docs
+            .get(id)
+            .is_some_and(|d| d.heard_from_server || d.whole)
     }
 
     /// Edits an open document in one transaction and queues the change for the server.

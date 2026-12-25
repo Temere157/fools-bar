@@ -2,15 +2,25 @@
 <html lang="en">
   <head>
     <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <!-- Covering the whole screen lets the layout pad itself clear of a phone's notch and rounded corners. -->
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
     <title>fools-bar</title>
     <!-- Paths are relative so the UI works behind a proxy that serves it under a path. -->
     <link rel="stylesheet" href="style.css">
     <!-- The small logo is drawn with less detail to stay legible at favicon sizes. -->
     <link rel="icon" href="logo-small.svg" type="image/svg+xml">
+    <link rel="manifest" href="manifest.webmanifest">
+    <link rel="apple-touch-icon" href="icon-180.png">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="theme-color" content="#2b7bb9">
     <script type="module">
       import init from "./fools-bar-web.js";
       init();
+      // Lets the UI open without a connection; browsers only allow it over HTTPS or on localhost.
+      if ("serviceWorker" in navigator) {
+        navigator.serviceWorker.register("sw.js").catch((e) => console.warn("no offline support:", e));
+      }
     </script>
   </head>
   <body></body>
