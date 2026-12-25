@@ -5,12 +5,14 @@ use std::time::Duration;
 use fools_bar_protocol::schema::{Report, Role};
 use futures::stream::{self, BoxStream, StreamExt};
 
-use super::{Piece, Provider, Resume, Turn};
+use super::{Piece, Provider, Resume, ToolSpec, Turn};
 
 /// What the echo provider thinks before replying, when it reasons.
 pub const ECHO_REASONING: &str = "They want their words back, so I'll repeat them.";
 
 /// Stands in for a model: replies with the last message handed to it as the user's, word by word, without the tag naming who wrote it.
+///
+/// A message of the user's reading `/call <tool> <arguments>` instead calls the tool, if it's offered, with the arguments, or none if there are none; the reply after it echoes what the model is handed of the result.
 ///
 /// It reports on each reply as a model's server would, counting words as tokens, its delay before the first word as processing the prompt, and the rest as generating.
 pub struct Echo {
@@ -49,10 +51,33 @@ impl Provider for Echo {
         &self,
         _model: &str,
         _system: &str,
+        tools: &[ToolSpec],
         conversation: &[Turn],
         prefill: &str,
     ) -> BoxStream<'static, anyhow::Result<Piece>> {
         let target = Self::target(conversation);
+        let answering_result = conversation.last().is_some_and(|t| t.result_of.is_some());
+        let call = target
+            .strip_prefix("/call ")
+            .filter(|_| !answering_result && prefill.is_empty())
+            .map(|rest| rest.split_once(' ').unwrap_or((rest, "")))
+            .filter(|(name, _)| tools.iter().any(|t| t.name == *name));
+        if let Some((name, arguments)) = call {
+            let pieces = vec![
+                Piece::Call {
+                    id: None,
+                    name: name.to_owned(),
+                },
+                Piece::CallArguments(arguments.to_owned()),
+                Piece::Report(Report {
+                    finish_reason: Some("tool_calls".to_owned()),
+                    ..Report::default()
+                }),
+            ];
+            return stream::once(tokio::time::sleep(self.delay))
+                .flat_map(move |()| stream::iter(pieces.clone().into_iter().map(Ok)))
+                .boxed();
+        }
         let rest = target.strip_prefix(prefill).unwrap_or(&target);
         // Like a reasoning model, it only thinks before the reply's text, so not when continuing it.
         let reasoning = if self.reasons && prefill.is_empty() {

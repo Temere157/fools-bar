@@ -185,3 +185,54 @@ form input {
 .status.disconnected {
   color: #c0392b;
 }
+
+/* A tool call, folded to its summary until clicked. */
+.tool {
+  cursor: pointer;
+  font-family: ui-monospace, monospace;
+  font-size: 0.9em;
+  border-left: 2px solid var(--line);
+  padding-left: 0.6rem;
+  margin: 0.3rem 0;
+}
+
+.tool-line:first-child::before {
+  content: "▸ ";
+  color: var(--muted);
+}
+
+.tool.expanded .tool-line:first-child::before {
+  content: "▾ ";
+}
+
+.styled-title {
+  color: var(--accent);
+}
+
+.styled-accent {
+  color: #a0469e;
+}
+
+.styled-muted {
+  color: var(--muted);
+}
+
+.styled-dim {
+  color: color-mix(in srgb, currentColor 40%, transparent);
+}
+
+.styled-success {
+  color: #2e8b3e;
+}
+
+.styled-warning {
+  color: #b7791f;
+}
+
+.styled-error {
+  color: #c53030;
+}
+
+.bold {
+  font-weight: bold;
+}

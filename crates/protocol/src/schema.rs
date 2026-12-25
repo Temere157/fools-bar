@@ -5,6 +5,8 @@
 //! A session's document holds the list of its messages, and once it has chosen them, its agents.
 //! A reply from a reasoning model also holds the model's thinking, kept apart from its text so clients can show it differently and it isn't sent back to the model.
 //! Every message records its author, the user, an agent or the system, and may be addressed to one participant, so only that participant is handed it.
+//! A reply may make tool calls, each with the id the model gave it, the tool's name and its arguments as the JSON text the model wrote.
+//! Each call's result is a message of its own, by the system and addressed to the agent that made the call, holding the tool's details: a JSON value of the tool's own shape, from which both what the model is handed and what clients show are rendered.
 //! Every message also holds its metadata: for a user's message, which client sent it and when the server first saw it, and for a reply, which model wrote it and what the provider reported about generating it.
 //!
 //! Each side writes only some fields, so the CRDT's merge never has to pick between two meanings: clients create sessions, choose their agents and post user messages, and the server writes the catalogue, replies and statuses.
@@ -14,6 +16,7 @@ use std::fmt;
 
 use automerge::transaction::Transactable;
 use automerge::{ActorId, Automerge, ObjId, ObjType, ROOT, ReadDoc, ScalarValue, Value};
+use serde_json::Value as Json;
 
 use crate::{DocId, SessionId};
 
@@ -364,7 +367,56 @@ pub struct Message {
     /// Milliseconds since the Unix epoch.
     pub created: i64,
     pub metadata: Metadata,
+    /// The tools a reply asked to call, in the order the model made the calls.
+    pub calls: Vec<ToolCall>,
+    /// What a tool call came to, if this message is a call's result.
+    pub result: Option<ToolResult>,
 }
+
+/// A tool call a reply makes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToolCall {
+    /// The id the model gave the call, unique within the session, which its result names.
+    pub id: String,
+    /// The tool's name.
+    pub name: String,
+    /// The arguments as the JSON text the model wrote, which is partial while the reply streams.
+    pub arguments: String,
+}
+
+impl ToolCall {
+    /// The arguments, if they're complete and valid JSON.
+    pub fn parsed_arguments(&self) -> Option<Json> {
+        let arguments = self.arguments.trim();
+        if arguments.is_empty() {
+            return Some(Json::Object(Default::default()));
+        }
+        serde_json::from_str(arguments).ok()
+    }
+}
+
+/// The result of a tool call: the message holding it is by the system and addressed to the agent that made the call.
+///
+/// While the tool runs, the message is marked streaming, and its details may already hold progress; a crash leaves it so, and the server then runs the call again if its tool is idempotent, or marks it interrupted.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ToolResult {
+    /// The id of the call it answers.
+    pub call: String,
+    /// The tool's name, as the call gave it.
+    pub tool: String,
+    /// Everything the tool has to say, in its own shape, or null if it has said nothing yet.
+    pub details: Json,
+    /// Whether the tool failed, in which case the details say why.
+    pub failed: bool,
+}
+
+/// The author the server writes tool results as.
+pub fn tools_author() -> Author {
+    Author::System(TOOLS_SOURCE.to_owned())
+}
+
+/// The part of the server that writes tool results, as their author names it.
+pub const TOOLS_SOURCE: &str = "tools";
 
 /// What is known about where a message came from.
 ///
@@ -441,7 +493,7 @@ impl Report {
 }
 
 impl Metadata {
-    /// A line for clients to show under a finished reply: the model, how many tokens it generated and how fast, and why it stopped if not because it was done.
+    /// A line for clients to show under a finished reply: the model, how many tokens it generated and how fast, and why it stopped if not because it was done or called tools.
     ///
     /// Empty if nothing is known.
     pub fn summary(&self) -> String {
@@ -456,7 +508,8 @@ impl Metadata {
             report
                 .finish_reason
                 .as_deref()
-                .filter(|r| *r != "stop")
+                // A reply that calls tools has stopped to wait for them, as it should.
+                .filter(|r| !matches!(*r, "stop" | "tool_calls"))
                 .map(|r| match r {
                     "length" => "hit the length limit".to_owned(),
                     r => format!("stopped: {r}"),
@@ -514,6 +567,8 @@ impl Session {
                     status: MessageStatus::parse(&get_string(doc, &obj, "status")?)?,
                     created: get_i64(doc, &obj, "created").unwrap_or_default(),
                     metadata: Metadata::read(doc, &obj),
+                    calls: read_calls(doc, &obj),
+                    result: read_result(doc, &obj),
                 })
             })
             .collect();
@@ -537,14 +592,34 @@ impl Session {
 
     /// What `agent` has left to do in this session.
     ///
-    /// It needs to reply when any message it can see, by anyone else, follows its own last one.
+    /// It needs to reply when any message it can see, by anyone else, follows its own last one, except that a reply's tool calls are all answered first.
     pub fn pending(&self, agent: &Author) -> Option<Pending> {
         let last = self.messages.iter().rev().find(|m| m.visible_to(agent))?;
-        match (&last.author == agent, last.status) {
-            (false, _) => Some(Pending::Reply),
-            (true, MessageStatus::Streaming) => Some(Pending::Unfinished(last.id.clone())),
-            (true, _) => None,
+        if &last.author == agent && last.status == MessageStatus::Streaming {
+            return Some(Pending::Unfinished(last.id.clone()));
         }
+        let reply = self
+            .messages
+            .iter()
+            .rev()
+            .find(|m| &m.author == agent && m.status != MessageStatus::Interrupted);
+        if let Some(reply) = reply
+            && reply.status == MessageStatus::Complete
+            && reply.calls.iter().any(|call| {
+                self.result(&call.id)
+                    .is_none_or(|r| r.status == MessageStatus::Streaming)
+            })
+        {
+            return Some(Pending::Calls(reply.id.clone()));
+        }
+        (&last.author != agent).then_some(Pending::Reply)
+    }
+
+    /// The message holding the result of the call `call`, if there is one yet.
+    pub fn result(&self, call: &str) -> Option<&Message> {
+        self.messages
+            .iter()
+            .find(|m| m.result.as_ref().is_some_and(|r| r.call == call))
     }
 }
 
@@ -567,6 +642,8 @@ pub enum Pending {
     Reply,
     /// The agent's last message is a reply still marked as streaming.
     Unfinished(String),
+    /// The agent's last reply made tool calls that haven't all finished.
+    Calls(String),
 }
 
 fn messages_obj(tx: &impl ReadDoc) -> ObjId {
@@ -834,6 +911,220 @@ pub fn set_message_status(tx: &mut impl Transactable, id: &str, status: MessageS
     };
     tx.put(&msg, "status", status.as_str())
         .expect("message is a map");
+    true
+}
+
+fn read_calls(doc: &impl ReadDoc, msg: &ObjId) -> Vec<ToolCall> {
+    let Some(list) = get_obj(doc, msg, "calls") else {
+        return Vec::new();
+    };
+    doc.list_range(&list, ..)
+        .filter_map(|item| {
+            let obj = item.id();
+            Some(ToolCall {
+                id: get_string(doc, &obj, "id")?,
+                name: get_string(doc, &obj, "name")?,
+                arguments: get_text(doc, &obj, "arguments").unwrap_or_default(),
+            })
+        })
+        .collect()
+}
+
+fn read_result(doc: &impl ReadDoc, msg: &ObjId) -> Option<ToolResult> {
+    let obj = get_obj(doc, msg, "result")?;
+    Some(ToolResult {
+        call: get_string(doc, &obj, "call")?,
+        tool: get_string(doc, &obj, "tool")?,
+        details: read_json(doc, &obj, "details"),
+        failed: get_scalar(doc, &obj, "failed")
+            .and_then(|v| match v {
+                ScalarValue::Boolean(b) => Some(b),
+                _ => None,
+            })
+            .unwrap_or(false),
+    })
+}
+
+/// Reads the JSON value at `prop` of `obj`, or null if there's none.
+fn read_json(doc: &impl ReadDoc, obj: &ObjId, prop: impl Into<automerge::Prop>) -> Json {
+    let Some((value, id)) = doc.get(obj, prop).ok().flatten() else {
+        return Json::Null;
+    };
+    match value {
+        Value::Object(ObjType::Map | ObjType::Table) => Json::Object(
+            doc.keys(&id)
+                .map(|key| {
+                    let value = read_json(doc, &id, key.as_str());
+                    (key, value)
+                })
+                .collect(),
+        ),
+        Value::Object(ObjType::List) => Json::Array(
+            (0..doc.length(&id))
+                .map(|at| read_json(doc, &id, at))
+                .collect(),
+        ),
+        Value::Object(ObjType::Text) => Json::String(doc.text(&id).unwrap_or_default()),
+        Value::Scalar(scalar) => match scalar.as_ref() {
+            ScalarValue::Str(s) => Json::String(s.to_string()),
+            ScalarValue::Int(n) | ScalarValue::Timestamp(n) => Json::from(*n),
+            ScalarValue::Uint(n) => Json::from(*n),
+            ScalarValue::F64(n) => {
+                serde_json::Number::from_f64(*n).map_or(Json::Null, Json::Number)
+            }
+            ScalarValue::Boolean(b) => Json::Bool(*b),
+            _ => Json::Null,
+        },
+    }
+}
+
+/// Puts `json` into `obj` at `key` as the document's own maps, lists and scalars.
+fn put_json(tx: &mut impl Transactable, obj: &ObjId, key: &str, json: &Json) {
+    match json {
+        Json::Object(map) => {
+            let child = tx.put_object(obj, key, ObjType::Map).expect("obj is a map");
+            for (key, value) in map {
+                put_json(tx, &child, key, value);
+            }
+        }
+        Json::Array(items) => {
+            let child = tx
+                .put_object(obj, key, ObjType::List)
+                .expect("obj is a map");
+            for (at, value) in items.iter().enumerate() {
+                insert_json(tx, &child, at, value);
+            }
+        }
+        scalar => {
+            tx.put(obj, key, json_scalar(scalar)).expect("obj is a map");
+        }
+    }
+}
+
+fn insert_json(tx: &mut impl Transactable, list: &ObjId, at: usize, json: &Json) {
+    match json {
+        Json::Object(map) => {
+            let child = tx
+                .insert_object(list, at, ObjType::Map)
+                .expect("list is a list");
+            for (key, value) in map {
+                put_json(tx, &child, key, value);
+            }
+        }
+        Json::Array(items) => {
+            let child = tx
+                .insert_object(list, at, ObjType::List)
+                .expect("list is a list");
+            for (at, value) in items.iter().enumerate() {
+                insert_json(tx, &child, at, value);
+            }
+        }
+        scalar => {
+            tx.insert(list, at, json_scalar(scalar))
+                .expect("list is a list");
+        }
+    }
+}
+
+fn json_scalar(json: &Json) -> ScalarValue {
+    match json {
+        Json::Bool(b) => ScalarValue::Boolean(*b),
+        Json::Number(n) => n
+            .as_i64()
+            .map(ScalarValue::Int)
+            .or_else(|| n.as_u64().map(ScalarValue::Uint))
+            .unwrap_or_else(|| ScalarValue::F64(n.as_f64().unwrap_or(0.0))),
+        Json::String(s) => ScalarValue::Str(s.as_str().into()),
+        Json::Null | Json::Object(_) | Json::Array(_) => ScalarValue::Null,
+    }
+}
+
+/// Adds a tool call to a reply, with no arguments yet, returning whether the message exists.
+pub fn push_call(tx: &mut impl Transactable, message: &str, id: &str, name: &str) -> bool {
+    let Some(msg) = find_message(tx, message) else {
+        return false;
+    };
+    let list = match get_obj(tx, &msg, "calls") {
+        Some(list) => list,
+        None => tx
+            .put_object(&msg, "calls", ObjType::List)
+            .expect("message is a map"),
+    };
+    let at = tx.length(&list);
+    let call = tx
+        .insert_object(&list, at, ObjType::Map)
+        .expect("calls is a list");
+    tx.put(&call, "id", id).expect("call is a map");
+    tx.put(&call, "name", name).expect("call is a map");
+    tx.put_object(&call, "arguments", ObjType::Text)
+        .expect("call is a map");
+    true
+}
+
+/// Appends to the arguments of a reply's last call, returning whether there is one.
+pub fn append_call_arguments(tx: &mut impl Transactable, message: &str, text: &str) -> bool {
+    let Some(list) = find_message(tx, message).and_then(|msg| get_obj(tx, &msg, "calls")) else {
+        return false;
+    };
+    let Some(at) = tx.length(&list).checked_sub(1) else {
+        return false;
+    };
+    let Some(arguments) = (match tx.get(&list, at).ok().flatten() {
+        Some((Value::Object(_), call)) => get_obj(tx, &call, "arguments"),
+        _ => None,
+    }) else {
+        return false;
+    };
+    let end = tx.length(&arguments);
+    tx.splice_text(&arguments, end, 0, text)
+        .expect("arguments is a text object");
+    true
+}
+
+/// Removes a reply's tool calls, returning whether the message exists.
+pub fn clear_calls(tx: &mut impl Transactable, message: &str) -> bool {
+    let Some(msg) = find_message(tx, message) else {
+        return false;
+    };
+    if get_obj(tx, &msg, "calls").is_some() {
+        tx.delete(&msg, "calls").expect("message is a map");
+    }
+    true
+}
+
+/// Starts the result of the call `call` to `tool`, addressed to `agent`, marked streaming until the tool finishes.
+pub fn push_result(
+    tx: &mut impl Transactable,
+    id: &str,
+    agent: &Author,
+    call: &str,
+    tool: &str,
+    created: i64,
+) {
+    push_message(
+        tx,
+        id,
+        &tools_author(),
+        "",
+        MessageStatus::Streaming,
+        created,
+    );
+    set_recipient(tx, id, agent);
+    let msg = find_message(tx, id).expect("it was just pushed");
+    let result = tx
+        .put_object(&msg, "result", ObjType::Map)
+        .expect("message is a map");
+    tx.put(&result, "call", call).expect("result is a map");
+    tx.put(&result, "tool", tool).expect("result is a map");
+}
+
+/// Replaces a result's details, and whether the tool failed, returning whether the message holds a result.
+pub fn set_result(tx: &mut impl Transactable, id: &str, details: &Json, failed: bool) -> bool {
+    let Some(result) = find_message(tx, id).and_then(|msg| get_obj(tx, &msg, "result")) else {
+        return false;
+    };
+    put_json(tx, &result, "details", details);
+    tx.put(&result, "failed", failed).expect("result is a map");
     true
 }
 

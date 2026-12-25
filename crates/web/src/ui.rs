@@ -4,6 +4,8 @@ use fools_bar_protocol::SessionId;
 use fools_bar_protocol::schema::{
     Author, DEFAULT_AGENT, MessageStatus, Metadata, Names, Session, SessionStatus,
 };
+use fools_bar_tools::State;
+use fools_bar_tools::styled::Line;
 use leptos::prelude::*;
 
 use crate::Client;
@@ -152,10 +154,17 @@ pub fn SessionView(id: SessionId) -> impl IntoView {
                 .unwrap_or_default()
         })
     });
+    // Results are shown with the calls they answer, not as messages of their own.
     let message_ids = Memo::new(move |_| {
         session.with(|s| {
             s.as_ref()
-                .map(|s| s.messages.iter().map(|m| m.id.clone()).collect::<Vec<_>>())
+                .map(|s| {
+                    s.messages
+                        .iter()
+                        .filter(|m| m.result.is_none())
+                        .map(|m| m.id.clone())
+                        .collect::<Vec<_>>()
+                })
                 .unwrap_or_default()
         })
     });
@@ -200,13 +209,23 @@ fn MessageRow(
     names: Memo<Names>,
     message_id: String,
 ) -> impl IntoView {
-    let message = Memo::new(move |_| {
-        session.with(|s| {
-            s.as_ref()?
-                .messages
-                .iter()
-                .find(|m| m.id == message_id)
-                .cloned()
+    let message = Memo::new({
+        let message_id = message_id.clone();
+        move |_| {
+            session.with(|s| {
+                s.as_ref()?
+                    .messages
+                    .iter()
+                    .find(|m| m.id == message_id)
+                    .cloned()
+            })
+        }
+    });
+    let call_ids = Memo::new(move |_| {
+        message.with(|m| {
+            m.as_ref()
+                .map(|m| m.calls.iter().map(|c| c.id.clone()).collect::<Vec<_>>())
+                .unwrap_or_default()
         })
     });
     let author = Memo::new(move |_| message.with(|m| m.as_ref().map(|m| m.author.clone())));
@@ -256,12 +275,69 @@ fn MessageRow(
                     </details>
                 </Show>
                 <span class="text">{move || text.get().unwrap_or_default()}</span>
+                <For
+                    each=move || call_ids.get()
+                    key=String::clone
+                    children=move |call_id| view! { <ToolCallView session message_id=message_id.clone() call_id/> }
+                />
                 <Show when=move || !summary().is_empty()>
                     <div class="meta" title=move || metadata.with(details)>{summary}</div>
                 </Show>
             </div>
         </li>
     }
+}
+
+/// A reply's tool call with its result, as its tool's renderer draws it, folded to a summary until clicked.
+#[component]
+fn ToolCallView(
+    session: Memo<Option<Session>>,
+    message_id: String,
+    call_id: String,
+) -> impl IntoView {
+    let expanded = RwSignal::new(false);
+    let lines = Memo::new(move |_| {
+        let expanded = expanded.get();
+        session
+            .with(|s| {
+                let s = s.as_ref()?;
+                let message = s.messages.iter().find(|m| m.id == message_id)?;
+                let call = message.calls.iter().find(|c| c.id == call_id)?;
+                let result = s.result(&call.id);
+                let state = State::of(message.status, result.map(|r| r.status));
+                Some(fools_bar_tools::render(
+                    call,
+                    result.and_then(|r| r.result.as_ref()),
+                    state,
+                    expanded,
+                ))
+            })
+            .unwrap_or_default()
+    });
+    view! {
+        <div
+            class="tool"
+            class:expanded=move || expanded.get()
+            on:click=move |_| expanded.update(|e| *e = !*e)
+        >
+            {move || lines.get().into_iter().map(line_view).collect_view()}
+        </div>
+    }
+}
+
+fn line_view(line: Line) -> impl IntoView {
+    let spans = line
+        .into_iter()
+        .map(|span| {
+            let class = format!(
+                "styled-{}{}",
+                span.style.name(),
+                if span.bold { " bold" } else { "" }
+            );
+            view! { <span class=class>{span.text}</span> }
+        })
+        .collect_view();
+    view! { <div class="tool-line">{spans}</div> }
 }
 
 /// Everything recorded about how a reply was generated, a line each, for the tooltip of its summary.

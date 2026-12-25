@@ -13,6 +13,7 @@ path = "src/main.rs"
 
 [dependencies]
 fools-bar-protocol = { path = "../protocol" }
+fools-bar-tools = { path = "../tools" }
 leptos = "0.8"
 
 # Natively the components are only rendered to HTML, by the tests.

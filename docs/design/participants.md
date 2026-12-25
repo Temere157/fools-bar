@@ -12,7 +12,7 @@ Every message records its author, one of three kinds:
 - The user, the one person the server serves, as the [goals](goals.md) scope it.
   There is only ever one, so it has no name; which client or device a message came from stays in its metadata.
 - An agent, named by its id within the session.
-  An agent is what replies in a session: a model with its own instructions, and later its tools.
+  An agent is what replies in a session: a model with its own instructions and its tools.
   One that lives in another session is named by that session's id and its own together, so its messages can be traced back to it.
 - The system, the server itself, for notices it posts into a session rather than replies to it.
   It names the part of the server that wrote it, so different kinds of notice can be told apart without parsing their text.

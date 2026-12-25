@@ -1,0 +1,65 @@
+---
+source: crates/web/tests/ui.rs
+expression: "harness.render(move || view! { <SessionView id=view_id/> }.into_any())"
+---
+<section class="session">
+<h2>lister</h2>
+<ol class="messages">
+<li class="message user">
+<span class="who">you</span>
+<div class="body">
+<!>
+<!--<() />-->
+<span class="text">/call list_sessions</span>
+<!>
+<!>
+<!--<() />-->
+</div>
+</li>
+<li class="message  assistant">
+<span class="who">default</span>
+<div class="body">
+<!>
+<!--<() />-->
+<span class="text"> </span>
+<div class="tool">
+<div class="tool-line">
+<span class="styled-title bold">list sessions</span>
+<!>
+</div>
+<div class="tool-line">
+<span class="styled-muted">1 session</span>
+<span class="styled-muted"> · </span>
+<span class="styled-success">1 running</span>
+<!>
+</div>
+<!>
+</div>
+<!>
+<div title="Model: default / echo
+Finish reason: tool_calls" class="meta">echo</div>
+</div>
+</li>
+<li class="message  assistant">
+<span class="who">default</span>
+<div class="body">
+<!>
+<!--<() />-->
+<span class="text">- 01010101010101010101010101010101: lister (running, this session)</span>
+<!>
+<div title="Model: default / echo
+Prompt tokens: 8
+Generated tokens: 6
+Prompt time: 1.00 s
+Generation time: 6.00 s
+Speed: 1.0 tokens/s
+Finish reason: stop" class="meta">echo · 6 tokens · 1.0 tok/s</div>
+</div>
+</li>
+<!>
+</ol>
+<form class="post">
+<input type="text" placeholder="Message">
+<button type="submit">Send</button>
+</form>
+</section>

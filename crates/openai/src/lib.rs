@@ -1,6 +1,7 @@
 //! A client for the chat completions API that OpenAI defined and other servers copy, made for llama.cpp's `llama-server`.
 //!
-//! It covers what the server's provider needs and no more: listing the models, and one streamed completion at a time, yielding the reply's text, and a reasoning model's thinking, as they're generated, then what the server reported about the completion.
+//! It covers what the server's provider needs and no more: listing the models, and one streamed completion at a time, yielding the reply's text, a reasoning model's thinking and its tool calls as they're generated, then what the server reported about the completion.
+//! llama.cpp only offers the model tools when started with `--jinja`, and only for models whose chat template handles them.
 //! A conversation may end with an assistant message, which llama.cpp continues in place rather than answering, so a reply cut off partway can be carried on from where it stopped.
 
 use eventsource_stream::Eventsource;
@@ -35,12 +36,72 @@ pub enum Role {
     System,
     User,
     Assistant,
+    /// A tool call's result.
+    Tool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Message {
     pub role: Role,
     pub content: String,
+    /// The calls an assistant's message made.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tool_calls: Vec<ToolCall>,
+    /// The call a tool's message is the result of.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_call_id: Option<String>,
+}
+
+impl Message {
+    /// A message of just text.
+    pub fn text(role: Role, content: impl Into<String>) -> Self {
+        Self {
+            role,
+            content: content.into(),
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+        }
+    }
+}
+
+/// A call an assistant's message made, as it's handed back.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ToolCall {
+    pub id: String,
+    #[serde(rename = "type")]
+    pub kind: FunctionKind,
+    pub function: FunctionCall,
+}
+
+/// The only kind of tool the API has.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FunctionKind {
+    #[default]
+    Function,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct FunctionCall {
+    pub name: String,
+    /// The arguments as the JSON text the model wrote.
+    pub arguments: String,
+}
+
+/// A tool offered to the model.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Tool {
+    #[serde(rename = "type")]
+    pub kind: FunctionKind,
+    pub function: Function,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Function {
+    pub name: String,
+    pub description: String,
+    /// A JSON Schema for the arguments, an object.
+    pub parameters: serde_json::Value,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -52,6 +113,9 @@ pub struct ChatRequest {
     ///
     /// If the last message is the assistant's, llama.cpp continues it, and the stream yields only what follows it.
     pub messages: Vec<Message>,
+    /// The tools the model may call, in the order they're offered.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<Tool>,
 }
 
 #[derive(Clone)]
@@ -153,12 +217,28 @@ impl Client {
                 for choice in chunk.choices {
                     piece.reasoning.extend(choice.delta.reasoning_content);
                     piece.content.extend(choice.delta.content);
+                    piece
+                        .tool_calls
+                        .extend(choice.delta.tool_calls.into_iter().flatten().map(|call| {
+                            CallDelta {
+                                index: call.index,
+                                id: call.id,
+                                name: call.function.as_ref().and_then(|f| f.name.clone()),
+                                arguments: call
+                                    .function
+                                    .and_then(|f| f.arguments)
+                                    .unwrap_or_default(),
+                            }
+                        }));
                     if let Some(reason) = choice.finish_reason {
                         summary.finish_reason = Some(reason);
                         state.finished = true;
                     }
                 }
-                if !piece.reasoning.is_empty() || !piece.content.is_empty() {
+                if !piece.reasoning.is_empty()
+                    || !piece.content.is_empty()
+                    || !piece.tool_calls.is_empty()
+                {
                     return Some((Ok(Update::Piece(piece)), Some(state)));
                 }
             }
@@ -192,6 +272,18 @@ pub struct Piece {
     pub reasoning: String,
     /// More of the reply's text.
     pub content: String,
+    /// More of the reply's tool calls.
+    pub tool_calls: Vec<CallDelta>,
+}
+
+/// More of a tool call: its first delta gives its id and name, and the rest more of its arguments.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CallDelta {
+    /// Which of the reply's calls it's part of, counting from 0.
+    pub index: usize,
+    pub id: Option<String>,
+    pub name: Option<String>,
+    pub arguments: String,
 }
 
 /// What the server said about a finished completion, from the last chunk that said each part.
@@ -203,7 +295,7 @@ pub struct Summary {
     pub model: Option<String>,
     /// Identifies the server's build, which llama.cpp gives as its version and commit.
     pub system_fingerprint: Option<String>,
-    /// Why the model stopped: `stop` when it finished, `length` when it hit the token limit.
+    /// Why the model stopped: `stop` when it finished, `tool_calls` when it called tools, `length` when it hit the token limit.
     pub finish_reason: Option<String>,
     pub usage: Option<Usage>,
     /// llama.cpp's own measure of how long the completion took, which servers other than llama.cpp don't send.
@@ -300,4 +392,19 @@ struct Delta {
     content: Option<String>,
     /// A reasoning model's thinking, as llama.cpp sends it when its `--reasoning-format` is left at the default.
     reasoning_content: Option<String>,
+    tool_calls: Option<Vec<ToolCallDelta>>,
+}
+
+#[derive(Deserialize)]
+struct ToolCallDelta {
+    #[serde(default)]
+    index: usize,
+    id: Option<String>,
+    function: Option<FunctionDelta>,
+}
+
+#[derive(Deserialize)]
+struct FunctionDelta {
+    name: Option<String>,
+    arguments: Option<String>,
 }

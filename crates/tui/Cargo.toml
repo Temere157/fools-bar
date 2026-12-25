@@ -16,6 +16,7 @@ anyhow = "1"
 clap = { version = "4", features = ["derive", "env"] }
 crossterm = { version = "0.29", features = ["event-stream"] }
 fools-bar-protocol = { path = "../protocol", features = ["tokio"] }
+fools-bar-tools = { path = "../tools" }
 futures = "0.3"
 ratatui = { version = "0.30", features = ["unstable-rendered-line-info"] }
 tokio = { version = "1", features = ["macros", "rt", "time"] }

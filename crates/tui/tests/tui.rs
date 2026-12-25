@@ -325,6 +325,39 @@ async fn shows_a_reply_s_reasoning_folded_until_tab() {
     shutdown.cancel();
 }
 
+#[tokio::test(start_paused = true)]
+async fn shows_tool_calls_folded_until_tab() {
+    let dir = tempfile::tempdir().unwrap();
+    let agents = dir.path().join("agents");
+    std::fs::create_dir(&agents).unwrap();
+    std::fs::write(
+        agents.join("default.md"),
+        "---\ntools: [list_sessions]\n---\n",
+    )
+    .unwrap();
+    let (socket, shutdown) = start_server_with_agents(dir.path(), false, Some(agents));
+    let mut harness = Harness::connect(&socket).await;
+
+    harness.keys("n").await;
+    harness.keys("lister").await;
+    harness.key(KeyCode::Enter).await;
+    harness.keys("/call list_sessions").await;
+    harness.key(KeyCode::Enter).await;
+    let doc = DocId::Session(SessionId::from_bytes([1; 16]));
+    harness
+        .pump_until(|r| {
+            let session = Session::read(r.doc(&doc)?).ok()?;
+            let last = session.messages.last()?;
+            (session.messages.len() == 4 && last.status == MessageStatus::Complete).then_some(())
+        })
+        .await;
+    insta::assert_snapshot!("tool_call", harness.screen());
+
+    harness.key(KeyCode::Tab).await;
+    insta::assert_snapshot!("tool_call_unfolded", harness.screen());
+    shutdown.cancel();
+}
+
 #[test]
 fn shows_when_disconnected() {
     let app = app();
