@@ -129,11 +129,59 @@ Local storage was chosen over IndexedDB for its synchronous API, which lets the 
 Its components are tested by rendering them to HTML in native tests, against a real server.
 A browser test also runs the built bundle in headless Chromium against the packaged server, and kills the server partway through a reply to check that the page reconnects and the reply finishes, then kills it again to check that the page reopens offline with the session it stored.
 
+## Telling servers apart
+
+Every document starts from the same first change on every replica, so any two copies of a document merge, whichever servers they came from.
+That's what lets a copy created offline merge into the server's, but it means nothing in the documents can tell a client it's talking to a different server than the one its copies came from.
+If a server's state is wiped, or the proxy comes to serve another instance at the same address, the web UI's stored copies would merge into the new state and bring back the old sessions, and the terminal client's copies held across a reconnect would do the same.
+
+So the server's state will have an identity: a random id, made up when the state is first created and kept with the documents, so wiping them wipes it too.
+A server restored from a backup keeps its id, which is right, since its documents share the copies' history.
+A server whose state is copied to make a second instance would share the id too, and should be given a new one when that's done.
+
+The server will name itself as the first message on every sync connection, before anything else is sent either way, and a client will send nothing until it has heard it.
+A client then carries on as now if the id is the one its copies came from, and otherwise sets its copies aside and starts afresh, as if it had never seen any server, so nothing from the old state reaches the new one.
+
+The web UI will store its copies under the id of the server they came from, as well as the page's path, and remember which server it last reached so it can show that one's copies while offline.
+Copies of other servers are left where they are rather than deleted, so a message posted offline to a server that turns out to be gone is still there if that server comes back, such as when the proxy was briefly pointed elsewhere.
+They're never shown, and are the first removed when a copy doesn't fit, oldest server first, so they don't crowd out the copies in use.
+Copies stored before servers had ids are taken to belong to the first server the page reaches, which is what they'd merge into today.
+
+The terminal client stores nothing, but it keeps the server's id for as long as it runs, and drops its copies if a reconnect reaches a different server.
+
+The other places the id could travel were turned down:
+
+- A field in the index: every server's index starts from the same first change, so a stored index and a wiped server's would merge, and the client would have sent its copy before it could read which id the server holds.
+- The page, or a request of its own: the service worker serves a cached page while offline, and a server can be swapped between that request and the socket opening; the browser's WebSocket API can't read the response's headers either, so the socket itself has to carry it.
+- An id derived from the documents: a freshly created server has none to derive it from.
+
+The id is checked by the clients, not the server, since a client is the one holding copies and deciding what to send.
+The same first message will carry the server's versions, so a client finds out it can't talk to a server before it has sent or merged anything:
+
+- The protocol version, of the messages on the connection, which a client must match exactly.
+- The schema version the server writes documents with, which a client must know, since it would otherwise refuse each document only once it was open.
+
+The first message's encoding will be kept readable by every later version, at least as far as its versions, so a client can always tell why it can't go on rather than failing to read it.
+Clients from before the first message existed can't read it at all, and fail the once.
+
+What a client does about a mismatch depends on where it came from:
+
+- The web UI was served by the server, so a mismatch means its bundle is out of date, which happens when a page is left open while the server is upgraded, since the service worker only fetches the bundle when the page loads.
+  It stores its copies and reloads, which brings the server's bundle.
+  A page that reloads and still doesn't match, such as one cached by a proxy, says so rather than reloading again.
+- The terminal client says whether it or the server is the older and needs updating, and stops rather than reconnecting.
+
+A version that is newer but still readable, such as a schema that only added optional fields, will be handled when the first such change comes; until then any difference is a mismatch.
+
+The feature tests will connect a client, create a session, replace the server with one with fresh state on the same socket, reconnect, and check the session reaches neither the new server nor the client's view, and that reconnecting to the first server instead finds it.
+The web UI's component tests will check a page with copies from another server shows none of them, and the browser test will wipe the server's state before restarting it and check the page doesn't bring the old session back.
+The feature tests will also connect a client expecting other versions and check it stops before sending anything, and the component tests a page whose bundle is out of date reloading once.
+
 ## Still to do
 
 - Deleting sessions: nothing removes a session from the index, or a document from disk, yet.
 - Showing models: the configuration can set up several providers, each offering several models, and an agent's template chooses one, but clients only see the model each template uses, not the lists on offer.
 - Showing failures: a reply that keeps failing, such as one the model's server refuses outright, is retried forever, and the reason is only logged; clients see the session running with no progress.
-- Telling servers apart: the web UI stores its copies by the page's address, so if a different server's state comes to be served there, such as after its state is wiped, the stored copies merge into it and bring back the old sessions; the server's state wants an identity the stored copies are checked against.
+- Telling servers apart, as [above](#telling-servers-apart) plans, so a wiped server doesn't get its old sessions back from the web UI's stored copies.
 - Schema migrations: documents carry a version, and a build refuses documents newer than it knows, but nothing migrates them.
 - The server saves to disk while holding a document's lock, on the async runtime's threads; that's fine for one user, but would want moving off the runtime if it shows up.
