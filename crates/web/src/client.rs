@@ -3,6 +3,9 @@
 use fools_bar_protocol::schema::{
     self, Author, Catalogue, DEFAULT_AGENT, Index, Instance, MessageStatus, Session,
 };
+use std::collections::BTreeMap;
+
+use automerge::ChangeHash;
 use fools_bar_protocol::wire::ServerMessage;
 use fools_bar_protocol::{DocId, Replica, SessionId};
 use leptos::prelude::*;
@@ -16,6 +19,14 @@ pub struct Sources {
     pub now_ms: Box<dyn Fn() -> i64>,
     /// The browser's user agent, recorded on the messages it sends.
     pub user_agent: Option<String>,
+    /// Where copies of the documents are kept between visits, so the UI can show them while it can't reach the server.
+    pub storage: Option<Box<dyn Storage>>,
+}
+
+/// Keeps saved copies of documents, as the browser's local storage does.
+pub trait Storage {
+    fn load(&self, id: &DocId) -> Option<Vec<u8>>;
+    fn store(&self, id: &DocId, saved: &[u8]);
 }
 
 impl Sources {
@@ -25,6 +36,8 @@ impl Sources {
             session_id: Box::new(SessionId::random),
             now_ms: Box::new(|| js_sys::Date::now() as i64),
             user_agent: web_sys::window().and_then(|w| w.navigator().user_agent().ok()),
+            storage: crate::storage::LocalStorage::new()
+                .map(|s| Box::new(s) as Box<dyn crate::Storage>),
         }
     }
 }
@@ -34,6 +47,47 @@ struct Inner {
     sources: Sources,
     /// Sends what the replica has queued, once connected.
     flush: Box<dyn Fn(&mut Replica)>,
+    /// The heads of each document when it was last stored, so unchanged ones aren't stored again.
+    stored: BTreeMap<DocId, Vec<ChangeHash>>,
+}
+
+impl Inner {
+    /// Opens a document from its stored copy if there is one.
+    fn open(&mut self, id: DocId) {
+        if self.replica.is_open(&id) {
+            return;
+        }
+        match self.sources.storage.as_ref().and_then(|s| s.load(&id)) {
+            Some(saved) => {
+                self.replica.open_saved(id.clone(), &saved);
+                if let Some(doc) = self.replica.doc(&id) {
+                    self.stored.insert(id, doc.get_heads());
+                }
+            }
+            None => self.replica.open(id),
+        }
+    }
+
+    /// Stores the open documents that changed since they were last stored.
+    fn store(&mut self) {
+        let Some(storage) = &self.sources.storage else {
+            return;
+        };
+        for id in self.replica.open_docs() {
+            // An empty copy waiting on the server, kept, would be taken for a whole one on the next visit.
+            if !self.replica.loaded(id) {
+                continue;
+            }
+            let Some(doc) = self.replica.doc(id) else {
+                continue;
+            };
+            let heads = doc.get_heads();
+            if self.stored.get(id) != Some(&heads) {
+                storage.store(id, &doc.save());
+                self.stored.insert(id.clone(), heads);
+            }
+        }
+    }
 }
 
 /// A handle to the replica, shared through context; reading through it subscribes to changes.
@@ -47,15 +101,16 @@ pub struct Client {
 
 impl Client {
     pub fn new(sources: Sources) -> Self {
-        let mut replica = Replica::new();
-        replica.open(DocId::Index);
-        replica.open(DocId::Agents);
+        let mut inner = Inner {
+            replica: Replica::new(),
+            sources,
+            flush: Box::new(|_| {}),
+            stored: BTreeMap::new(),
+        };
+        inner.open(DocId::Index);
+        inner.open(DocId::Agents);
         Self {
-            inner: StoredValue::new_local(Inner {
-                replica,
-                sources,
-                flush: Box::new(|_| {}),
-            }),
+            inner: StoredValue::new_local(inner),
             version: RwSignal::new(0),
             connected: RwSignal::new(false),
         }
@@ -69,10 +124,14 @@ impl Client {
 
     /// Changes the replica and sends what that queued.
     pub fn update<R>(&self, f: impl FnOnce(&mut Replica) -> R) -> R {
+        self.update_inner(|inner| f(&mut inner.replica))
+    }
+
+    fn update_inner<R>(&self, f: impl FnOnce(&mut Inner) -> R) -> R {
         let result = self
             .inner
             .try_update_value(|inner| {
-                let result = f(&mut inner.replica);
+                let result = f(inner);
                 (inner.flush)(&mut inner.replica);
                 result
             })
@@ -118,11 +177,22 @@ impl Client {
     }
 
     pub fn open(&self, id: &SessionId) {
-        self.update(|r| r.open(DocId::Session(id.clone())));
+        self.update_inner(|inner| inner.open(DocId::Session(id.clone())));
     }
 
+    /// Closes a session, storing it first so it can be read again while the server can't be reached.
     pub fn close(&self, id: &SessionId) {
-        self.update(|r| r.close(&DocId::Session(id.clone())));
+        self.update_inner(|inner| {
+            inner.store();
+            let doc = DocId::Session(id.clone());
+            inner.replica.close(&doc);
+            inner.stored.remove(&doc);
+        });
+    }
+
+    /// Stores the open documents that changed since they were last stored.
+    pub fn store(&self) {
+        self.inner.update_value(Inner::store);
     }
 
     /// Creates a session whose agent is an instance of `template`.
@@ -134,7 +204,7 @@ impl Client {
         self.update(|r| {
             r.change(&DocId::Index, |tx| schema::add_session(tx, &id, title, now));
             let doc = DocId::Session(id.clone());
-            r.open(doc.clone());
+            r.create(doc.clone());
             // A session without a list of agents has just the default, so it needs none.
             if template != DEFAULT_AGENT {
                 let agent = Instance {

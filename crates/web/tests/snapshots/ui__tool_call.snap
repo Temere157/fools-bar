@@ -3,7 +3,10 @@ source: crates/web/tests/ui.rs
 expression: "harness.render(move || view! { <SessionView id=view_id/> }.into_any())"
 ---
 <section class="session">
+<header>
+<!>
 <h2>lister</h2>
+</header>
 <ol class="messages">
 <li class="message user">
 <span class="who">you</span>
@@ -12,6 +15,8 @@ expression: "harness.render(move || view! { <SessionView id=view_id/> }.into_any
 <!--<() />-->
 <span class="text">/call list_sessions</span>
 <!>
+<!>
+<!--<() />-->
 <!>
 <!--<() />-->
 </div>
@@ -36,6 +41,8 @@ expression: "harness.render(move || view! { <SessionView id=view_id/> }.into_any
 <!>
 </div>
 <!>
+<!>
+<!--<() />-->
 <div title="Model: default / echo
 Finish reason: tool_calls" class="meta">echo</div>
 </div>
@@ -47,6 +54,8 @@ Finish reason: tool_calls" class="meta">echo</div>
 <!--<() />-->
 <span class="text">- 01010101010101010101010101010101: lister (running, this session)</span>
 <!>
+<!>
+<!--<() />-->
 <div title="Model: default / echo
 Prompt tokens: 8
 Generated tokens: 6

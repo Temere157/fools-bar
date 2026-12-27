@@ -1176,6 +1176,7 @@ dependencies = [
 name = "fools-bar-web"
 version = "0.1.0"
 dependencies = [
+ "automerge",
  "console_error_panic_hook",
  "fools-bar-protocol",
  "fools-bar-server",

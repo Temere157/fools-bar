@@ -1,5 +1,5 @@
 # Drives the web UI in headless Chromium against the packaged server, run under socket activation.
-# It covers what the native tests can't: the WebAssembly bundle, the page, and the browser's WebSocket, including reconnecting after the server is killed mid-reply.
+# It covers what the native tests can't: the WebAssembly bundle, the page, and the browser's WebSocket, including reconnecting after the server is killed mid-reply, and opening the page again from the service worker once it's gone.
 import os
 import signal
 import socket
@@ -81,6 +81,20 @@ try:
 
     replies = [e.text for e in driver.find_elements(By.CSS_SELECTOR, ".message.assistant .text")]
     assert replies == ["one two three four five six"], replies
+
+    # With the server gone, the page still opens from the service worker's copy, showing the session as last stored.
+    driver.execute_async_script("navigator.serviceWorker.ready.then(() => arguments[0]())")
+    server.send_signal(signal.SIGKILL)
+    server.wait()
+    driver.refresh()
+    wait.until(lambda _: text_of(".sessions li") == "browser")
+    find(".sessions li").click()
+    wait.until(lambda _: text_of(".message.assistant .text") == "one two three four five six")
+    assert text_of(".status") == "disconnected"
+
+    # Going back leaves the session for the list rather than leaving the page.
+    driver.back()
+    wait.until(lambda _: text_of(".placeholder") == "Pick a session or start one.")
     print("browser test passed")
 except Exception:
     print(driver.page_source, file=sys.stderr)
