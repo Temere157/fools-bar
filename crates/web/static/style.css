@@ -94,6 +94,16 @@ h2 {
   min-height: 0;
 }
 
+.repositories {
+  list-style: none;
+  margin: 0 0 0.5rem;
+  padding: 0;
+}
+
+.repositories .state {
+  color: var(--muted);
+}
+
 .messages {
   flex: 1;
   overflow-y: auto;

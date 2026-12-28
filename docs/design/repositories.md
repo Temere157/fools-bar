@@ -55,6 +55,8 @@ A sandbox has no network, so a URL an agent chooses for the server to fetch is a
 So an agent can only add public repositories on hosts in a list, defaulting to the large forges such as GitHub, GitLab and Codeberg, where a fetch of a path nobody owns tells nobody anything; the configuration can change the list.
 A repository on any other host needs the user's approval like a private one, and a URL the user adds from a client needs none.
 
+Until credentials and approvals exist, the server fetches only `https://` URLs, and `file://` ones for repositories on the machine, which only a client can add.
+
 ## Mirrors
 
 The server keeps a bare mirror of each repository in its state, one for each URL, shared by every session that lists it, and fetches into it from the external repository.
@@ -62,18 +64,19 @@ Everything else here reads from or writes to the mirror, so the external reposit
 A session only gets commits from a private repository's mirror once its own fetch has been approved, so sharing the mirror doesn't share the approval.
 
 The server runs git on its mirrors with a configuration of its own: no system or user configuration, no hooks, and objects checked on every fetch.
-A mirror is fetched when a repository is added to a session whose sandbox exists, when a sandbox that lists it is created, and when newer commits are asked for, so a repository nobody is working on isn't fetched on a timer.
+A mirror is fetched when a session's repository is cloned in, and when newer commits are asked for, so a repository nobody is working on isn't fetched on a timer.
 
 ## A session's repositories
 
 Listing a repository costs nothing until the sandbox exists.
 On the sandbox's first command, the server fetches the mirror and clones each listed repository into a directory named for it at the top of the workspace, such as `/workspace/fools-bar`, so paths in a conversation mean the same in any session working on that repository.
-A repository added after the sandbox exists is cloned in once it's added, or approved if it needs that.
+A repository added after the sandbox exists is cloned in by the next command, once it's approved if it needs that.
+One that can't be cloned records why in the session, for the user to see, and isn't tried again until it's added again, so a bad URL doesn't slow every command.
 Two repositories with the same name get a suffix, as a second agent from the same template does.
 
 ### Cloning in
 
-The server writes a [git bundle](https://git-scm.com/docs/git-bundle) of the starting branch from the mirror, hands it to a sandboxed `git clone` on its standard input, and records the commit it cloned as the session's base for that repository.
+The server writes a [git bundle](https://git-scm.com/docs/git-bundle) of the starting branch from the mirror, hands it to a sandboxed git on its standard input to clone from, and records the commit it cloned as the session's base for that repository.
 A bundle holds only objects and refs, so nothing of the mirror's configuration or of other sessions' commits goes in with it.
 Mounting the mirror into the sandbox was turned down, since it holds every session's pulled commits.
 
@@ -84,22 +87,26 @@ Merging or rebasing onto them is left to the agent, as it would be for a person.
 ### Authorship
 
 Each agent commits as itself.
-The server sets the author and committer for every command an agent runs, through git's environment variables, to the agent's id within its session, as [participants](participants.md#agents-and-their-ids) names them, so commits in a shared clone can be told apart.
+The server sets the author and committer for every command an agent runs, through git's environment variables, from templates in the configuration filled in with the agent's id within its session, as [participants](participants.md#agents-and-their-ids) names them, and the session's, so commits in a shared clone can be told apart.
+By default the name is the agent's id and the address is under a reserved domain naming the session; a template can put them under the machine user's address instead, so a forge credits the commits to it.
+Templates for trailers, such as one naming the session, are added to every commit by a hook defined in git's configuration through the command's environment, which runs beside the repository's own hooks rather than replacing them.
 That's a convenience, not proof: anything in the sandbox can write any author it likes.
 What can be trusted is which session a commit was pulled out of, which the server records, below.
 
 ## Pulling commits out
 
 To pull commits out, a sandboxed `git bundle create` writes the branches wanted to its standard output, holding only the commits after the base.
-The server takes that output as bytes, under a size limit, and fetches from it into the mirror, with git checking every object, and only into refs of the session's own, `refs/sessions/<session>/<branch>`, never the mirror's own branches.
+The server takes that output as bytes, under a size limit, and fetches from it into the mirror, with git checking every object, and only the branch asked for, into a ref of the session's own, never the mirror's own branches.
 Branch names are checked as git would check them before they're used in a ref.
 
 Only a pack of objects and a list of refs cross the boundary, and git checks them as it would any fetch from a stranger.
 The server's git runs in the mirror, with the server's configuration, so no hook, filter, attribute or setting the agent wrote runs on the host.
 Running git on the host in the workspace, or reading the workspace's repository from the host, was turned down for that reason: a repository's configuration can name programs to run, and its files can be symbolic links to anywhere.
 
-Commits are pulled out when asked for, either by a tool an agent calls when it has work to hand over, or by the user from a client.
+Commits are pulled out when asked for: for now by the user opening a branch's patch, below, and later also by a tool an agent calls when it has work to hand over.
 Pulling after every command was turned down: most commands don't commit, and an agent's half-finished history isn't worth keeping.
+
+Sessions working on the same repository share its mirror's objects, so a sandbox that knows a commit's id could check whether another session's commit is there, or pull it out as its own; with ids that can't be guessed, that's accepted rather than keeping a mirror for each session.
 
 Commits pulled out are still the agent's work, so nothing on the host checks them out, builds them or evaluates them.
 
@@ -107,7 +114,8 @@ Commits pulled out are still the agent's work, so nothing on the host checks the
 
 ### Patches
 
-The simplest way to see a session's work is a patch: the server serves each branch pulled out of a session as a `.patch` file, the commits after the session's base as `git format-patch` writes them, over the HTTP it already serves clients on.
+The simplest way to see a session's work is a patch: the server serves each branch of a session's repository as a `.patch` file, the commits after the session's base as `git format-patch` writes them, over the HTTP it already serves clients on.
+Opening it pulls the branch out of the sandbox first, so it's always the sandbox's latest, and clients link to the patch of the branch checked out.
 The user can read it in a browser or a client, or apply it to their own checkout with `git am`, and it needs no credential and no write access anywhere.
 It's made by the server's git in the mirror, from objects it has already checked, with its own configuration, so nothing the agent wrote, such as an attribute naming a diff driver, runs on the host.
 It stays available as a view of any branch once pushing exists.
@@ -177,18 +185,13 @@ Everything above goes through the sandbox's one interface, running a command, bu
 
 Each step comes after the [sandbox](sandboxes.md) itself, and lands with its feature tests:
 
-A first cut works with public repositories and needs no credentials:
+A first cut, working with public repositories and needing no credentials, is built: repositories added by URL from a client, cloned in by the next command, and each branch pulled out as a patch.
+What's left:
 
-1. A session's list of repositories, added by URL from a client, public ones only, with the mirrors and cloning in when the sandbox is created.
-2. Pulling commits out into the mirror, started by the user.
-3. Serving each pulled branch as a `.patch`.
-
-Then:
-
-4. Credentials in the configuration, private repositories the user adds from a client, and pushing pulled commits to a fork or to the upstream under the agents' prefix, started by the user.
-5. Activating devshells.
-6. Bringing newer commits into a sandbox.
-7. The tool for agents to add repositories, and approvals for what needs them, once the tools have approvals.
+1. Credentials in the configuration, private repositories the user adds from a client, and pushing pulled commits to a fork or to the upstream under the agents' prefix, started by the user.
+2. Activating devshells.
+3. Bringing newer commits into a sandbox.
+4. The tool for agents to add repositories, and approvals for what needs them, once the tools have approvals.
 
 ## Testing
 
@@ -196,7 +199,7 @@ The external repository in a test is a local bare repository reached by a `file:
 Pulling commits out is tested the way a hostile agent would try it: a sandboxed command writes hooks, a git configuration naming programs, attributes with filters and symbolic links out of the workspace, commits, and is pulled out, and the test checks nothing ran on the host and nothing outside the session's refs changed.
 Adding a repository is tested against a local server that refuses anonymous fetches, checking a private repository waits for approval and an agent can't reach a host outside the list.
 A pulled branch's `.patch` is checked to apply with `git am` onto the base and give the same tree.
-A bundle that's too big, names a ref outside the session's, or holds a corrupt object is turned away whole.
+A bundle that's too big, or holds a corrupt object, is turned away whole, and any refs in it but the branch asked for are left out.
 Devshells are tested with a small flake whose devshell puts a marker on the path, checking it's there for commands in the repository and not outside it, and that a commit changing the flake doesn't change it.
 
 ## Still to do

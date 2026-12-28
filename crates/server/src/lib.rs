@@ -5,6 +5,7 @@
 
 mod agents;
 mod provider;
+mod repositories;
 mod sandbox;
 mod sessions;
 mod store;
@@ -16,9 +17,13 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::Router;
-use axum::extract::{State, WebSocketUpgrade};
-use axum::response::Response;
+use axum::extract::{Path, State, WebSocketUpgrade};
+use axum::http::{StatusCode, header};
+use axum::response::{IntoResponse, Response};
 use axum::routing::get;
+use fools_bar_protocol::DocId;
+use fools_bar_protocol::SessionId;
+use fools_bar_protocol::schema::Index;
 use fools_bar_protocol::wire::SYNC_PATH;
 use tokio::net::{TcpListener, UnixListener};
 use tokio::task::JoinSet;
@@ -29,7 +34,7 @@ pub use provider::{
     ECHO_REASONING, Echo, ModelRef, OpenAi, Part, Piece, Provider, ProviderEntry, Providers,
     Resume, ToolSpec, Turn,
 };
-pub use sandbox::SandboxConfig;
+pub use sandbox::{Commits, SandboxConfig};
 
 pub struct Config {
     /// Where the documents are kept.
@@ -68,6 +73,8 @@ pub enum Listener {
 #[derive(Clone)]
 struct AppState {
     store: Arc<store::Store>,
+    sandboxes: Arc<sandbox::Sandboxes>,
+    repositories: Arc<repositories::Repositories>,
     shutdown: CancellationToken,
 }
 
@@ -86,16 +93,30 @@ pub async fn run(
         config.state_dir.join("sandboxes"),
         config.sandbox.clone(),
     ));
+    let repositories = Arc::new(repositories::Repositories::new(
+        config.state_dir.join("mirrors"),
+        config.sandbox.as_ref().map(|s| s.git.clone()),
+    ));
     let config = Arc::new(config);
 
     let mut router = Router::new()
         .route(SYNC_PATH, get(sync_socket))
-        .route("/health", get(|| async { "ok" }));
+        .route("/health", get(|| async { "ok" }))
+        .route(
+            "/sessions/{session}/repositories/{file}",
+            get(repository_patch),
+        )
+        .route(
+            "/sessions/{session}/repositories/{name}/{*branch}",
+            get(branch_patch),
+        );
     if let Some(root) = web_root {
         router = router.fallback_service(ServeDir::new(root));
     }
     let router = router.with_state(AppState {
         store: store.clone(),
+        sandboxes: sandboxes.clone(),
+        repositories: repositories.clone(),
         shutdown: shutdown.clone(),
     });
 
@@ -111,6 +132,7 @@ pub async fn run(
         store,
         templates,
         sandboxes,
+        repositories,
         config,
         shutdown.clone(),
     ));
@@ -165,6 +187,78 @@ async fn check_providers(config: Arc<Config>, shutdown: CancellationToken) {
     tokio::select! {
         () = shutdown.cancelled() => {}
         () = check => {}
+    }
+}
+
+/// The branch checked out in a session's repository, as a patch of its commits after the session's base, at `<name>.patch`.
+async fn repository_patch(
+    State(state): State<AppState>,
+    Path((session, file)): Path<(String, String)>,
+) -> Response {
+    match file.strip_suffix(".patch") {
+        Some(name) => patch(&state, &session, name, None).await,
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+/// A branch of a session's repository as a patch, at `<name>/<branch>.patch`.
+async fn branch_patch(
+    State(state): State<AppState>,
+    Path((session, name, branch)): Path<(String, String, String)>,
+) -> Response {
+    match branch.strip_suffix(".patch") {
+        Some(branch) => patch(&state, &session, &name, Some(branch)).await,
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+/// Headers for a response holding text an agent wrote, served from the web UI's origin: browsers mustn't guess it's anything but text, nor run anything in it.
+const AGENTS_TEXT: [(header::HeaderName, &str); 2] = [
+    (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+    (header::CONTENT_SECURITY_POLICY, "sandbox"),
+];
+
+/// Pulls a branch out of a session's sandbox and serves its commits as a patch.
+///
+/// Opening the patch is what pulls the branch out, so it's always the sandbox's latest.
+async fn patch(state: &AppState, session: &str, name: &str, branch: Option<&str>) -> Response {
+    let Ok(session) = SessionId::parse(session) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    // Asking the store for a session it doesn't have would create one.
+    let known = state
+        .store
+        .get(&DocId::Index)
+        .and_then(|index| Ok(index.read(Index::read)?))
+        .is_ok_and(|index| index.get(&session).is_some());
+    if !known {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    match state
+        .repositories
+        .patch(&state.store, &state.sandboxes, &session, name, branch)
+        .await
+    {
+        Ok(patch) => (
+            [(header::CONTENT_TYPE, "text/x-patch; charset=utf-8")],
+            AGENTS_TEXT,
+            patch,
+        )
+            .into_response(),
+        Err(e) => {
+            let status = if e.is::<repositories::NotFound>() {
+                StatusCode::NOT_FOUND
+            } else {
+                StatusCode::UNPROCESSABLE_ENTITY
+            };
+            (
+                status,
+                [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+                AGENTS_TEXT,
+                format!("{e:#}\n"),
+            )
+                .into_response()
+        }
     }
 }
 

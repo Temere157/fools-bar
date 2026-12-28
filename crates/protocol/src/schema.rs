@@ -2,14 +2,15 @@
 //!
 //! The index is a map from session id to an entry with the session's title, creation time and status.
 //! The catalogue is a map from the name of each agent template the server offers to what clients show of it.
-//! A session's document holds the list of its messages, and once it has chosen them, its agents.
+//! A session's document holds the list of its messages, and once it has chosen them, its agents and its repositories.
+//! Each repository is a map under the name of its directory in the sandbox, holding the URL it's cloned from and the branch to start on, written by the client that adds it, and the commit it was cloned at or why it couldn't be, written by the server.
 //! A reply from a reasoning model also holds the model's thinking, kept apart from its text so clients can show it differently and it isn't sent back to the model.
 //! Every message records its author, the user, an agent or the system, and may be addressed to one participant, so only that participant is handed it.
 //! A reply may make tool calls, each with the id the model gave it, the tool's name and its arguments as the JSON text the model wrote.
 //! Each call's result is a message of its own, by the system and addressed to the agent that made the call, holding the tool's details: a JSON value of the tool's own shape, from which both what the model is handed and what clients show are rendered.
 //! Every message also holds its metadata: for a user's message, which client sent it and when the server first saw it, and for a reply, which model wrote it and what the provider reported about generating it.
 //!
-//! Each side writes only some fields, so the CRDT's merge never has to pick between two meanings: clients create sessions, choose their agents and post user messages, and the server writes the catalogue, replies and statuses.
+//! Each side writes only some fields, so the CRDT's merge never has to pick between two meanings: clients create sessions, choose their agents, add repositories and post user messages, and the server writes the catalogue, replies, statuses and what became of each repository.
 //! The documents still merge whatever either side writes; the split is a convention, not enforced.
 
 use std::fmt;
@@ -327,6 +328,49 @@ pub struct Session {
     ///
     /// A session that hasn't chosen any has just the `default` agent.
     pub agents: Vec<Instance>,
+    /// The repositories cloned into the session's sandbox, or to be once it has one, ordered by name.
+    pub repositories: Vec<Repository>,
+}
+
+/// A repository of a session, cloned into its sandbox in a directory of the same name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Repository {
+    pub name: String,
+    pub url: String,
+    /// The branch to start from, or `None` for the repository's default branch.
+    pub branch: Option<String>,
+    /// The commit it was cloned at, once it has been.
+    pub base: Option<String>,
+    /// Why it couldn't be cloned, if it couldn't.
+    pub error: Option<String>,
+}
+
+impl Repository {
+    /// The name a repository cloned from `url` gets in a session whose repositories are `taken`: the last part of its path, without `.git`, with a suffix if another has it.
+    ///
+    /// Only letters, digits, `-`, `_` and `.` are kept, so it's a plain directory name, and it never starts with `.`.
+    pub fn name_for(url: &str, taken: &[Repository]) -> String {
+        let last = url
+            .trim_end_matches('/')
+            .rsplit(['/', ':'])
+            .next()
+            .unwrap_or_default();
+        let last = last.strip_suffix(".git").unwrap_or(last);
+        let base: String = last
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+            .collect();
+        let base = base.trim_start_matches('.');
+        let base = if base.is_empty() { "repository" } else { base };
+        let free = |name: &str| !taken.iter().any(|r| r.name == name);
+        if free(base) {
+            return base.to_owned();
+        }
+        (2..)
+            .map(|n| format!("{base}-{n}"))
+            .find(|name| free(name))
+            .expect("some suffix is free")
+    }
 }
 
 /// An agent of a session: an instance of a template, under an id unique within the session.
@@ -587,7 +631,27 @@ impl Session {
         if agents.is_empty() {
             agents.push(Instance::default_agent());
         }
-        Ok(Self { messages, agents })
+        let repositories = get_obj(doc, &ROOT, "repositories")
+            .map(|repositories| {
+                doc.map_range(&repositories, ..)
+                    .filter_map(|item| {
+                        let obj = item.id();
+                        Some(Repository {
+                            name: item.key.to_string(),
+                            url: get_string(doc, &obj, "url")?,
+                            branch: get_string(doc, &obj, "branch"),
+                            base: get_string(doc, &obj, "base"),
+                            error: get_string(doc, &obj, "error"),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(Self {
+            messages,
+            agents,
+            repositories,
+        })
     }
 
     /// What `agent` has left to do in this session.
@@ -780,6 +844,98 @@ pub fn set_agents(tx: &mut impl Transactable, agents: &[Instance]) {
         tx.put(&entry, "template", agent.template.as_str())
             .expect("agent is a map");
     }
+}
+
+/// Adds a repository to a session, to be cloned from `url` into a directory named `name`, starting from `branch` or the repository's default branch.
+///
+/// The name should come from [`Repository::name_for`], so it doesn't replace one the session has.
+pub fn add_repository(tx: &mut impl Transactable, name: &str, url: &str, branch: Option<&str>) {
+    let map = match get_obj(tx, &ROOT, "repositories") {
+        Some(map) => map,
+        None => tx
+            .put_object(ROOT, "repositories", ObjType::Map)
+            .expect("root is a map"),
+    };
+    let entry = tx
+        .put_object(&map, name, ObjType::Map)
+        .expect("repositories is a map");
+    tx.put(&entry, "url", url).expect("repository is a map");
+    if let Some(branch) = branch {
+        tx.put(&entry, "branch", branch)
+            .expect("repository is a map");
+    }
+}
+
+/// The URL and branch of a repository the user asked for by typing `/repository <url> [branch]` in place of a message, which clients take as adding it to the session.
+pub fn repository_command(text: &str) -> Option<(&str, Option<&str>)> {
+    let mut words = text.trim().strip_prefix("/repository ")?.split_whitespace();
+    let url = words.next()?;
+    let branch = words.next();
+    words.next().is_none().then_some((url, branch))
+}
+
+/// Adds the repository at `url` to the session, under the name [`Repository::name_for`] gives it.
+///
+/// Adding a URL again that couldn't be cloned replaces it, under the same name, so it's tried again.
+pub fn add_repository_at(
+    tx: &mut automerge::transaction::Transaction<'_>,
+    url: &str,
+    branch: Option<&str>,
+) {
+    let taken = Session::read(&*tx)
+        .map(|s| s.repositories)
+        .unwrap_or_default();
+    let failed = taken
+        .iter()
+        .find(|r| r.url == url && r.base.is_none() && r.error.is_some());
+    let name = match failed {
+        Some(failed) => failed.name.clone(),
+        None => Repository::name_for(url, &taken),
+    };
+    add_repository(tx, &name, url, branch);
+}
+
+impl Repository {
+    /// What clients show of how the repository stands: the branch and commit it was cloned at, why it couldn't be, or that it will be.
+    pub fn state(&self) -> String {
+        match (&self.base, &self.error) {
+            (Some(base), _) => {
+                let short: String = base.chars().take(12).collect();
+                match &self.branch {
+                    Some(branch) => format!("{branch} at {short}"),
+                    None => format!("at {short}"),
+                }
+            }
+            (None, Some(error)) => format!("couldn't be cloned: {error}"),
+            (None, None) => "cloned in by the next command".to_owned(),
+        }
+    }
+
+    /// Where the server serves the patch of the branch checked out in the session's clone, relative to the server's root.
+    pub fn patch_path(&self, session: &SessionId) -> String {
+        format!("sessions/{session}/repositories/{}.patch", self.name)
+    }
+}
+
+/// Records what became of cloning a session's repository: the commit it was cloned at, or why it couldn't be; returns whether the session has the repository.
+pub fn set_repository_cloned(
+    tx: &mut impl Transactable,
+    name: &str,
+    outcome: Result<&str, &str>,
+) -> bool {
+    let Some(entry) = get_obj(tx, &ROOT, "repositories").and_then(|map| get_obj(tx, &map, name))
+    else {
+        return false;
+    };
+    let (key, value, other) = match outcome {
+        Ok(base) => ("base", base, "error"),
+        Err(error) => ("error", error, "base"),
+    };
+    tx.put(&entry, key, value).expect("repository is a map");
+    if get_scalar(tx, &entry, other).is_some() {
+        tx.delete(&entry, other).expect("repository is a map");
+    }
+    true
 }
 
 fn metadata_obj(tx: &mut impl Transactable, id: &str) -> Option<ObjId> {
@@ -1321,5 +1477,48 @@ mod tests {
             .map(|m| m.id)
             .collect();
         assert_eq!(ids.len(), 2, "{ids:?}");
+    }
+
+    #[test]
+    fn names_repositories_for_their_urls() {
+        let repository = |name: &str| Repository {
+            name: name.to_owned(),
+            url: String::new(),
+            branch: None,
+            base: None,
+            error: None,
+        };
+        assert_eq!(
+            Repository::name_for("https://github.com/a/fools-bar.git", &[]),
+            "fools-bar"
+        );
+        assert_eq!(Repository::name_for("git@host:a/b/", &[]), "b");
+        assert_eq!(Repository::name_for("https://h/../.x y", &[]), "xy");
+        assert_eq!(Repository::name_for("https://h/", &[]), "h");
+        assert_eq!(Repository::name_for("", &[]), "repository");
+        let taken = [repository("b"), repository("b-2")];
+        assert_eq!(Repository::name_for("https://h/b", &taken), "b-3");
+    }
+
+    #[test]
+    fn records_what_became_of_a_repository() {
+        let id = DocId::Session(SessionId::from_bytes([1; 16]));
+        let mut doc = new_doc(&id);
+        let mut tx = doc.transaction();
+        add_repository(&mut tx, "b", "https://h/b", Some("dev"));
+        assert!(set_repository_cloned(&mut tx, "b", Err("unreachable")));
+        assert!(set_repository_cloned(&mut tx, "b", Ok("abc")));
+        assert!(!set_repository_cloned(&mut tx, "c", Ok("abc")));
+        tx.commit();
+        assert_eq!(
+            Session::read(&doc).unwrap().repositories,
+            [Repository {
+                name: "b".to_owned(),
+                url: "https://h/b".to_owned(),
+                branch: Some("dev".to_owned()),
+                base: Some("abc".to_owned()),
+                error: None,
+            }]
+        );
     }
 }

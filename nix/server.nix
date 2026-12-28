@@ -12,6 +12,8 @@
       unwrapped = buildCrate "fools-bar-server";
       # Sandboxes are made with bubblewrap, which needs no privileges and no daemon.
       bwrap = "${pkgs.bubblewrap}/bin/bwrap";
+      # The server's own git, which fetches sessions' repositories into its mirrors and moves their commits in and out of sandboxes.
+      hostGit = "${pkgs.git}/bin/git";
     in
     {
       # The tools on the path of every sandbox, before any repository adds its own.
@@ -46,7 +48,8 @@
           wrapProgram $out/bin/fools-bar-server \
             --set-default FOOLS_BAR_WEB_ROOT ${config.packages.web} \
             --set-default FOOLS_BAR_BWRAP ${bwrap} \
-            --set-default FOOLS_BAR_SANDBOX_ENVIRONMENT ${config.packages.sandbox}
+            --set-default FOOLS_BAR_SANDBOX_ENVIRONMENT ${config.packages.sandbox} \
+            --set-default FOOLS_BAR_GIT ${hostGit}
           for scope in user system; do
             mkdir -p $out/lib/systemd/$scope
             for unit in ${../systemd}/$scope/*; do
@@ -68,6 +71,7 @@
       _module.args.sandboxEnv = {
         FOOLS_BAR_BWRAP = bwrap;
         FOOLS_BAR_SANDBOX_ENVIRONMENT = "${config.packages.sandbox}";
+        FOOLS_BAR_GIT = hostGit;
       };
       make-shells.default.env = config._module.args.sandboxEnv;
     };

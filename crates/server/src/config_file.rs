@@ -14,6 +14,12 @@
 //! [providers.echo]
 //! kind = "echo"
 //! models = ["echo"]
+//!
+//! # Who agents' commits are by, and trailers they end with, `{agent}` being the agent's id and `{session}` its session's.
+//! [commits]
+//! name = "{agent}"
+//! email = "{agent}@{session}.fools-bar.invalid"
+//! trailers = ["Fools-Bar-Session: {session}"]
 //! ```
 //!
 //! Without a file the server runs just the echo provider, as `echo`, and its default is that provider's `echo` model.
@@ -22,6 +28,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use fools_bar_server::Commits;
 use serde::Deserialize;
 
 #[derive(Debug, Deserialize)]
@@ -31,6 +38,9 @@ pub struct ConfigFile {
     pub default: DefaultModel,
     /// The providers, by the names `default` refers to them by.
     pub providers: BTreeMap<String, ProviderConfig>,
+    /// Who agents' commits are by, and the trailers they end with; each has a default.
+    #[serde(default)]
+    pub commits: Commits,
 }
 
 impl Default for ConfigFile {
@@ -45,6 +55,7 @@ impl Default for ConfigFile {
                 ProviderConfig::Echo(EchoConfig::default()),
             )]
             .into(),
+            commits: Commits::default(),
         }
     }
 }

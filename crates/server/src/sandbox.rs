@@ -28,16 +28,112 @@ pub struct SandboxConfig {
     pub bwrap: PathBuf,
     /// The base environment: a directory in the Nix store whose `bin` is a sandbox's path, and which provides `bin/sh` and `bin/env` for the paths scripts expect them at.
     pub environment: PathBuf,
+    /// The `git` program the server itself runs, outside any sandbox, on its mirrors of sessions' repositories.
+    pub git: PathBuf,
+    /// Who an agent's commits are by, and the trailers they end with.
+    pub commits: Commits,
+}
+
+/// Templates for the name and email address agents commit as, and for trailers their commits end with, in which `{agent}` is the agent's id and `{session}` its session's.
+///
+/// Each command an agent runs gets the name and address as git's author and committer, so commits in a clone the session's agents share can be told apart.
+/// The trailers are added by a `commit-msg` hook defined in git's configuration, through its environment, so it runs beside any hook of the repository's own and leaves a trailer already there alone.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Commits {
+    pub name: String,
+    pub email: String,
+    /// Each a whole trailer, such as `Co-Authored-By: {agent} <bot@example.com>`.
+    pub trailers: Vec<String>,
+}
+
+impl Default for Commits {
+    fn default() -> Self {
+        Self {
+            name: "{agent}".to_owned(),
+            email: "{agent}@{session}.fools-bar.invalid".to_owned(),
+            trailers: Vec::new(),
+        }
+    }
+}
+
+impl Commits {
+    /// Refuses a template with a placeholder other than `{agent}` and `{session}`, or a brace that opens none.
+    pub fn check(&self) -> anyhow::Result<()> {
+        for template in [&self.name, &self.email].into_iter().chain(&self.trailers) {
+            fill(template, "", "")?;
+        }
+        Ok(())
+    }
+
+    /// The environment variables a command `agent` of `session` runs gets, so its commits are by it and end with the trailers.
+    pub fn env(&self, agent: &str, session: &SessionId) -> anyhow::Result<Vec<(String, String)>> {
+        let session = session.as_str();
+        let name = fill(&self.name, agent, session)?;
+        let email = fill(&self.email, agent, session)?;
+        let mut env = Vec::new();
+        for who in ["AUTHOR", "COMMITTER"] {
+            env.push((format!("GIT_{who}_NAME"), name.clone()));
+            env.push((format!("GIT_{who}_EMAIL"), email.clone()));
+        }
+        if !self.trailers.is_empty() {
+            let mut command =
+                "git interpret-trailers --in-place --if-exists addIfDifferent".to_owned();
+            for trailer in &self.trailers {
+                command.push_str(" --trailer ");
+                command.push_str(&quote(&fill(trailer, agent, session)?));
+            }
+            let config = [
+                ("hook.fools-bar-trailers.event", "commit-msg".to_owned()),
+                ("hook.fools-bar-trailers.command", command),
+            ];
+            env.push(("GIT_CONFIG_COUNT".to_owned(), config.len().to_string()));
+            for (n, (key, value)) in config.into_iter().enumerate() {
+                env.push((format!("GIT_CONFIG_KEY_{n}"), key.to_owned()));
+                env.push((format!("GIT_CONFIG_VALUE_{n}"), value));
+            }
+        }
+        Ok(env)
+    }
+}
+
+/// `text` quoted for the shell git runs a hook's command with.
+fn quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', r"'\''"))
+}
+
+fn fill(template: &str, agent: &str, session: &str) -> anyhow::Result<String> {
+    let mut filled = String::new();
+    let mut rest = template;
+    while let Some(start) = rest.find(['{', '}']) {
+        filled.push_str(&rest[..start]);
+        rest = &rest[start..];
+        let (value, len) = if rest.starts_with("{agent}") {
+            (agent, "{agent}".len())
+        } else if rest.starts_with("{session}") {
+            (session, "{session}".len())
+        } else {
+            anyhow::bail!(
+                "{template:?} has a brace that isn't {{agent}} or {{session}}; those are the only placeholders"
+            );
+        };
+        filled.push_str(value);
+        rest = &rest[len..];
+    }
+    filled.push_str(rest);
+    Ok(filled)
 }
 
 impl SandboxConfig {
-    /// The sandbox `FOOLS_BAR_BWRAP` and `FOOLS_BAR_SANDBOX_ENVIRONMENT` describe, as the package's wrapper and the devshell set them, if both are set.
+    /// The sandbox `FOOLS_BAR_BWRAP`, `FOOLS_BAR_SANDBOX_ENVIRONMENT` and `FOOLS_BAR_GIT` describe, as the package's wrapper and the devshell set them, if all are set.
     ///
     /// Tests make their servers' sandboxes from it.
     pub fn from_env() -> Option<Self> {
         Some(Self {
             bwrap: std::env::var_os("FOOLS_BAR_BWRAP")?.into(),
             environment: std::env::var_os("FOOLS_BAR_SANDBOX_ENVIRONMENT")?.into(),
+            git: std::env::var_os("FOOLS_BAR_GIT")?.into(),
+            commits: Commits::default(),
         })
     }
 }
@@ -109,6 +205,14 @@ impl Sandboxes {
     /// Sandboxes kept under `root`, or none at all if there is no `config`, so that commands fail saying so.
     pub fn new(root: PathBuf, config: Option<SandboxConfig>) -> Self {
         Self { root, config }
+    }
+
+    /// Who agents' commits are by, and the trailers they end with.
+    pub fn commits(&self) -> Commits {
+        self.config
+            .as_ref()
+            .map(|c| c.commits.clone())
+            .unwrap_or_default()
     }
 
     /// Runs `command` in the session's sandbox, creating the sandbox if it's the session's first.
@@ -299,7 +403,7 @@ mod tests {
     /// Sandboxes in a temporary directory, made the way the Nix check and the devshell set up for tests.
     fn sandboxes() -> (tempfile::TempDir, Sandboxes) {
         let config = SandboxConfig::from_env()
-            .expect("FOOLS_BAR_BWRAP and FOOLS_BAR_SANDBOX_ENVIRONMENT are set");
+            .expect("FOOLS_BAR_BWRAP, FOOLS_BAR_SANDBOX_ENVIRONMENT and FOOLS_BAR_GIT are set");
         let dir = tempfile::tempdir().unwrap();
         let sandboxes = Sandboxes::new(dir.path().to_owned(), Some(config));
         (dir, sandboxes)
@@ -382,6 +486,38 @@ mod tests {
             error.to_string(),
             "this server has no sandbox to run commands in"
         );
+    }
+
+    #[test]
+    fn fills_in_commit_identities() {
+        let session = SessionId::from_bytes([1; 16]);
+        let commits = Commits {
+            name: "{agent} (fools-bar)".to_owned(),
+            email: "bot+{agent}-{session}@example.com".to_owned(),
+            trailers: vec![
+                "Session: {session}".to_owned(),
+                "Who: it's {agent}".to_owned(),
+            ],
+        };
+        assert!(commits.check().is_ok());
+        let env = commits.env("coder", &session).unwrap();
+        let get = |name: &str| env.iter().find(|(n, _)| n == name).map(|(_, v)| v.as_str());
+        assert_eq!(get("GIT_AUTHOR_NAME"), Some("coder (fools-bar)"));
+        let email = format!("bot+coder-{session}@example.com");
+        assert_eq!(get("GIT_COMMITTER_EMAIL"), Some(email.as_str()));
+        assert_eq!(get("GIT_CONFIG_COUNT"), Some("2"));
+        let command = format!(
+            "git interpret-trailers --in-place --if-exists addIfDifferent --trailer 'Session: {session}' --trailer 'Who: it'\\''s coder'"
+        );
+        assert_eq!(get("GIT_CONFIG_VALUE_1"), Some(command.as_str()));
+        assert_eq!(Commits::default().env("coder", &session).unwrap().len(), 4);
+        for name in ["{user}", "{agent", "a}", "{{agent}}"] {
+            let commits = Commits {
+                trailers: vec![name.to_owned()],
+                ..Commits::default()
+            };
+            assert!(commits.check().is_err(), "{name}");
+        }
     }
 
     #[test]

@@ -72,7 +72,7 @@ The system unit's hardening isn't tested yet; a NixOS VM test could start the in
 
 ## Still to do
 
-- Repositories cloned into a sandbox, and commits pulled out of it, with each repository's Nix devshell activated for the commands run in it, which need planning of their own.
+- The rest of [repositories](repositories.md): credentials, pushing commits out, and each repository's Nix devshell activated for the commands run in it.
 - Network access, with none at first.
   A proxy run by the server could later let a sandbox reach chosen hosts, such as package registries and documentation, and would see all of the sandbox's traffic, which matters because any way out is a way for what the sandbox can read to leave too.
 - Resource limits on a sandbox's memory, processes and disk, through a cgroup of its own, by delegation to the server's unit or the transient units above.

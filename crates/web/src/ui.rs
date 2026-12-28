@@ -2,7 +2,7 @@
 
 use fools_bar_protocol::SessionId;
 use fools_bar_protocol::schema::{
-    Author, DEFAULT_AGENT, MessageStatus, Metadata, Names, Session, SessionStatus,
+    self, Author, DEFAULT_AGENT, MessageStatus, Metadata, Names, Session, SessionStatus,
 };
 use fools_bar_tools::State;
 use fools_bar_tools::styled::Line;
@@ -206,11 +206,15 @@ pub fn SessionView(
         })
     });
 
+    let id_for_links = id.clone();
     let draft = RwSignal::new(String::new());
     let post = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
         let text = draft.get_untracked();
-        if !text.trim().is_empty() {
+        if let Some((url, branch)) = schema::repository_command(&text) {
+            client.add_repository(&id, url, branch);
+            draft.set(String::new());
+        } else if !text.trim().is_empty() {
             client.post(&id, &text);
             draft.set(String::new());
         }
@@ -224,6 +228,31 @@ pub fn SessionView(
                 })}
                 <h2>{title}</h2>
             </header>
+            {move || {
+                let repositories = session.with(|s| {
+                    s.as_ref().map(|s| s.repositories.clone()).unwrap_or_default()
+                });
+                (!repositories.is_empty()).then(|| {
+                    let items = repositories
+                        .into_iter()
+                        .map(|repository| {
+                            let patch = repository.base.is_some().then(|| {
+                                let href = repository.patch_path(&id_for_links);
+                                view! { " " <a href=href target="_blank" rel="noopener">"patch"</a> }
+                            });
+                            view! {
+                                <li>
+                                    <strong>{repository.name.clone()}</strong>
+                                    " "
+                                    <span class="state">{repository.state()}</span>
+                                    {patch}
+                                </li>
+                            }
+                        })
+                        .collect_view();
+                    view! { <ul class="repositories">{items}</ul> }
+                })
+            }}
             <Show
                 when=move || session.with(Option::is_some)
                 fallback=move || {

@@ -347,6 +347,45 @@ async fn labels_each_message_by_who_wrote_it() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn shows_repositories_with_links_to_their_patches() {
+    let dir = tempfile::tempdir().unwrap();
+    let shutdown = start_server(dir.path(), false);
+    let mut harness = Harness::connect(dir.path()).await;
+
+    let id = harness.client.create_session("work", "default");
+    harness.client.open(&id);
+    harness.flush().await;
+    let doc = DocId::Session(id.clone());
+    harness.pump_until(|r| r.loaded(&doc).then_some(())).await;
+    harness
+        .client
+        .add_repository(&id, "https://github.com/a/fools-bar.git", Some("dev"));
+    harness
+        .client
+        .add_repository(&id, "https://github.com/b/fools-bar", None);
+    harness
+        .client
+        .add_repository(&id, "ssh://example.invalid/c", None);
+    // What became of each is written by the server, once a command clones them in.
+    harness.client.update(|r| {
+        r.change(&doc, |tx| {
+            schema::set_repository_cloned(tx, "fools-bar", Ok("0123456789abcdef0123"));
+            schema::set_repository_cloned(
+                tx,
+                "c",
+                Err("only https:// and file:// repositories can be cloned"),
+            );
+        })
+    });
+    let view_id = id.clone();
+    insta::assert_snapshot!(
+        "repositories",
+        harness.render(move || view! { <SessionView id=view_id/> }.into_any())
+    );
+    shutdown.cancel();
+}
+
+#[tokio::test(start_paused = true)]
 async fn folds_a_reply_s_reasoning_away() {
     let dir = tempfile::tempdir().unwrap();
     let shutdown = start_server(dir.path(), true);

@@ -40,6 +40,10 @@ struct Args {
     #[arg(long, env = "FOOLS_BAR_SANDBOX_ENVIRONMENT")]
     sandbox_environment: Option<PathBuf>,
 
+    /// The `git` program the server runs on its mirrors of sessions' repositories, outside any sandbox; the package's wrapper sets it.
+    #[arg(long, env = "FOOLS_BAR_GIT")]
+    git: Option<PathBuf>,
+
     /// The configuration file, beside which the `agents` directory holds the agent templates.
     ///
     /// Without it, `config.toml` is read from the directory systemd sets from the unit's `ConfigurationDirectory=`, if there is one there; otherwise every setting has its default.
@@ -80,11 +84,22 @@ async fn run() -> anyhow::Result<()> {
             "STATE_DIRECTORY isn't set: run it from a unit with StateDirectory=, or set it by hand"
         );
     };
-    let providers = providers(config_file(&args)?)?;
+    let config_file = config_file(&args)?;
+    config_file
+        .commits
+        .check()
+        .context("in the configuration's [commits]")?;
+    let commits = config_file.commits.clone();
+    let providers = providers(config_file)?;
     let agents_dir = agents_dir(&args);
     let listeners = listeners()?;
-    let sandbox = match (args.bwrap, args.sandbox_environment) {
-        (Some(bwrap), Some(environment)) => Some(SandboxConfig { bwrap, environment }),
+    let sandbox = match (args.bwrap, args.sandbox_environment, args.git) {
+        (Some(bwrap), Some(environment), Some(git)) => Some(SandboxConfig {
+            bwrap,
+            environment,
+            git,
+            commits,
+        }),
         _ => {
             tracing::warn!("no sandbox is set up, so agents can't run commands");
             None
