@@ -298,6 +298,53 @@ async fn adds_repositories_and_shows_how_they_stand() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn explains_commands_as_they_are_typed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (socket, shutdown) = start_server(dir.path(), false);
+    let mut harness = Harness::connect(&socket).await;
+
+    harness.keys("n").await;
+    harness.keys("work").await;
+    harness.key(KeyCode::Enter).await;
+    let doc = DocId::Session(SessionId::from_bytes([1; 16]));
+    harness.pump_until(|r| r.loaded(&doc).then_some(())).await;
+    harness.keys("/").await;
+    insta::assert_snapshot!("command_names", harness.screen());
+
+    harness.keys("rep").await;
+    harness.key(KeyCode::Tab).await;
+    harness.keys("https://example.com/a").await;
+    insta::assert_snapshot!("command_usage", harness.screen());
+
+    for _ in "https://example.com/a".chars() {
+        harness.key(KeyCode::Backspace).await;
+    }
+    harness.key(KeyCode::Enter).await;
+    insta::assert_snapshot!("command_error", harness.screen());
+
+    // A command that can't be run is kept rather than posted, and `//` posts a message starting with `/`.
+    for _ in "/repository ".chars() {
+        harness.key(KeyCode::Backspace).await;
+    }
+    harness.keys("/nope x").await;
+    harness.key(KeyCode::Enter).await;
+    for _ in "/nope x".chars() {
+        harness.key(KeyCode::Backspace).await;
+    }
+    harness.keys("//etc/hosts").await;
+    harness.key(KeyCode::Enter).await;
+    let session = harness
+        .pump_until(|r| {
+            Session::read(r.doc(&doc)?)
+                .ok()
+                .filter(|s| !s.messages.is_empty())
+        })
+        .await;
+    assert_eq!(session.messages[0].text, "/etc/hosts");
+    shutdown.cancel();
+}
+
+#[tokio::test(start_paused = true)]
 async fn starts_a_session_with_the_chosen_agent() {
     let dir = tempfile::tempdir().unwrap();
     let agents = dir.path().join("agents");
@@ -391,7 +438,7 @@ async fn shows_tool_calls_folded_until_tab() {
     harness.keys("n").await;
     harness.keys("lister").await;
     harness.key(KeyCode::Enter).await;
-    harness.keys("/call list_sessions").await;
+    harness.keys("!call list_sessions").await;
     harness.key(KeyCode::Enter).await;
     let doc = DocId::Session(SessionId::from_bytes([1; 16]));
     harness
@@ -426,7 +473,7 @@ async fn shows_shell_commands_and_their_output() {
     harness.keys("shell").await;
     harness.key(KeyCode::Enter).await;
     harness
-        .keys(r#"/call shell {"command": "printf 'one\\ntwo\\n'; exit 1"}"#)
+        .keys(r#"!call shell {"command": "printf 'one\\ntwo\\n'; exit 1"}"#)
         .await;
     harness.key(KeyCode::Enter).await;
     let doc = DocId::Session(SessionId::from_bytes([1; 16]));

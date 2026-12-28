@@ -211,6 +211,54 @@ form input {
   min-width: 0;
 }
 
+/* The help for a command takes a row of its own, above the input. */
+.post {
+  flex-wrap: wrap;
+}
+
+.command-help {
+  flex-basis: 100%;
+  font-size: 0.9rem;
+}
+
+.command-help ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.command-help li {
+  padding: 0.25rem 0.5rem;
+  border-radius: 0.25rem;
+  cursor: pointer;
+}
+
+.command-help li.selected {
+  background: var(--line);
+}
+
+.command-help p {
+  margin: 0.25rem 0.5rem;
+}
+
+.command-help .summary,
+.command-help .argument {
+  color: var(--muted);
+}
+
+.command-help .usage span:not(.current) {
+  color: var(--muted);
+}
+
+.command-help .current {
+  font-weight: bold;
+  text-decoration: underline;
+}
+
+.command-help .error {
+  color: #c53030;
+}
+
 .placeholder {
   color: var(--muted);
 }
@@ -229,7 +277,7 @@ form input {
 }
 
 .status.disconnected {
-  color: #c0392b;
+  color: #c53030;
 }
 
 /* A tool call, folded to its summary until clicked. */

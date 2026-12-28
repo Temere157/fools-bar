@@ -37,7 +37,7 @@ fn start(dir: &Path) -> TestServer {
 /// Has the agent run `command` with `shell`, returning what it was handed of the result, which the echo provider replies with.
 async fn shell(client: &mut Client, session: &SessionId, command: &str) -> String {
     let before = client.session(session).messages.len();
-    let call = format!("/call shell {}", json!({ "command": command }));
+    let call = format!("!call shell {}", json!({ "command": command }));
     client.post(session, &format!("m{before}"), &call).await;
     let s = wait_for_messages(client, session, before + 4).await;
     s.messages.last().unwrap().text.clone()
@@ -98,7 +98,7 @@ async fn creates_a_sandbox_only_when_a_command_runs() {
     let session = client.create_session(1, "first").await;
     let sandboxes = dir.path().join("state/sandboxes");
 
-    client.post(&session, "m0", "/call list_sessions").await;
+    client.post(&session, "m0", "!call list_sessions").await;
     wait_for_messages(&mut client, &session, 4).await;
     assert!(!sandboxes.exists(), "a sandbox was made without a command");
 

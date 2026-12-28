@@ -46,7 +46,7 @@ async fn calls_a_tool_and_replies_to_its_result() {
     let mut client = Client::connect(&server.socket).await;
 
     let session = client.create_session(1, "first").await;
-    client.post(&session, "m1", "/call list_sessions").await;
+    client.post(&session, "m1", "!call list_sessions").await;
     let s = wait_for_messages(&mut client, &session, 4).await;
     server.stop().await;
 

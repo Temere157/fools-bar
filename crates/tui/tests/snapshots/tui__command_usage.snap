@@ -1,0 +1,16 @@
+---
+source: crates/tui/tests/tui.rs
+expression: harness.screen()
+---
+"┌work────────────────────────────────────────────┐"
+"│                                                │"
+"│                                                │"
+"└────────────────────────────────────────────────┘"
+"┌command─────────────────────────────────────────┐"
+"│/repository <url> [branch]                      │"
+"│url: where to clone the repository from         │"
+"└────────────────────────────────────────────────┘"
+"┌message─────────────────────────────────────────┐"
+"│/repository https://example.com/a▏              │"
+"└────────────────────────────────────────────────┘"
+"connected · enter run · esc hide                  "

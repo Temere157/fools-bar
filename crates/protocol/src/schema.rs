@@ -866,14 +866,6 @@ pub fn add_repository(tx: &mut impl Transactable, name: &str, url: &str, branch:
     }
 }
 
-/// The URL and branch of a repository the user asked for by typing `/repository <url> [branch]` in place of a message, which clients take as adding it to the session.
-pub fn repository_command(text: &str) -> Option<(&str, Option<&str>)> {
-    let mut words = text.trim().strip_prefix("/repository ")?.split_whitespace();
-    let url = words.next()?;
-    let branch = words.next();
-    words.next().is_none().then_some((url, branch))
-}
-
 /// Adds the repository at `url` to the session, under the name [`Repository::name_for`] gives it.
 ///
 /// Adding a URL again that couldn't be cloned replaces it, under the same name, so it's tried again.

@@ -1,0 +1,13 @@
+---
+source: crates/web/tests/ui.rs
+expression: "render_help(\"/repository https://example.com/a\", None)"
+---
+<div class="command-help">
+<p class="usage">
+<code>/repository<!> <span class="current">&lt;url&gt;</span> <span class="">[branch]</span>
+<!>
+</code>
+</p>
+<p class="argument">url: where to clone the repository from</p>
+<!>
+</div>

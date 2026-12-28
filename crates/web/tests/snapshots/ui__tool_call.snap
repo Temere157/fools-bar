@@ -14,7 +14,7 @@ expression: "harness.render(move || view! { <SessionView id=view_id/> }.into_any
 <div class="body">
 <!>
 <!--<() />-->
-<span class="text">/call list_sessions</span>
+<span class="text">!call list_sessions</span>
 <!>
 <!>
 <!--<() />-->
@@ -69,7 +69,9 @@ Finish reason: stop" class="meta">echo · 6 tokens · 1.0 tok/s</div>
 <!>
 </ol>
 <form class="post">
-<input type="text" placeholder="Message">
+<!>
+<!--<() />-->
+<input type="text" placeholder="Message" role="combobox" aria-autocomplete="list" aria-controls="command-help" aria-expanded="false">
 <button type="submit">Send</button>
 </form>
 </section>

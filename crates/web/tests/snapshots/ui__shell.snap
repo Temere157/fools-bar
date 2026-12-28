@@ -14,7 +14,7 @@ expression: "harness.render(move || view! { <SessionView id=view_id/> }.into_any
 <div class="body">
 <!>
 <!--<() />-->
-<span class="text">/call shell {"command": "printf 'one\\ntwo\\n'; exit 1"}</span>
+<span class="text">!call shell {"command": "printf 'one\\ntwo\\n'; exit 1"}</span>
 <!>
 <!>
 <!--<() />-->
@@ -72,7 +72,9 @@ Finish reason: stop" class="meta">echo · 3 tokens · [tok/s]</div>
 <!>
 </ol>
 <form class="post">
-<input type="text" placeholder="Message">
+<!>
+<!--<() />-->
+<input type="text" placeholder="Message" role="combobox" aria-autocomplete="list" aria-controls="command-help" aria-expanded="false">
 <button type="submit">Send</button>
 </form>
 </section>
