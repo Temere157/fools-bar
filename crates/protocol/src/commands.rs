@@ -14,7 +14,17 @@ pub struct Command {
     pub arguments: &'static [Argument],
     /// What the command does, in one line.
     pub summary: &'static str,
-    run: fn(&mut Transaction<'_>, &[&str]),
+    run: fn(&mut Transaction<'_>, &[&str], &Context<'_>),
+}
+
+/// What a command's edit needs to know of the client running it.
+pub struct Context<'a> {
+    /// The time by the client's clock, in milliseconds since the Unix epoch.
+    pub now: i64,
+    /// The client's name and version, as a message it posts records them.
+    pub client: &'a str,
+    /// The browser's user agent, in the web UI.
+    pub user_agent: Option<&'a str>,
 }
 
 /// One of a command's arguments.
@@ -36,25 +46,40 @@ pub enum Kind {
 }
 
 /// Every command, in the order they're listed.
-pub const COMMANDS: &[Command] = &[Command {
-    name: "repository",
-    arguments: &[
-        Argument {
-            name: "url",
-            optional: false,
-            kind: Kind::Word,
-            description: "where to clone the repository from",
-        },
-        Argument {
-            name: "branch",
-            optional: true,
-            kind: Kind::Word,
-            description: "the branch to start from, by default the repository's default branch",
-        },
-    ],
-    summary: "add a repository for the next command to clone into the sandbox",
-    run: |tx, args| schema::add_repository_at(tx, args[0], args.get(1).copied()),
-}];
+pub const COMMANDS: &[Command] = &[
+    Command {
+        name: "repository",
+        arguments: &[
+            Argument {
+                name: "url",
+                optional: false,
+                kind: Kind::Word,
+                description: "where to clone the repository from",
+            },
+            Argument {
+                name: "branch",
+                optional: true,
+                kind: Kind::Word,
+                description: "the branch to start from, by default the repository's default branch",
+            },
+        ],
+        summary: "add a repository for the next command to clone into the sandbox",
+        run: |tx, args, _| schema::add_repository_at(tx, args[0], args.get(1).copied()),
+    },
+    Command {
+        name: "stop",
+        arguments: &[],
+        summary: "stop the session until you write again",
+        run: |tx, _, cx| stop(tx, cx),
+    },
+];
+
+/// Stops the session, as `/stop` and the clients' buttons for it do.
+pub fn stop(tx: &mut Transaction<'_>, cx: &Context<'_>) {
+    let id = schema::new_message_id();
+    schema::push_stop(tx, &id, cx.now);
+    schema::set_client(tx, &id, cx.client, cx.user_agent);
+}
 
 impl Command {
     /// The command with this name, if there is one.
@@ -127,8 +152,8 @@ impl Eq for Command {}
 
 impl Invocation<'_> {
     /// Makes the command's edit to the session's document.
-    pub fn run(&self, tx: &mut Transaction<'_>) {
-        (self.command.run)(tx, &self.arguments);
+    pub fn run(&self, tx: &mut Transaction<'_>, cx: &Context<'_>) {
+        (self.command.run)(tx, &self.arguments, cx);
     }
 }
 
@@ -177,6 +202,10 @@ pub fn help(before_cursor: &str) -> Option<Help> {
     let Some(command) = Command::named(name) else {
         return Some(Help::Error(unknown(name)));
     };
+    // A command without arguments has no usage to point into, so it's shown as while being named.
+    if command.arguments.is_empty() && rest.trim().is_empty() {
+        return Some(Help::Names(vec![command]));
+    }
     // The cursor is in the last argument begun, or in a new one after whitespace.
     let mut index = split_arguments(command, rest).len();
     if !rest.is_empty() && !rest.ends_with(char::is_whitespace) {
@@ -317,6 +346,12 @@ mod tests {
         assert_eq!(help("//x"), None);
         assert_eq!(help("/"), Some(Help::Names(COMMANDS.iter().collect())));
         assert_eq!(help("/rep"), Some(Help::Names(vec![repository()])));
+        let stop = Command::named("stop").unwrap();
+        assert_eq!(help("/stop "), Some(Help::Names(vec![stop])));
+        assert_eq!(
+            help("/stop now"),
+            Some(Help::Error("too many arguments: /stop".to_owned()))
+        );
         assert_eq!(
             help("/x"),
             Some(Help::Error("no command starts with /x".to_owned()))
@@ -350,7 +385,7 @@ mod tests {
                 description: "",
             }],
             summary: "",
-            run: |_, _| {},
+            run: |_, _, _| {},
         };
         assert_eq!(REST.usage(), "/title <title…>");
         assert_eq!(split_arguments(&REST, "  a b  c "), vec!["a b  c"]);

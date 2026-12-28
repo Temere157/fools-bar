@@ -87,6 +87,8 @@ Two sessions' agents could message each other forever, each answer waking the ot
 So a session stops replying to messages from other sessions after ten in a row with nothing from the user in between.
 The server then posts a notice saying so, once, and the session stays held, answering neither the notice nor more messages from other sessions, until the user's next message starts the count again.
 
+The user [stopping](sessions.md#stopping) a session holds it the same way, until their next message.
+
 A session an agent created has never had a message from the user, so its creating message counts towards the ten like any other.
 This is the same budget participants plans for several agents in one session, applied to messages that come from elsewhere, and it's likely the two will be one rule.
 

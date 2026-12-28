@@ -9,7 +9,7 @@ So both clients know commands by the same definitions, which they use to run the
 
 A command is a way for the user to make an edit to the session's document by typing it, the same edit a button or a form could make.
 [Documents are the interface](sessions.md#documents-are-the-interface), so a command needs no request API and no part of the server: the client makes the edit, sync carries it, and the server acts on it as it would on any other.
-`/repository` works this way, adding the repository to the session's list for the next command to clone in.
+`/repository` works this way, adding the repository to the session's list for the next command to clone in, and so does `/stop`, appending the same [stop](sessions.md#stopping) the web UI's stop button does.
 
 Each command is defined once, in the [commands](../../crates/protocol/src/commands.rs) module both clients build, as [renderers](tools.md#renderers) are in the crate they share, with its arguments, a line of help for it and each argument, and the edit it makes.
 The usage shown to the user, such as `/repository <url> [branch]`, is built from the arguments, so it can't fall out of step with what the parser takes.

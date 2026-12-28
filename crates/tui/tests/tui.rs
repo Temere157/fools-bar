@@ -216,6 +216,35 @@ async fn shows_a_reply_as_it_streams_in() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn stops_a_session_with_a_command() {
+    let dir = tempfile::tempdir().unwrap();
+    let (socket, shutdown) = start_server(dir.path(), false);
+    let mut harness = Harness::connect(&socket).await;
+
+    harness.keys("n").await;
+    harness.keys("greeting").await;
+    harness.key(KeyCode::Enter).await;
+    harness.keys("hello brave new world").await;
+    harness.key(KeyCode::Enter).await;
+    harness
+        .reply_is("hello brave ", MessageStatus::Streaming)
+        .await;
+    harness.keys("/stop").await;
+    harness.key(KeyCode::Enter).await;
+    harness
+        .reply_is("hello brave ", MessageStatus::Complete)
+        .await;
+    harness
+        .pump_until(|r| {
+            let index = Index::read(r.doc(&DocId::Index)?).ok()?;
+            (index.sessions.first()?.status == SessionStatus::Idle).then_some(())
+        })
+        .await;
+    insta::assert_snapshot!("stopped", harness.screen());
+    shutdown.cancel();
+}
+
+#[tokio::test(start_paused = true)]
 async fn labels_each_message_by_who_wrote_it() {
     let dir = tempfile::tempdir().unwrap();
     let (socket, shutdown) = start_server(dir.path(), false);

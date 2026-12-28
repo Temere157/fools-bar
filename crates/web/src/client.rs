@@ -7,7 +7,8 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use automerge::ChangeHash;
-use fools_bar_protocol::commands::Invocation;
+use automerge::transaction::Transaction;
+use fools_bar_protocol::commands::{self, Context, Invocation};
 use fools_bar_protocol::replica::ReceiveError;
 use fools_bar_protocol::wire::{Incompatible, ServerMessage};
 use fools_bar_protocol::{DocId, Received, Replica, SessionId};
@@ -313,8 +314,30 @@ impl Client {
 
     /// Runs a command the user typed in the session.
     pub fn run(&self, id: &SessionId, invocation: &Invocation<'_>) {
+        self.edit(id, |tx, cx| invocation.run(tx, cx));
+    }
+
+    /// Stops the session, as `/stop` does.
+    pub fn stop(&self, id: &SessionId) {
+        self.edit(id, commands::stop);
+    }
+
+    /// Makes a change to a session the user asked for, given what it needs to know of this client.
+    fn edit(&self, id: &SessionId, f: impl FnOnce(&mut Transaction<'_>, &Context<'_>)) {
+        let (now, user_agent) = self
+            .inner
+            .with_value(|inner| ((inner.sources.now_ms)(), inner.sources.user_agent.clone()));
+        let cx = Context {
+            now,
+            client: CLIENT,
+            user_agent: user_agent.as_deref(),
+        };
         self.update(|r| {
-            r.change(&DocId::Session(id.clone()), |tx| invocation.run(tx));
+            let doc = DocId::Session(id.clone());
+            // Closed if a reconnect reached another server, before the UI let go of the session.
+            if r.is_open(&doc) {
+                r.change(&doc, |tx| f(tx, &cx));
+            }
         });
     }
 

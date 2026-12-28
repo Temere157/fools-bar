@@ -315,6 +315,12 @@ a.who {
   content: " (interrupted)";
 }
 
+/* The user stopping the session reads as a note in the conversation, not something they said. */
+.message.stop .text {
+  color: var(--muted);
+  font-style: italic;
+}
+
 /* A message of the user's the server hasn't seen yet, dimmed until it has. */
 .message.unsent .text {
   color: var(--muted);
@@ -354,6 +360,11 @@ form input {
 
 .new-session select {
   flex: 1;
+}
+
+/* Stopping cuts off what the agent is doing, so it's marked apart from sending. */
+.post .stop {
+  color: var(--red);
 }
 
 /* The help for a command takes a row of its own, above the input. */

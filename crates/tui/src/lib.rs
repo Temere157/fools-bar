@@ -46,6 +46,9 @@ pub fn socket_candidates(instance: &str, runtime_dir: Option<&Path>) -> Vec<Path
 /// What the client records itself as on the messages it sends.
 pub const CLIENT: &str = concat!(env!("CARGO_PKG_NAME"), "/", env!("CARGO_PKG_VERSION"));
 
+/// What's shown in place of the text of the user stopping a session, which has none.
+const STOPPED: &str = "stopped the session";
+
 /// Supplies what would otherwise make the client's output differ between runs.
 pub struct Sources {
     pub session_id: Box<dyn FnMut() -> SessionId>,
@@ -313,7 +316,12 @@ impl App {
                 self.clear_input();
             }
             Draft::Command(invocation) => {
-                self.replica.change(&doc, |tx| invocation.run(tx));
+                let cx = commands::Context {
+                    now: (self.sources.now_ms)(),
+                    client: CLIENT,
+                    user_agent: None,
+                };
+                self.replica.change(&doc, |tx| invocation.run(tx, &cx));
                 self.clear_input();
             }
             Draft::Invalid(error) => match completion {
@@ -548,10 +556,10 @@ fn message_lines(
             }
             who = Span::raw(indent.clone());
         }
-        let body = Span::raw(message.text.clone());
         let body = match message.author {
-            Author::System(_) => body.dim().italic(),
-            _ => body,
+            _ if message.stop => Span::raw(STOPPED).dim().italic(),
+            Author::System(_) => Span::raw(message.text.clone()).dim().italic(),
+            _ => Span::raw(message.text.clone()),
         };
         let mut text = vec![who, body];
         match message.status {

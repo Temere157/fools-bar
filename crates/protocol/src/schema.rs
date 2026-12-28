@@ -8,6 +8,7 @@
 //! Every message records its author, the user, an agent or the system, and may be addressed to one participant, so only that participant is handed it.
 //! A reply may make tool calls, each with the id the model gave it, the tool's name and its arguments as the JSON text the model wrote.
 //! Each call's result is a message of its own, by the system and addressed to the agent that made the call, holding the tool's details: a JSON value of the tool's own shape, from which both what the model is handed and what clients show are rendered.
+//! The user stopping the session is a message of theirs with no text, marked by its kind, which holds the session while it's the user's last.
 //! Every message also holds its metadata: for a user's message, which client sent it and when the server first saw it, and for a reply, which model wrote it and what the provider reported about generating it.
 //!
 //! Each side writes only some fields, so the CRDT's merge never has to pick between two meanings: clients create sessions, choose their agents, add repositories and post user messages, and the server writes the catalogue, replies, statuses and what became of each repository.
@@ -670,6 +671,8 @@ pub struct Message {
     pub calls: Vec<ToolCall>,
     /// What a tool call came to, if this message is a call's result.
     pub result: Option<ToolResult>,
+    /// Whether this is the user stopping the session rather than a message: it has no text, and holds the session until the user writes again.
+    pub stop: bool,
 }
 
 /// A tool call a reply makes.
@@ -868,6 +871,7 @@ impl Session {
                     metadata: Metadata::read(doc, &obj),
                     calls: read_calls(doc, &obj),
                     result: read_result(doc, &obj),
+                    stop: get_string(doc, &obj, "kind").as_deref() == Some(STOP_KIND),
                 })
             })
             .collect();
@@ -912,7 +916,11 @@ impl Session {
     /// What `agent` has left to do in this session.
     ///
     /// It needs to reply when any message it can see, by anyone else, follows its own last one, except that a reply's tool calls are all answered first.
+    /// A [stopped](Self::stopped) session has nothing pending, until the user writes again.
     pub fn pending(&self, agent: &Author) -> Option<Pending> {
+        if self.stopped() {
+            return None;
+        }
         let last = self.messages.iter().rev().find(|m| m.visible_to(agent))?;
         if &last.author == agent && last.status == MessageStatus::Streaming {
             return Some(Pending::Unfinished(last.id.clone()));
@@ -932,6 +940,15 @@ impl Session {
             return Some(Pending::Calls(reply.id.clone()));
         }
         (&last.author != agent).then_some(Pending::Reply)
+    }
+
+    /// Whether the user's last message is a stop, so the session is held: nothing it was doing is carried on, and nobody is replied to, until the user writes again.
+    pub fn stopped(&self) -> bool {
+        self.messages
+            .iter()
+            .rev()
+            .find(|m| m.author == Author::User)
+            .is_some_and(|m| m.stop)
     }
 
     /// The message holding the result of the call `call`, if there is one yet.
@@ -1014,6 +1031,18 @@ pub fn push_message(
         .expect("message is a map");
     tx.splice_text(&body, 0, 0, text)
         .expect("text is a text object");
+}
+
+/// What a message's `kind` holds when it's the user stopping the session; an ordinary message has none.
+const STOP_KIND: &str = "stop";
+
+/// Appends the user stopping the session, which holds it until the user writes again.
+///
+/// It's a message with no text, so it has a place in the conversation, after what it stopped, and records which client sent it and when the server saw it as any of the user's messages does.
+pub fn push_stop(tx: &mut impl Transactable, id: &str, created: i64) {
+    push_message(tx, id, &Author::User, "", MessageStatus::Complete, created);
+    let msg = find_message(tx, id).expect("it was just pushed");
+    tx.put(&msg, "kind", STOP_KIND).expect("message is a map");
 }
 
 /// Addresses a message to just `recipient`, returning whether the message exists.
@@ -1267,6 +1296,28 @@ pub fn set_client(
             .expect("metadata is a map");
     }
     true
+}
+
+/// Whether the session holds a stop the server hasn't yet acted on, which it marks by recording seeing it.
+///
+/// It's whether the latest stop is unseen, as the server acts on all of them at once, and it reads only what it needs, as it's asked on every change while a reply is written.
+/// A stop counts whether or not anything follows it, since the user may have written again before the server saw the stop, and what it cut off still has to be finished off.
+pub fn unhandled_stop(doc: &impl ReadDoc) -> bool {
+    let Some(list) = get_obj(doc, &ROOT, "messages") else {
+        return false;
+    };
+    for at in (0..doc.length(&list)).rev() {
+        let Ok(Some((Value::Object(_), obj))) = doc.get(&list, at) else {
+            continue;
+        };
+        if get_string(doc, &obj, "kind").as_deref() == Some(STOP_KIND) {
+            let meta = get_obj(doc, &obj, "metadata");
+            return meta
+                .and_then(|meta| get_i64(doc, &meta, "received"))
+                .is_none();
+        }
+    }
+    false
 }
 
 /// The ids of the user's messages the server hasn't yet recorded seeing, oldest first.
