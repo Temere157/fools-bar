@@ -813,7 +813,7 @@ async fn gives_copies_from_before_servers_had_ids_to_the_first_server_reached() 
 async fn shows_a_shell_command_with_its_output() {
     // The echo provider's timings are measured, and vary from run to run on the real clock.
     let mut settings = insta::Settings::clone_current();
-    settings.add_filter(r"\d+\.\d+ (s|tok/s)", "[$1]");
+    settings.add_filter(r"\d+\.\d+ (s|tok/s|tokens/s)", "[$1]");
     let _settings = settings.bind_to_scope();
     let dir = tempfile::tempdir().unwrap();
     let agents = dir.path().join("agents");
