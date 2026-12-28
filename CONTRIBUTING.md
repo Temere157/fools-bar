@@ -61,6 +61,9 @@ During development either of these runs an instance named `dev`, and `nix run . 
     $(nix build --print-out-paths .#server)/bin/fools-bar-server
   ```
 
+Agents' commands run in sandboxes made with bubblewrap, which the server's package and the devshell point it at, so a server run from either can run them.
+bubblewrap needs unprivileged user namespaces, which some distributions restrict, such as Ubuntu through AppArmor, where it needs a profile allowing them.
+
 Replies come from the echo provider unless a configuration file, given with `--config`, sets up others and chooses the default model, here one served by `llama-server` on its usual port:
 
 ```toml

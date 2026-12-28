@@ -4,7 +4,7 @@ How tools are defined, how an agent comes to have them, and how a call and its r
 
 A tool is something an agent can do besides write text: run a command, read a file, message another session.
 The model asks for it by name with arguments, the server carries it out, and the result goes back to the model, which carries on.
-Where commands run, and how they're kept from the rest of the machine, is left to the plan for sandboxes, which answers the open question in the [goals](goals.md#open-questions); this one settles what a tool is, so that plan and later features can add tools without changing how they're defined or called.
+Where commands run, and how they're kept from the rest of the machine, is left to the plan for [sandboxes](sandboxes.md); this one settles what a tool is, so that plan and later features can add tools without changing how they're defined or called.
 
 ## What a tool is
 
@@ -31,9 +31,9 @@ An agent with `shell` can already run any program in its sandbox, and a reposito
 The first tool, `list_sessions`, lists the server's sessions, and needs no sandbox: it only reads the index, so it could be built before sandboxes to settle how tools are defined, called, stored and shown.
 It's idempotent, since reading the index twice changes nothing.
 
-Once there are sandboxes, the next tools are only as many as the sandbox needs to be useful:
+With sandboxes, the next tools are only as many as the sandbox needs to be useful:
 
-- `shell`, which runs a command line with `bash -c` in the agent's sandbox, in the session's working directory, with the environment the sandbox gives it, such as a repository's Nix shell.
+- `shell`, which runs a command line with `bash -c` in the agent's sandbox, starting in its workspace, with the environment the sandbox gives it, such as a repository's Nix shell.
   It returns the exit status and the output, with standard output and standard error interleaved as a terminal would show them.
 - Reading, writing and editing files in the sandbox, as tools of their own rather than through `shell`.
   Models are trained on tools shaped like these, their arguments are simpler to check than a command line, and an edit given as text to replace fails clearly when the text has moved, where a `sed` command may silently do the wrong thing.
@@ -49,7 +49,7 @@ The program is given as a list of arguments, with input on its standard input, i
 Its output streams back as it's written, it can be stopped, and its exit status says how it ended.
 The file tools are built on it too, as small programs run inside the sandbox, since the server never touches the workspace from the host, where its symlinks and git configuration can't be trusted.
 
-Keeping the interface that narrow lets the sandbox change how it isolates commands without any tool changing, and lets tests run tools against a sandbox that is just a temporary directory.
+Keeping the interface that narrow lets the sandbox change how it isolates commands without any tool changing.
 
 ## Tools in templates
 
@@ -185,7 +185,7 @@ These are left until the tools above work, but are why the design keeps room for
   A tool, or a template's entry for it, would be marked as needing approval, its result would wait in the document marked as awaiting it, and clients would write the approval, as they write everything else the user decides.
   Writing the result message before running the call leaves room for that state.
 - A budget on a loop: the number of calls, or the time an agent can spend, before it stops and waits for the user.
-- The shell and file tools, once there are sandboxes to run them in, with the terminal, code and diff blocks they need.
+- The file tools, with the code and diff blocks they need, and the terminal block for `shell`'s output, which until then is shown with its colours stripped.
 - Progress: tools writing their details while they run, and renderers told the time, for anything that counts up.
   No tool needs either until one runs for long enough to watch.
 - Links in styled text, which the web UI would make clickable and the terminal client show as links where the terminal supports them.

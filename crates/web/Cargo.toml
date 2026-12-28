@@ -43,7 +43,7 @@ web-sys = { version = "0.3", features = [
 [dev-dependencies]
 fools-bar-protocol = { path = "../protocol", features = ["tokio"] }
 fools-bar-server = { path = "../server" }
-insta = "1"
+insta = { version = "1", features = ["filters"] }
 tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt", "test-util"] }
 tokio-util = "0.7"

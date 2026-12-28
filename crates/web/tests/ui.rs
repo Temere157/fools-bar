@@ -14,7 +14,7 @@ use fools_bar_protocol::schema::{
 };
 use fools_bar_protocol::wire::{Hello, Incompatible, ServerMessage};
 use fools_bar_protocol::{DocId, Replica, ServerId, SessionId};
-use fools_bar_server::{Clock, Config, Echo, Listener, Providers};
+use fools_bar_server::{Clock, Config, Echo, Listener, Providers, SandboxConfig};
 use fools_bar_web::{App, CLIENT, Client, SessionView, Sources, Storage};
 use leptos::prelude::*;
 use tokio_util::sync::CancellationToken;
@@ -53,6 +53,7 @@ fn start_server_with_agents(
             "echo",
         ),
         agents_dir: agents,
+        sandbox: SandboxConfig::from_env(),
         clock: Box::new(FixedClock),
     };
     tokio::spawn(fools_bar_server::run(
@@ -690,5 +691,45 @@ async fn gives_copies_from_before_servers_had_ids_to_the_first_server_reached() 
             posted.metadata.received
         })
         .await;
+    shutdown.cancel();
+}
+
+/// Runs a real command, so on the real clock: the sandbox's timeout would pass at once on a paused one.
+#[tokio::test]
+async fn shows_a_shell_command_with_its_output() {
+    // The echo provider's timings are measured, and vary from run to run on the real clock.
+    let mut settings = insta::Settings::clone_current();
+    settings.add_filter(r"\d+\.\d+ (s|tok/s)", "[$1]");
+    let _settings = settings.bind_to_scope();
+    let dir = tempfile::tempdir().unwrap();
+    let agents = dir.path().join("agents");
+    std::fs::create_dir(&agents).unwrap();
+    std::fs::write(agents.join("default.md"), "---\ntools: [shell]\n---\n").unwrap();
+    let shutdown = start_server_with_agents(dir.path(), false, Some(agents));
+    let mut harness = Harness::connect(dir.path()).await;
+
+    let id = harness.client.create_session("shell", "default");
+    harness.client.open(&id);
+    harness.flush().await;
+    harness
+        .pump_until(|r| r.loaded(&DocId::Session(id.clone())).then_some(()))
+        .await;
+    harness.client.post(
+        &id,
+        r#"/call shell {"command": "printf 'one\\ntwo\\n'; exit 1"}"#,
+    );
+    harness.flush().await;
+    harness
+        .pump_until(|r| {
+            let session = Session::read(r.doc(&DocId::Session(id.clone()))?).ok()?;
+            let last = session.messages.last()?;
+            (session.messages.len() == 4 && last.status == MessageStatus::Complete).then_some(())
+        })
+        .await;
+    let view_id = id.clone();
+    insta::assert_snapshot!(
+        "shell",
+        harness.render(move || view! { <SessionView id=view_id/> }.into_any())
+    );
     shutdown.cancel();
 }

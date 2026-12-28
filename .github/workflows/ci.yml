@@ -9,6 +9,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      # Ubuntu's AppArmor stops unprivileged processes creating user namespaces, which the tests' sandboxes are made with.
+      - run: sudo sysctl --write kernel.apparmor_restrict_unprivileged_userns=0
       - uses: cachix/install-nix-action@v31
         with:
           extra_nix_config: |

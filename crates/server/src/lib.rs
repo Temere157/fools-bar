@@ -5,6 +5,7 @@
 
 mod agents;
 mod provider;
+mod sandbox;
 mod sessions;
 mod store;
 mod sync;
@@ -28,6 +29,7 @@ pub use provider::{
     ECHO_REASONING, Echo, ModelRef, OpenAi, Part, Piece, Provider, ProviderEntry, Providers,
     Resume, ToolSpec, Turn,
 };
+pub use sandbox::SandboxConfig;
 
 pub struct Config {
     /// Where the documents are kept.
@@ -37,6 +39,8 @@ pub struct Config {
     pub providers: Providers,
     /// The directory of agent templates, or `None` for just the built-in `default`.
     pub agents_dir: Option<PathBuf>,
+    /// How to make sessions' sandboxes, or `None` for a server whose agents can't run commands.
+    pub sandbox: Option<SandboxConfig>,
     pub clock: Box<dyn Clock>,
 }
 
@@ -78,6 +82,10 @@ pub async fn run(
     let store = Arc::new(store::Store::new(&config.state_dir)?);
     let web_root = config.web_root.clone();
     let templates = Arc::new(agents::Templates::new(config.agents_dir.clone()));
+    let sandboxes = Arc::new(sandbox::Sandboxes::new(
+        config.state_dir.join("sandboxes"),
+        config.sandbox.clone(),
+    ));
     let config = Arc::new(config);
 
     let mut router = Router::new()
@@ -102,6 +110,7 @@ pub async fn run(
     tasks.spawn(sessions::supervise(
         store,
         templates,
+        sandboxes,
         config,
         shutdown.clone(),
     ));

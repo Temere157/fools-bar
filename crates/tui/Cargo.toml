@@ -23,7 +23,7 @@ tokio = { version = "1", features = ["macros", "rt", "time"] }
 
 [dev-dependencies]
 fools-bar-server = { path = "../server" }
-insta = "1"
+insta = { version = "1", features = ["filters"] }
 tempfile = "3"
 tokio = { version = "1", features = ["test-util"] }
 tokio-util = "0.7"

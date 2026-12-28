@@ -10,7 +10,7 @@ use fools_bar_protocol::schema::{
     self, Author, Catalogue, Index, Instance, MessageStatus, Session, SessionStatus,
 };
 use fools_bar_protocol::{DocId, Replica};
-use fools_bar_server::{Clock, Config, ECHO_REASONING, Echo, Listener, Providers};
+use fools_bar_server::{Clock, Config, ECHO_REASONING, Echo, Listener, Providers, SandboxConfig};
 use fools_bar_tui::{App, CLIENT, Sources, socket_candidates};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -51,6 +51,7 @@ fn start_server_with_agents(
             "echo",
         ),
         agents_dir: agents,
+        sandbox: SandboxConfig::from_env(),
         clock: Box::new(FixedClock),
     };
     tokio::spawn(fools_bar_server::run(
@@ -355,6 +356,42 @@ async fn shows_tool_calls_folded_until_tab() {
 
     harness.key(KeyCode::Tab).await;
     insta::assert_snapshot!("tool_call_unfolded", harness.screen());
+    shutdown.cancel();
+}
+
+/// Runs a real command, so on the real clock: the sandbox's timeout would pass at once on a paused one.
+#[tokio::test]
+async fn shows_shell_commands_and_their_output() {
+    // The echo provider's timings are measured, and vary from run to run on the real clock.
+    let mut settings = insta::Settings::clone_current();
+    settings.add_filter(r"\d+\.\d+ (s|tok/s)", "[$1]");
+    let _settings = settings.bind_to_scope();
+    let dir = tempfile::tempdir().unwrap();
+    let agents = dir.path().join("agents");
+    std::fs::create_dir(&agents).unwrap();
+    std::fs::write(agents.join("default.md"), "---\ntools: [shell]\n---\n").unwrap();
+    let (socket, shutdown) = start_server_with_agents(dir.path(), false, Some(agents));
+    let mut harness = Harness::connect(&socket).await;
+
+    harness.keys("n").await;
+    harness.keys("shell").await;
+    harness.key(KeyCode::Enter).await;
+    harness
+        .keys(r#"/call shell {"command": "printf 'one\\ntwo\\n'; exit 1"}"#)
+        .await;
+    harness.key(KeyCode::Enter).await;
+    let doc = DocId::Session(SessionId::from_bytes([1; 16]));
+    harness
+        .pump_until(|r| {
+            let session = Session::read(r.doc(&doc)?).ok()?;
+            let last = session.messages.last()?;
+            (session.messages.len() == 4 && last.status == MessageStatus::Complete).then_some(())
+        })
+        .await;
+    insta::assert_snapshot!("shell", harness.screen());
+
+    harness.key(KeyCode::Tab).await;
+    insta::assert_snapshot!("shell_unfolded", harness.screen());
     shutdown.cancel();
 }
 

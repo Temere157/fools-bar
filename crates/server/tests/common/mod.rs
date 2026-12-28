@@ -12,7 +12,7 @@ use fools_bar_protocol::schema::{
     self, Author, Catalogue, Index, Instance, MessageStatus, Role, Session,
 };
 use fools_bar_protocol::{DocId, Replica, SessionId};
-use fools_bar_server::{Clock, Config, Echo, Listener, Provider, Providers};
+use fools_bar_server::{Clock, Config, Echo, Listener, Provider, Providers, SandboxConfig};
 use tokio::net::UnixListener;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
@@ -61,6 +61,7 @@ impl TestServer {
             web_root: None,
             providers,
             agents_dir: agents,
+            sandbox: SandboxConfig::from_env(),
             clock: Box::new(FixedClock),
         };
         let task = tokio::spawn(fools_bar_server::run(
