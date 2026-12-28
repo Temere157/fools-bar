@@ -20,7 +20,7 @@ use futures::future::BoxFuture;
 use serde_json::{Value as Json, json};
 
 use crate::Clock;
-use crate::provider::{ToolSpec, wrap};
+use crate::provider::{ToolSpec, utc, wrap};
 use crate::repositories::Repositories;
 use crate::sandbox::{self, Ending, Finished, Sandboxes};
 use crate::store::Store;
@@ -162,7 +162,9 @@ const LIMIT: usize = 32 * 1024;
 /// What the model is handed of a result, rendered from its details by its tool, the same way every time.
 ///
 /// A tool the server no longer has, or details its tool can't read, are handed over as JSON.
-pub fn for_model(result: &ToolResult, status: MessageStatus) -> String {
+///
+/// `ran` is when the tool started and finished, in milliseconds since the Unix epoch, if it did finish; it's said after the text, past any cut, so the agent can tell how long its work is taking.
+pub fn for_model(result: &ToolResult, status: MessageStatus, ran: Option<(i64, i64)>) -> String {
     let text = if result.failed {
         let error = serde_json::from_value::<Failure>(result.details.clone())
             .map(|f| f.error)
@@ -174,13 +176,33 @@ pub fn for_model(result: &ToolResult, status: MessageStatus) -> String {
             .unwrap_or_else(|| result.details.to_string())
     };
     let text = cut_middle(&text, LIMIT);
-    if status == MessageStatus::Interrupted {
+    let text = if status == MessageStatus::Interrupted {
         format!(
             "{text}\n\n(The server stopped while this tool ran, so the result may be incomplete; it wasn't run again.)"
         )
     } else {
         text
+    };
+    match ran {
+        Some((started, finished)) => format!("{text}\n\n({})", timing(started, finished)),
+        None => text,
     }
+}
+
+/// When a tool finished, in UTC as message tags give times, and how long it took unless that was under a second.
+fn timing(started: i64, finished: i64) -> String {
+    let at = utc(finished);
+    let secs = (finished - started).max(0) / 1000;
+    if secs == 0 {
+        return format!("Finished at {at}.");
+    }
+    let (h, m, s) = (secs / 3600, secs / 60 % 60, secs % 60);
+    let took = match (h, m) {
+        (0, 0) => format!("{s}s"),
+        (0, _) => format!("{m}m{s}s"),
+        _ => format!("{h}h{m}m{s}s"),
+    };
+    format!("Finished at {at}, after {took}.")
 }
 
 /// `text`, keeping its start and end if it's longer than `limit` bytes, with a note of how much was cut.
@@ -392,6 +414,7 @@ impl Tool for ReadSessionTool {
                             from: from.to_owned(),
                             name,
                             text: m.text.clone(),
+                            time: Some(m.sent()),
                         }
                     })
                     .collect(),
@@ -416,7 +439,7 @@ impl Tool for ReadSessionTool {
             text.push_str(&format!(
                 "\n\n<!-- id: {} -->\n{}",
                 message.id,
-                wrap(&author, &message.text)
+                wrap(&author, message.time, &message.text)
             ));
         }
         if details.earlier
@@ -827,6 +850,34 @@ mod tests {
             details: json!({ "a": 1 }),
             failed: false,
         };
-        assert_eq!(for_model(&result, MessageStatus::Complete), r#"{"a":1}"#);
+        assert_eq!(
+            for_model(&result, MessageStatus::Complete, None),
+            r#"{"a":1}"#
+        );
+    }
+
+    #[test]
+    fn says_when_a_tool_finished_and_how_long_it_took() {
+        let result = ToolResult {
+            call: "c".to_owned(),
+            tool: "gone".to_owned(),
+            details: json!(1),
+            failed: false,
+        };
+        let at = 1_700_000_000_000;
+        let ran = |ms| for_model(&result, MessageStatus::Complete, Some((at - ms, at)));
+        assert_eq!(ran(999), "1\n\n(Finished at 2023-11-14T22:13:20Z.)");
+        assert_eq!(
+            ran(45_000),
+            "1\n\n(Finished at 2023-11-14T22:13:20Z, after 45s.)"
+        );
+        assert_eq!(
+            ran(132_000),
+            "1\n\n(Finished at 2023-11-14T22:13:20Z, after 2m12s.)"
+        );
+        assert_eq!(
+            ran(3_725_000),
+            "1\n\n(Finished at 2023-11-14T22:13:20Z, after 1h2m5s.)"
+        );
     }
 }

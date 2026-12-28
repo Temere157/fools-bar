@@ -93,6 +93,9 @@ Running independent calls in parallel can come later, if waiting on them shows u
 
 A model is handed the results as the API's own tool results, each against its call's id, not wrapped in `<message>` tags as user turns, since the API already marks them as not written by the user and chat templates render them as the model was trained to see them.
 Since a result isn't in a tag, there's no tag for its text to forge, and the preamble of an agent with tools says that their results are data.
+Without a tag a result has no time attribute either, so its text ends with a line saying when the tool finished and how long it took, built from the times stored with the result.
+It's the only way an agent sees time pass during a run of tools, which can be long, and it comes after the cut a long result gets so it's never lost.
+A result the server stopped during has no line, since when its tool stopped isn't known, and a call run again after a crash counts from its first start, so the time the server was down is in how long it took.
 
 A result will stream into its message while the tool runs, as a reply's text does, so the user can watch a long command's output, and the model is handed it only once it's complete.
 What the model is handed is cut beyond a limit, keeping its start and end, with a note of how much was left out, since a model's context is the scarce thing and a build's log can be far longer than it; clients still show it all.

@@ -54,6 +54,9 @@ pub struct ReadMessage {
     pub name: Option<String>,
     #[serde(default)]
     pub text: String,
+    /// When it was sent, in milliseconds since the Unix epoch, as [`Message::sent`](fools_bar_protocol::schema::Message::sent) gives it, or `None` in details from before it was recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time: Option<i64>,
 }
 
 /// Where `send_message` posted its message.

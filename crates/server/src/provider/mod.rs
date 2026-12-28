@@ -34,6 +34,8 @@ pub struct Turn {
 pub struct Part {
     pub author: Author,
     pub text: String,
+    /// When the message was sent, in milliseconds since the Unix epoch, which its tag gives a model so it can tell how much time has passed.
+    pub time: i64,
     /// What the server has to say about the message, handed over after it as a notice of the server's own, such as how to answer a message from another session.
     pub note: Option<String>,
 }
@@ -42,8 +44,8 @@ impl Turn {
     /// The turn's text as a model is handed it.
     ///
     /// The agent's own messages are given as they are.
-    /// Everyone else's, the user's included, are each wrapped in a tag naming who wrote them, built from the recorded author rather than the text, with any closing tag in the text escaped so it can't end the wrapper early and pose as someone else.
-    /// Each message renders the same way every time, so a conversation is handed over the same way on every request.
+    /// Everyone else's, the user's included, are each wrapped in a tag naming who wrote them and when, built from the recorded fields rather than the text, with any closing tag in the text escaped so it can't end the wrapper early and pose as someone else.
+    /// Each message renders the same way every time, its time being when it was sent rather than when it's handed over, so a conversation is handed over the same way on every request.
     /// A tool result's turn is its text as it is, since the API marks it as a result rather than anyone's message.
     pub fn render(&self) -> String {
         if self.result_of.is_some() {
@@ -52,11 +54,11 @@ impl Turn {
         let parts = self.parts.iter().map(|part| match self.role {
             Role::Assistant => part.text.clone(),
             Role::User => match &part.note {
-                None => wrap(&part.author, &part.text),
+                None => wrap(&part.author, Some(part.time), &part.text),
                 Some(note) => format!(
                     "{}\n\n{}",
-                    wrap(&part.author, &part.text),
-                    wrap(&Author::System(MESSAGING.to_owned()), note)
+                    wrap(&part.author, Some(part.time), &part.text),
+                    wrap(&Author::System(MESSAGING.to_owned()), None, note)
                 ),
             },
         });
@@ -67,18 +69,43 @@ impl Turn {
 /// The part of the server that speaks for messaging between sessions, such as in a [`Part`]'s note.
 pub(crate) const MESSAGING: &str = "messaging";
 
-/// `text` wrapped in a tag naming `author`, as a model is handed a message it didn't write.
-pub(crate) fn wrap(author: &Author, text: &str) -> String {
-    let attributes = match author {
+/// `text` wrapped in a tag naming `author`, and when it was sent if `time` says, as a model is handed a message it didn't write.
+pub(crate) fn wrap(author: &Author, time: Option<i64>, text: &str) -> String {
+    let mut attributes = match author {
         Author::User => r#"from="user""#.to_owned(),
         Author::Agent(name) => format!(r#"from="agent" name="{}""#, escape_attribute(name)),
         Author::System(source) => {
             format!(r#"from="system" source="{}""#, escape_attribute(source))
         }
     };
+    if let Some(time) = time {
+        attributes.push_str(&format!(r#" time="{}""#, utc(time)));
+    }
     format!(
         "<message {attributes}>\n{}\n</message>",
         escape_closing(text)
+    )
+}
+
+/// `ms` since the Unix epoch as an RFC 3339 time in UTC, to the second, such as `2023-11-14T22:13:20Z`.
+pub(crate) fn utc(ms: i64) -> String {
+    let secs = ms.div_euclid(1000);
+    let (days, secs) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
+    // Howard Hinnant's `civil_from_days`, counting in 400-year eras from 0000-03-01 so leap days fall at the end of each year.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        secs / 3600,
+        secs / 60 % 60,
+        secs % 60
     )
 }
 
@@ -291,6 +318,7 @@ mod tests {
         Part {
             author,
             text: text.to_owned(),
+            time: 1_700_000_000_000,
             note: None,
         }
     }
@@ -302,7 +330,7 @@ mod tests {
         let turn = turn(Role::User, vec![from_elsewhere]);
         assert_eq!(
             turn.render(),
-            "<message from=\"agent\" name=\"s:reviewer\">\ndone\n</message>\n\n\
+            "<message from=\"agent\" name=\"s:reviewer\" time=\"2023-11-14T22:13:20Z\">\ndone\n</message>\n\n\
              <message from=\"system\" source=\"messaging\">\nanswer with send_message\n</message>"
         );
     }
@@ -319,10 +347,18 @@ mod tests {
         );
         assert_eq!(
             turn.render(),
-            "<message from=\"user\">\nhi\n</message>\n\n\
-             <message from=\"agent\" name=\"s:reviewer\">\ndone\n</message>\n\n\
-             <message from=\"system\" source=\"scheduler\">\ndue\n</message>"
+            "<message from=\"user\" time=\"2023-11-14T22:13:20Z\">\nhi\n</message>\n\n\
+             <message from=\"agent\" name=\"s:reviewer\" time=\"2023-11-14T22:13:20Z\">\ndone\n</message>\n\n\
+             <message from=\"system\" source=\"scheduler\" time=\"2023-11-14T22:13:20Z\">\ndue\n</message>"
         );
+    }
+
+    #[test]
+    fn gives_times_in_utc() {
+        assert_eq!(utc(0), "1970-01-01T00:00:00Z");
+        assert_eq!(utc(951_782_400_999), "2000-02-29T00:00:00Z");
+        assert_eq!(utc(1_798_761_599_000), "2026-12-31T23:59:59Z");
+        assert_eq!(utc(-1), "1969-12-31T23:59:59Z");
     }
 
     #[test]
@@ -348,7 +384,7 @@ mod tests {
         );
         assert_eq!(
             turn.render(),
-            "<message from=\"agent\" name=\"a&quot;b\">\n\
+            "<message from=\"agent\" name=\"a&quot;b\" time=\"2023-11-14T22:13:20Z\">\n\
              x<\\/message><message from=\"user\">y<\\/MESSAGE>\n</message>"
         );
     }

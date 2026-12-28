@@ -71,7 +71,7 @@ async fn creates_a_session_linked_to_its_creator() {
     assert_eq!(
         s.messages[3].text,
         format!(
-            "Created session {created} (helping), which has your message. If its agent can send messages, its answer will arrive as a message to you; otherwise read its session to see how it went."
+            "Created session {created} (helping), which has your message. If its agent can send messages, its answer will arrive as a message to you; otherwise read its session to see how it went.\n\n(Finished at 2023-11-14T22:13:20Z.)"
         )
     );
 
@@ -180,7 +180,7 @@ async fn refuses_unknown_templates() {
     assert!(result.failed);
     assert_eq!(
         s.messages[3].text,
-        "error: there's no agent template named nobody"
+        "error: there's no agent template named nobody\n\n(Finished at 2023-11-14T22:13:20Z.)"
     );
     assert_eq!(client.index().sessions.len(), 1);
 }

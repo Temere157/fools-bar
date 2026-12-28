@@ -70,7 +70,9 @@ async fn calls_a_tool_and_replies_to_its_result() {
 
     assert_eq!(
         reply.text,
-        format!("- {id}: first (running, agents: default, this session)")
+        format!(
+            "- {id}: first (running, agents: default, this session)\n\n(Finished at 2023-11-14T22:13:20Z.)"
+        )
     );
     assert!(reply.calls.is_empty());
 }
@@ -129,7 +131,9 @@ async fn hands_tools_and_results_to_the_api() {
     let id = session.as_str();
     assert_eq!(
         tool["content"],
-        format!("- {id}: first (running, agents: default, this session)")
+        format!(
+            "- {id}: first (running, agents: default, this session)\n\n(Finished at 2023-11-14T22:13:20Z.)"
+        )
     );
     assert_eq!(s.messages[3].text, "one session");
 }
@@ -169,7 +173,9 @@ async fn runs_an_idempotent_call_again_after_a_crash() {
     let id = session.as_str();
     assert_eq!(
         s.messages[3].text,
-        format!("- {id}: first (running, agents: default, this session)")
+        format!(
+            "- {id}: first (running, agents: default, this session)\n\n(Finished at 2023-11-14T22:13:20Z.)"
+        )
     );
 }
 
@@ -236,7 +242,10 @@ async fn refuses_calls_to_tools_the_agent_lacks() {
             ("c2", "there's no tool named nope")
         ]
     );
-    assert_eq!(s.messages[4].text, "error: there's no tool named nope");
+    assert_eq!(
+        s.messages[4].text,
+        "error: there's no tool named nope\n\n(Finished at 2023-11-14T22:13:20Z.)"
+    );
 }
 
 #[tokio::test(start_paused = true)]

@@ -3,12 +3,12 @@ source: crates/tui/tests/tui.rs
 expression: harness.screen()
 ---
 "┌lister──────────────────────────────────────────┐"
-"│          ● lister 01010101 · default (this     │"
 "│session)                                        │"
 "│        echo                                    │"
 "│default - 01010101010101010101010101010101:     │"
-"│lister (running, agents: default, this session) │"
-"│        echo · 8 tokens · 1.0 tok/s             │"
+"│lister (running, agents: default, this          │"
+"│session)(Finished at 2023-11-14T22:13:20Z.)     │"
+"│        echo · 10 tokens · 1.0 tok/s            │"
 "└────────────────────────────────────────────────┘"
 "┌message─────────────────────────────────────────┐"
 "│▏                                               │"

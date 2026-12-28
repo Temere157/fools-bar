@@ -3,12 +3,12 @@ source: crates/tui/tests/tui.rs
 expression: harness.screen()
 ---
 "┌shell───────────────────────────────────────────┐"
-"│'one\\ntwo\\n'; exit 1"}                        │"
 "│default ▸ $ printf 'one\ntwo\n'; exit 1         │"
 "│          exit status 1 · 2 lines               │"
 "│        echo                                    │"
-"│default onetwo(exit status 1)                   │"
-"│        echo · 3 tokens · [tok/s]             │"
+"│default onetwo(exit status 1)(Finished at       │"
+"│2023-11-14T22:13:20Z.)                          │"
+"│        echo · 5 tokens · [tok/s]             │"
 "└────────────────────────────────────────────────┘"
 "┌message─────────────────────────────────────────┐"
 "│▏                                               │"

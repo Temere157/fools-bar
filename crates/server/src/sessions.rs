@@ -132,10 +132,13 @@ impl SessionTask {
         loop {
             changed.borrow_and_update();
             catalogue.borrow_and_update();
-            let session = doc.read(Session::read)?;
+            let mut session = doc.read(Session::read)?;
             let instance = self.instance(&session);
             let author = instance.author();
-            self.stamp_received(&doc, &author)?;
+            // Read again once stamped, so the reply is handed the times the messages will keep.
+            if self.stamp_received(&doc, &author)? {
+                session = doc.read(Session::read)?;
+            }
             let mut pending = session.pending(&author);
             if pending == Some(Pending::Reply) && over_limit(&session, &author) {
                 if !limit_noticed(&session) {
@@ -476,8 +479,8 @@ impl SessionTask {
         }
     }
 
-    /// Records the server seeing the user's messages it hasn't yet.
-    fn stamp_received(&self, doc: &Entry, agent: &Author) -> anyhow::Result<()> {
+    /// Records the server seeing the user's messages it hasn't yet, returning whether there were any.
+    fn stamp_received(&self, doc: &Entry, agent: &Author) -> anyhow::Result<bool> {
         let unreceived = doc.read(|doc| schema::unreceived(doc, agent));
         if !unreceived.is_empty() {
             let now = self.config.clock.now_ms();
@@ -487,7 +490,7 @@ impl SessionTask {
                 }
             })?;
         }
-        Ok(())
+        Ok(!unreceived.is_empty())
     }
 
     fn set_status(&self, status: SessionStatus) -> anyhow::Result<()> {
@@ -569,6 +572,7 @@ fn conversation(session: &Session, replying: &Agent<'_>, excluding: Option<&str>
         let part = Part {
             author: m.author.clone(),
             text: m.text.clone(),
+            time: m.sent(),
             note: m
                 .author
                 .session()
@@ -595,7 +599,12 @@ fn conversation(session: &Session, replying: &Agent<'_>, excluding: Option<&str>
                 role: Role::User,
                 parts: vec![Part {
                     author: message.author.clone(),
-                    text: tools::for_model(result, message.status),
+                    text: tools::for_model(
+                        result,
+                        message.status,
+                        message.metadata.finished.map(|f| (message.created, f)),
+                    ),
+                    time: message.sent(),
                     note: None,
                 }],
                 calls: Vec::new(),

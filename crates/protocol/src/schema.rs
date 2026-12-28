@@ -943,6 +943,13 @@ impl Session {
 }
 
 impl Message {
+    /// When the message was sent, in milliseconds since the Unix epoch, by the server's clock where it has one.
+    ///
+    /// That is when the server first saw a user's message, falling back to when the client wrote it, and when the server wrote anyone else's.
+    pub fn sent(&self) -> i64 {
+        self.metadata.received.unwrap_or(self.created)
+    }
+
     /// Whether `participant` is handed this message: one it wrote, or one for everyone or for it.
     ///
     /// The user sees every message regardless; this is for what a participant acts on.
