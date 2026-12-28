@@ -57,15 +57,15 @@ So who wrote a message goes in its text.
 Every message the agent didn't write is wrapped in a tag saying who did, the user's included:
 
 ```text
-<message from="user">
+<message from="user" time="2026-12-28T05:44:58Z">
 Can you check the tests?
 </message>
 
-<message from="agent" name="3f2a…:reviewer">
+<message from="agent" name="3f2a…:reviewer" time="2026-12-28T06:12:03Z">
 The tests pass on my side.
 </message>
 
-<message from="system" source="scheduler">
+<message from="system" source="scheduler" time="2026-12-28T09:00:00Z">
 The reminder set for 9:00 is due.
 </message>
 ```
@@ -74,7 +74,15 @@ Wrapping the user's messages too means every message is presented the same way, 
 Leaving the user's unwrapped was turned down: it saves a few tokens a message, but makes the user's messages the one case a model has to recognise by what's missing, and the only text left unescaped.
 Keeping the prompts of sessions from before authors identical, for the provider's cache, wasn't worth a special case: caches last minutes.
 
-What a tag says is built from the stored fields, never taken from a message's text, and the same message always renders the same way, with no timestamps or random values, so a conversation is handed over the same way on every request.
+What a tag says is built from the stored fields, never taken from a message's text, and the same message always renders the same way, with no random values, so a conversation is handed over the same way on every request.
+
+The tag says when the message was sent, so an agent can tell how much time has passed between messages, such as a user coming back hours later or another agent answering after a long run of work.
+Nothing else in the conversation tells it, and a model left to assume no time has passed will treat stale state as current.
+The time is the one stored with the message, never the time it's handed over, so it doesn't change between requests and break the provider's cache.
+It's the server's clock wherever there is one: when the server first saw a user's message, since the client's clock may be wrong and its message may have been written while disconnected, and when the server wrote anyone else's.
+Times are given in UTC to the second, as RFC 3339; the server doesn't know the user's time zone.
+An agent's own messages are handed over bare, as the assistant's, so they carry no time; putting one in them would teach the model to write timestamps into its replies.
+Tool results carry none either, being the API's own turns rather than tagged messages, so how long a run of tools took shows in the time of the next message.
 
 Chat templates differ on two messages in a row from the same role: some join them, and some refuse the request.
 So consecutive messages that are handed over as the same role are joined into one, separated by a blank line, each keeping its tag, which also covers the user posting twice before a reply.

@@ -392,6 +392,7 @@ impl Tool for ReadSessionTool {
                             from: from.to_owned(),
                             name,
                             text: m.text.clone(),
+                            time: Some(m.sent()),
                         }
                     })
                     .collect(),
@@ -416,7 +417,7 @@ impl Tool for ReadSessionTool {
             text.push_str(&format!(
                 "\n\n<!-- id: {} -->\n{}",
                 message.id,
-                wrap(&author, &message.text)
+                wrap(&author, message.time, &message.text)
             ));
         }
         if details.earlier

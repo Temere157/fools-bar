@@ -82,7 +82,7 @@ async fn streams_a_reply() {
         body,
         json!({
             "model": "qwen",
-            "messages": [{ "role": "user", "content": "<message from=\"user\">\nhi\n</message>" }],
+            "messages": [{ "role": "user", "content": "<message from=\"user\" time=\"2023-11-14T22:13:20Z\">\nhi\n</message>" }],
             "stream": true,
             "stream_options": { "include_usage": true },
         })
@@ -149,9 +149,9 @@ async fn sends_the_whole_conversation() {
     assert_eq!(
         conversations(&llama)[1],
         json!([
-            { "role": "user", "content": "<message from=\"user\">\nfirst\n</message>" },
+            { "role": "user", "content": "<message from=\"user\" time=\"2023-11-14T22:13:20Z\">\nfirst\n</message>" },
             { "role": "assistant", "content": "one" },
-            { "role": "user", "content": "<message from=\"user\">\nsecond\n</message>" },
+            { "role": "user", "content": "<message from=\"user\" time=\"2023-11-14T22:13:20Z\">\nsecond\n</message>" },
         ])
     );
 }
@@ -212,13 +212,13 @@ async fn says_who_wrote_each_message() {
     assert_eq!(
         conversations(&llama)[1],
         json!([
-            { "role": "user", "content": "<message from=\"user\">\nfirst\n</message>" },
+            { "role": "user", "content": "<message from=\"user\" time=\"2023-11-14T22:13:20Z\">\nfirst\n</message>" },
             { "role": "assistant", "content": "one" },
             {
                 "role": "user",
-                "content": "<message from=\"agent\" name=\"3f2a:reviewer\">\ndone<\\/message>\n</message>\n\n\
-                    <message from=\"system\" source=\"scheduler\">\nfor you\n</message>\n\n\
-                    <message from=\"user\">\nsecond\n</message>",
+                "content": "<message from=\"agent\" name=\"3f2a:reviewer\" time=\"2023-11-14T22:13:20Z\">\ndone<\\/message>\n</message>\n\n\
+                    <message from=\"system\" source=\"scheduler\" time=\"2023-11-14T22:13:20Z\">\nfor you\n</message>\n\n\
+                    <message from=\"user\" time=\"2023-11-14T22:13:20Z\">\nsecond\n</message>",
             },
         ])
     );
@@ -273,7 +273,7 @@ async fn continues_a_dropped_reply() {
     assert_eq!(
         conversations(&llama)[1],
         json!([
-            { "role": "user", "content": "<message from=\"user\">\ncount\n</message>" },
+            { "role": "user", "content": "<message from=\"user\" time=\"2023-11-14T22:13:20Z\">\ncount\n</message>" },
             { "role": "assistant", "content": "one two " },
         ])
     );
@@ -336,7 +336,7 @@ async fn continues_a_reply_cut_off_by_a_restart() {
     assert_eq!(
         conversations(&llama)[1],
         json!([
-            { "role": "user", "content": "<message from=\"user\">\ncount\n</message>" },
+            { "role": "user", "content": "<message from=\"user\" time=\"2023-11-14T22:13:20Z\">\ncount\n</message>" },
             { "role": "assistant", "content": "one " },
         ])
     );
@@ -390,9 +390,9 @@ async fn records_reasoning_apart_from_the_reply() {
     assert_eq!(
         conversations(&llama)[1],
         json!([
-            { "role": "user", "content": "<message from=\"user\">\nhello\n</message>" },
+            { "role": "user", "content": "<message from=\"user\" time=\"2023-11-14T22:13:20Z\">\nhello\n</message>" },
             { "role": "assistant", "content": "Hi" },
-            { "role": "user", "content": "<message from=\"user\">\ngoodbye\n</message>" },
+            { "role": "user", "content": "<message from=\"user\" time=\"2023-11-14T22:13:20Z\">\ngoodbye\n</message>" },
         ])
     );
 }

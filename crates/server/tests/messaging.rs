@@ -266,9 +266,9 @@ async fn reads_another_sessions_conversation() {
         format!(
             "Session {id} (worker):\n\n\
              <!-- id: {second_reply} -->\n\
-             <message from=\"agent\" name=\"{id}:default\">\nsecond\n</message>\n\n\
+             <message from=\"agent\" name=\"{id}:default\" time=\"2023-11-14T22:13:20Z\">\nsecond\n</message>\n\n\
              <!-- id: w3 -->\n\
-             <message from=\"user\">\n!call list_sessions {{}}\n</message>\n\n\
+             <message from=\"user\" time=\"2023-11-14T22:13:20Z\">\n!call list_sessions {{}}\n</message>\n\n\
              There are earlier messages: read them with `before` set to {second_reply}."
         )
     );
@@ -361,7 +361,7 @@ async fn reminds_the_model_how_to_answer_another_session() {
     assert_eq!(
         messages[1]["content"],
         format!(
-            "<message from=\"agent\" name=\"{lead}:lead\">\nbuild it\n</message>\n\n\
+            "<message from=\"agent\" name=\"{lead}:lead\" time=\"2023-11-14T22:13:20Z\">\nbuild it\n</message>\n\n\
              <message from=\"system\" source=\"messaging\">\n\
              That message came from another session, so your reply here won't reach it. \
              To answer it, call send_message with session {lead} and agent lead.\n\
