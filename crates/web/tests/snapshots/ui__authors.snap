@@ -1,6 +1,6 @@
 ---
 source: crates/web/tests/ui.rs
-expression: "harness.render(move || view! { <SessionView id=view_id/> }.into_any())"
+expression: "harness.render(move ||\n{\n    view!\n    { <SessionView id=view_id on_open=Callback::new(|_| {})/> }.into_any()\n})"
 ---
 <section class="session">
 <header>
@@ -23,7 +23,7 @@ expression: "harness.render(move || view! { <SessionView id=view_id/> }.into_any
 </div>
 </li>
 <li class="message  assistant">
-<span class="who">3f2a:reviewer</span>
+<a href="" title="Open session 02020202020202020202020202020202" class="who">reviewer in builds</a>
 <div class="body">
 <!>
 <!--<() />-->

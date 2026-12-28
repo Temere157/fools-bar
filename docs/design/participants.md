@@ -135,8 +135,6 @@ These are notes for when each is built.
 
 - System notices arrive with the first feature that needs one.
   A notice that only informs should be marked as needing no reply, so it doesn't start a reply the user didn't ask for.
-- Messages from other sessions arrive with the tools [messaging](messaging.md) plans.
-  Clients should name the session such a message came from and link to it.
 - Before a session has a second agent, the rule for replying has to change, or two agents would answer each other forever.
   The plan is for an agent to reply only to the user's messages and to messages addressed to it, and for the server to stop answering between agents after a few exchanges with no message from the user.
 - A message addressed to one agent should only ask that agent for a reply, which the rule above gives once agents other than the default exist.

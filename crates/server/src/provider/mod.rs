@@ -34,6 +34,8 @@ pub struct Turn {
 pub struct Part {
     pub author: Author,
     pub text: String,
+    /// What the server has to say about the message, handed over after it as a notice of the server's own, such as how to answer a message from another session.
+    pub note: Option<String>,
 }
 
 impl Turn {
@@ -49,13 +51,24 @@ impl Turn {
         }
         let parts = self.parts.iter().map(|part| match self.role {
             Role::Assistant => part.text.clone(),
-            Role::User => wrap(&part.author, &part.text),
+            Role::User => match &part.note {
+                None => wrap(&part.author, &part.text),
+                Some(note) => format!(
+                    "{}\n\n{}",
+                    wrap(&part.author, &part.text),
+                    wrap(&Author::System(MESSAGING.to_owned()), note)
+                ),
+            },
         });
         parts.collect::<Vec<_>>().join("\n\n")
     }
 }
 
-fn wrap(author: &Author, text: &str) -> String {
+/// The part of the server that speaks for messaging between sessions, such as in a [`Part`]'s note.
+pub(crate) const MESSAGING: &str = "messaging";
+
+/// `text` wrapped in a tag naming `author`, as a model is handed a message it didn't write.
+pub(crate) fn wrap(author: &Author, text: &str) -> String {
     let attributes = match author {
         Author::User => r#"from="user""#.to_owned(),
         Author::Agent(name) => format!(r#"from="agent" name="{}""#, escape_attribute(name)),
@@ -278,7 +291,20 @@ mod tests {
         Part {
             author,
             text: text.to_owned(),
+            note: None,
         }
+    }
+
+    #[test]
+    fn hands_notes_over_after_their_message() {
+        let mut from_elsewhere = part(Author::Agent("s:reviewer".to_owned()), "done");
+        from_elsewhere.note = Some("answer with send_message".to_owned());
+        let turn = turn(Role::User, vec![from_elsewhere]);
+        assert_eq!(
+            turn.render(),
+            "<message from=\"agent\" name=\"s:reviewer\">\ndone\n</message>\n\n\
+             <message from=\"system\" source=\"messaging\">\nanswer with send_message\n</message>"
+        );
     }
 
     #[test]

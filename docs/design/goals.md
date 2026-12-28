@@ -10,7 +10,7 @@ Agents come in various kinds with different capabilities, coding being only one 
 - Access control is handled outside the project.
   The server listens only on the sockets systemd hands it and doesn't authenticate clients; reaching it from elsewhere goes through a proxy that does.
 - Sessions are independent: each has its own conversation and work, and runs unaffected by the others.
-  Agents can still be given tools for sessions to communicate, as [messaging](messaging.md) plans, so nothing should rely on a session never learning of another.
+  Agents can be given tools for sessions to communicate, as [messaging](messaging.md) describes, so nothing should rely on a session never learning of another.
 - A personal project: likely published as open source, but not open to contributions.
   Its documentation is written for working on it, not for selling it.
 

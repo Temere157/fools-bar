@@ -3,7 +3,9 @@
 use fools_bar_protocol::schema::{MessageStatus, ToolCall, ToolResult};
 use serde_json::Value as Json;
 
-use crate::details::{Failure, ListSessions, Shell, strip_escapes};
+use crate::details::{
+    Failure, ListSessions, ReadMessage, ReadSession, SendMessage, Shell, strip_escapes,
+};
 use crate::styled::{Line, Span, Style, bold, span};
 
 /// Where a call has got to.
@@ -49,6 +51,8 @@ trait Renderer: Sync {
 fn renderer(tool: &str) -> Option<&'static dyn Renderer> {
     match tool {
         "list_sessions" => Some(&ListSessionsRenderer),
+        "read_session" => Some(&ReadSessionRenderer),
+        "send_message" => Some(&SendMessageRenderer),
         "shell" => Some(&ShellRenderer),
         _ => None,
     }
@@ -184,11 +188,162 @@ impl Renderer for ListSessionsRenderer {
                     span(Style::Plain, session.title.clone()),
                     span(Style::Dim, format!(" {}", short_id(&session.id))),
                 ];
+                if !session.agents.is_empty() {
+                    line.push(span(
+                        Style::Muted,
+                        format!(" · {}", session.agents.join(", ")),
+                    ));
+                }
                 if session.current {
                     line.push(span(Style::Accent, " (this session)"));
                 }
                 line
             }));
+        }
+        Some(lines)
+    }
+}
+
+/// The start of a session's id named in a call's arguments, if there is one.
+fn session_argument(arguments: Option<&Json>) -> Option<String> {
+    arguments
+        .and_then(|a| a.get("session")?.as_str())
+        .map(|session| short_id(session).to_owned())
+}
+
+/// A session as a result names it, by its title and the start of its id.
+fn session_spans(title: &str, id: &str) -> Vec<Span> {
+    let mut spans = Vec::new();
+    if !title.is_empty() {
+        spans.push(span(Style::Accent, title.to_owned()));
+        spans.push(span(Style::Plain, " "));
+    }
+    spans.push(span(Style::Dim, short_id(id).to_owned()));
+    spans
+}
+
+/// `text`'s first line, cut to fit on one, marked as cut if anything follows it.
+fn first_line(text: &str) -> String {
+    let mut lines = text.trim().lines();
+    let first = lines.next().unwrap_or_default();
+    if lines.next().is_some() && first.chars().count() < ONE_LINE {
+        format!("{first}…")
+    } else {
+        cut(first)
+    }
+}
+
+struct ReadSessionRenderer;
+
+impl ReadSessionRenderer {
+    /// Who wrote a message read from `session`: its own agents by their ids, and others by theirs and the start of their session's.
+    fn who(session: &str, message: &ReadMessage) -> String {
+        match (message.from.as_str(), &message.name) {
+            ("agent", Some(name)) => match name.split_once(':') {
+                Some((from, agent)) if from == session => agent.to_owned(),
+                Some((from, agent)) => format!("{agent} in {}", short_id(from)),
+                None => name.clone(),
+            },
+            ("user", _) => "user".to_owned(),
+            ("system", _) => "system".to_owned(),
+            (from, _) => from.to_owned(),
+        }
+    }
+}
+
+impl Renderer for ReadSessionRenderer {
+    fn call(&self, arguments: Option<&Json>) -> Line {
+        let mut line = vec![bold(Style::Title, "read")];
+        if let Some(session) = session_argument(arguments) {
+            line.push(span(Style::Plain, " "));
+            line.push(span(Style::Accent, session));
+        }
+        if let Some(before) = arguments.and_then(|a| a.get("before")?.as_str()) {
+            line.push(span(Style::Muted, format!(" before {before}")));
+        }
+        line
+    }
+
+    fn result(&self, details: &Json, state: State, expanded: bool) -> Option<Vec<Line>> {
+        if state == State::Running && details.is_null() {
+            return Some(vec![vec![span(Style::Warning, "⋮ reading…")]]);
+        }
+        let details: ReadSession = serde_json::from_value(details.clone()).ok()?;
+        let mut summary = session_spans(&details.title, &details.session);
+        summary.push(span(
+            Style::Muted,
+            match details.messages.len() {
+                0 => " · no messages".to_owned(),
+                1 => " · 1 message".to_owned(),
+                n => format!(" · {n} messages"),
+            },
+        ));
+        if details.earlier {
+            summary.push(span(Style::Muted, ", more before"));
+        }
+        let mut lines = vec![summary];
+        if !expanded {
+            if let Some(last) = details.messages.last() {
+                lines.push(vec![
+                    bold(
+                        Style::Plain,
+                        format!("{} ", Self::who(&details.session, last)),
+                    ),
+                    span(Style::Dim, first_line(&last.text)),
+                ]);
+            }
+            return Some(lines);
+        }
+        for message in &details.messages {
+            let who = bold(Style::Plain, Self::who(&details.session, message));
+            lines.push(vec![who]);
+            lines.extend(
+                message
+                    .text
+                    .lines()
+                    .map(|line| vec![span(Style::Plain, format!("  {line}"))]),
+            );
+        }
+        Some(lines)
+    }
+}
+
+struct SendMessageRenderer;
+
+impl Renderer for SendMessageRenderer {
+    fn call(&self, arguments: Option<&Json>) -> Line {
+        let mut line = vec![bold(Style::Title, "message")];
+        let agent = arguments.and_then(|a| a.get("agent")?.as_str());
+        if let Some(session) = session_argument(arguments) {
+            line.push(span(Style::Muted, " → "));
+            if let Some(agent) = agent {
+                line.push(span(Style::Plain, format!("{agent} in ")));
+            }
+            line.push(span(Style::Accent, session));
+        }
+        line
+    }
+
+    fn result(&self, details: &Json, state: State, expanded: bool) -> Option<Vec<Line>> {
+        if state == State::Running && details.is_null() {
+            return Some(vec![vec![span(Style::Warning, "⋮ sending…")]]);
+        }
+        let details: SendMessage = serde_json::from_value(details.clone()).ok()?;
+        let mut summary = vec![span(Style::Success, "sent"), span(Style::Muted, " to ")];
+        if let Some(agent) = &details.agent {
+            summary.push(span(Style::Plain, format!("{agent} in ")));
+        }
+        summary.extend(session_spans(&details.title, &details.session));
+        let mut lines = vec![summary];
+        if expanded {
+            lines.extend(
+                details
+                    .text
+                    .lines()
+                    .map(|line| vec![span(Style::Plain, line.to_owned())]),
+            );
+        } else if !details.text.is_empty() {
+            lines.push(vec![span(Style::Dim, first_line(&details.text))]);
         }
         Some(lines)
     }
@@ -317,6 +472,88 @@ mod tests {
                 false
             )),
             ["nope", "failed: there's no tool named nope"]
+        );
+    }
+
+    #[test]
+    fn renders_messages_sent() {
+        let result = ToolResult {
+            call: "c1".to_owned(),
+            tool: "send_message".to_owned(),
+            details: json!({
+                "session": "0123456789abcdef0123456789abcdef",
+                "title": "builds",
+                "agent": "default",
+                "message": "m",
+                "text": "build it\nthen test it",
+            }),
+            failed: false,
+        };
+        let call = call(
+            "send_message",
+            r#"{"session": "0123456789abcdef0123456789abcdef", "text": "build it\nthen test it", "agent": "default"}"#,
+        );
+        assert_eq!(
+            text(&render(&call, Some(&result), State::Complete, false)),
+            [
+                "message → default in 01234567",
+                "sent to default in builds 01234567",
+                "build it…",
+            ]
+        );
+        assert_eq!(
+            text(&render(&call, Some(&result), State::Complete, true)),
+            [
+                "message → default in 01234567",
+                "sent to default in builds 01234567",
+                "build it",
+                "then test it",
+            ]
+        );
+    }
+
+    #[test]
+    fn renders_sessions_read() {
+        let result = ToolResult {
+            call: "c1".to_owned(),
+            tool: "read_session".to_owned(),
+            details: json!({
+                "session": "0123456789abcdef0123456789abcdef",
+                "title": "builds",
+                "messages": [
+                    { "id": "a", "from": "user", "text": "build it\nplease" },
+                    { "id": "b", "from": "agent", "name": "fedcba9876543210fedcba9876543210:lead", "text": "and test it" },
+                    { "id": "c", "from": "agent", "name": "0123456789abcdef0123456789abcdef:default", "text": "built" },
+                ],
+                "earlier": true,
+            }),
+            failed: false,
+        };
+        let call = call(
+            "read_session",
+            r#"{"session": "0123456789abcdef0123456789abcdef", "before": "z"}"#,
+        );
+        assert_eq!(
+            text(&render(&call, Some(&result), State::Complete, false)),
+            [
+                "read 01234567 before z",
+                "builds 01234567 · 3 messages, more before",
+                "default built",
+            ]
+        );
+        assert_eq!(
+            text(&render(&call, Some(&result), State::Complete, true)),
+            [
+                "read 01234567 before z",
+                "builds 01234567 · 3 messages, more before",
+                "user",
+                "  build it",
+                "  please",
+                "lead in fedcba98",
+                "  and test it",
+                "default",
+                "  built",
+            ]
         );
     }
 

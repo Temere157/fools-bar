@@ -22,6 +22,56 @@ pub struct SessionSummary {
     /// Whether it's the session the call was made in.
     #[serde(default)]
     pub current: bool,
+    /// The ids of its agents.
+    #[serde(default)]
+    pub agents: Vec<String>,
+}
+
+/// A page of another session's conversation, as `read_session` found it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReadSession {
+    /// The session's id.
+    pub session: String,
+    #[serde(default)]
+    pub title: String,
+    /// Oldest first.
+    #[serde(default)]
+    pub messages: Vec<ReadMessage>,
+    /// Whether the session has messages before these.
+    #[serde(default)]
+    pub earlier: bool,
+}
+
+/// One message `read_session` read.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReadMessage {
+    pub id: String,
+    /// What kind of author wrote it: `user`, `agent` or `system`.
+    #[serde(default)]
+    pub from: String,
+    /// An agent's id, as `session:agent`, or the part of the server that wrote a notice.
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub text: String,
+}
+
+/// Where `send_message` posted its message.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SendMessage {
+    /// The session's id.
+    pub session: String,
+    #[serde(default)]
+    pub title: String,
+    /// The agent it was addressed to, or `None` if it was for the whole session.
+    #[serde(default)]
+    pub agent: Option<String>,
+    /// The message's id in that session.
+    #[serde(default)]
+    pub message: String,
+    /// What it said.
+    #[serde(default)]
+    pub text: String,
 }
 
 /// The details of a call that failed before or instead of its tool saying anything of its own.

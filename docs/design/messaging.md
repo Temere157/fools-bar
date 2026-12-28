@@ -15,7 +15,7 @@ None of them runs anything in a sandbox.
 - `list_sessions` lists each session's agents as well as its id, title and status, so an agent can address one of them when it needs to.
 - `read_session` reads another session's conversation, a page at a time from its most recent message back, as far as a message id given to read before.
   It's handed to the model with the same `<message>` tags its own conversation is, so it reads the same way.
-  It leaves out what the session's agents themselves aren't handed of each other's work: reasoning, tool results, and messages addressed to one participant.
+  It leaves out what the session's agents themselves aren't handed of each other's work, reasoning, tool calls and their results, and messages addressed to one participant, and so replies left with no text, such as one that only called tools.
   It's idempotent, since reading changes nothing.
 - `send_message` posts a message into another session, from the calling agent.
   It's addressed to the session as a whole, with no recipient, and can be addressed to one of the session's agents instead.
@@ -36,7 +36,8 @@ Until a session can have several agents, as [agents](agents.md#still-to-do) plan
 When it can, a message for the whole session will follow the same rule for replying as a message from the user does, whatever that comes to be, so sending to a session keeps working without the sender learning who is in it.
 Addressing one agent is for when the sender does know, such as answering the agent that asked.
 If that agent wants the sender to see its answer, it sends a message back, which wakes the sender in turn.
-Its reply in its own session stays there, so the preamble of an agent with `send_message` says so, and the tool's description says how to answer a message from another session.
+Its reply in its own session stays there, which a model is unlikely to expect, so it's reminded wherever it would act on such a message: the preamble of an agent with `send_message` says so, the tool's description says how to answer, and every message from another session is handed over followed by a notice from the server naming the session and agent to answer with the tool.
+The notice is rendered when the conversation is handed over, not stored, as the tags are, so it's the same on every request and changes everywhere at once if its wording does.
 
 That keeps every exchange in the documents: no tool waits on another session, so two sessions waiting on each other can't deadlock, and a crash is recovered from the documents as [sessions](sessions.md#running-sessions) recovers everything else.
 
@@ -83,26 +84,23 @@ Limiting an agent to the sessions it created, or that have messaged it, may come
 
 Two sessions' agents could message each other forever, each answer waking the other.
 So a session stops replying to messages from other sessions after ten in a row with nothing from the user in between.
-The server then posts a notice saying so, needing no reply, and the session waits for the user, whose next message starts the count again.
+The server then posts a notice saying so, once, and the session stays held, answering neither the notice nor more messages from other sessions, until the user's next message starts the count again.
 
 A session an agent created has never had a message from the user, so its creating message counts towards the ten like any other.
 This is the same budget participants plans for several agents in one session, applied to messages that come from elsewhere, and it's likely the two will be one rule.
 
 ## Showing it
 
-Clients label a message from another session by its agent and link to that session.
-The renderers for `send_message` and `create_session` show where the message went, or the session that was made, as a link, and `read_session`'s show which session it read.
-The sessions list shows the sessions an agent created under the session that created them, and a session's links beside it, with the kinds it doesn't know shown generically.
-
-## The order to build it in
-
-1. `read_session`, and the agents in `list_sessions`, which only read.
-2. `send_message`, clients labelling and linking messages from other sessions, and the limit on loops.
-3. `create_session`, with links between sessions in the index and `created-by` as their first kind.
+Clients label a message from another session by its agent and that session's title, and the web UI links the label to the session.
+The renderers for these tools name the session they reached by its title and the start of its id; they'll link to it once styled text can carry links, as [tools](tools.md#still-to-do) plans, and so will the terminal client's labels, where a terminal supports links.
+The sessions list will show the sessions an agent created under the session that created them, and a session's links beside it, with the kinds it doesn't know shown generically.
 
 ## Still to do
 
-These are left until the tools above work:
+- `create_session`, with links between sessions in the index and `created-by` as their first kind, as [above](#links-between-sessions).
+- Links to sessions in renderers and in the terminal client, as [above](#showing-it).
+
+These are left until the tools work, and agents have used them a while:
 
 - A tool that asks and waits for the answer, as [above](#answers-come-back-as-messages), if agents need one.
 - Limiting which sessions an agent can reach.

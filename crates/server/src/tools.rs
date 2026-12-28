@@ -3,16 +3,23 @@
 //! No tool acts on the machine the server runs on: a tool either reads the server's own documents or runs commands in the session's [sandbox](crate::sandbox).
 //! How clients show a tool's calls is kept apart, in the tools crate both clients share, so a tool removed from here keeps its renderer there.
 
-use fools_bar_protocol::schema::{Author, Index, MessageStatus, SessionStatus, ToolResult};
+use fools_bar_protocol::schema::{
+    self, Author, Index, Instance, MessageStatus, Session, SessionStatus, ToolResult,
+};
 use fools_bar_protocol::{DocId, SessionId};
+use sha2::{Digest, Sha256};
 use std::time::Duration;
 
-use fools_bar_tools::details::{Failure, ListSessions, SessionSummary, Shell, strip_escapes};
+use fools_bar_tools::details::{
+    Failure, ListSessions, ReadMessage, ReadSession, SendMessage, SessionSummary, Shell,
+    strip_escapes,
+};
 use futures::FutureExt;
 use futures::future::BoxFuture;
 use serde_json::{Value as Json, json};
 
-use crate::provider::ToolSpec;
+use crate::Clock;
+use crate::provider::{ToolSpec, wrap};
 use crate::repositories::Repositories;
 use crate::sandbox::{self, Ending, Finished, Sandboxes};
 use crate::store::Store;
@@ -26,6 +33,10 @@ pub struct Context<'a> {
     pub session: &'a SessionId,
     /// The agent that made it.
     pub agent: &'a Author,
+    /// The call's id, unique within the session.
+    pub call: &'a str,
+    /// What the tool stamps what it writes with.
+    pub clock: &'a dyn Clock,
 }
 
 pub trait Tool: Send + Sync + 'static {
@@ -47,7 +58,12 @@ pub trait Tool: Send + Sync + 'static {
     fn for_model(&self, details: &Json) -> Option<String>;
 }
 
-const TOOLS: &[&dyn Tool] = &[&ListSessionsTool, &ShellTool];
+const TOOLS: &[&dyn Tool] = &[
+    &ListSessionsTool,
+    &ReadSessionTool,
+    &SendMessageTool,
+    &ShellTool,
+];
 
 /// The tool named `name`, if the server has one.
 pub fn get(name: &str) -> Option<&'static dyn Tool> {
@@ -72,6 +88,48 @@ pub fn failure(error: impl Into<String>) -> Json {
 }
 
 impl Context<'_> {
+    /// Bytes made from the calling session's id, `purpose` and the call's id, the same every time the call is run, for naming what the call writes so that running it again finds it rather than writing it twice.
+    pub fn derive(&self, purpose: &str) -> [u8; 16] {
+        let mut hash = Sha256::new();
+        for part in [self.session.as_str(), purpose, self.call] {
+            hash.update(part.as_bytes());
+            hash.update([0]);
+        }
+        hash.finalize()[..16]
+            .try_into()
+            .expect("a SHA-256 hash is longer than 16 bytes")
+    }
+
+    /// The calling agent as agents in other sessions name it.
+    fn agent_from_outside(&self) -> Author {
+        match self.agent {
+            Author::Agent(id) => Author::in_session(self.session, id),
+            other => other.clone(),
+        }
+    }
+
+    /// Another session, by the id a model gave, with its title in the index, refusing the caller's own.
+    ///
+    /// An agent's `session:agent` name is taken as naming its session, with the agent returned too, since that's how a model sees agents of other sessions named.
+    fn other_session<'s>(
+        &self,
+        given: &'s str,
+    ) -> Result<(SessionId, String, Option<&'s str>), String> {
+        let (id, agent) = match given.split_once(':') {
+            Some((id, agent)) => (id, Some(agent)),
+            None => (given, None),
+        };
+        let id = SessionId::parse(id).map_err(|_| format!("{given:?} isn't a session id"))?;
+        if &id == self.session {
+            return Err("that's this session".to_owned());
+        }
+        let index = read_index(self.store)?;
+        let entry = index
+            .get(&id)
+            .ok_or_else(|| format!("there's no session {id}"))?;
+        Ok((id, entry.title.clone(), agent))
+    }
+
     /// Runs `command` in the session's sandbox, first cloning in any of the session's repositories that aren't yet.
     ///
     /// A repository that can't be cloned is recorded in the session, and doesn't stop the command.
@@ -153,7 +211,7 @@ impl Tool for ListSessionsTool {
     }
 
     fn description(&self) -> &'static str {
-        "Lists every session on this server, oldest first: its id, its title, whether the server is working on it, and which one is yours."
+        "Lists every session on this server, oldest first: its id, its title, whether the server is working on it, its agents, and which one is yours."
     }
 
     fn parameters(&self) -> Json {
@@ -166,17 +224,16 @@ impl Tool for ListSessionsTool {
 
     fn run<'a>(&'a self, cx: Context<'a>, _arguments: Json) -> BoxFuture<'a, Result<Json, String>> {
         async move {
-            let index = cx
-                .store
-                .get(&DocId::Index)
-                .and_then(|index| Ok(index.read(Index::read)?))
-                .map_err(|e| format!("couldn't read the index: {e:#}"))?;
+            let index = read_index(cx.store)?;
             let details = ListSessions {
                 sessions: index
                     .sessions
                     .into_iter()
                     .map(|entry| SessionSummary {
                         current: &entry.id == cx.session,
+                        agents: read_session(cx.store, &entry.id)
+                            .map(|s| agents(&s).into_iter().map(|a| a.id).collect())
+                            .unwrap_or_default(),
                         id: entry.id.as_str().to_owned(),
                         title: entry.title,
                         status: match entry.status {
@@ -202,10 +259,281 @@ impl Tool for ListSessionsTool {
             .iter()
             .map(|s| {
                 let mine = if s.current { ", this session" } else { "" };
-                format!("- {}: {} ({}{mine})", s.id, s.title, s.status)
+                let agents = if s.agents.is_empty() {
+                    String::new()
+                } else {
+                    format!(", agents: {}", s.agents.join(", "))
+                };
+                format!("- {}: {} ({}{agents}{mine})", s.id, s.title, s.status)
             })
             .collect();
         Some(lines.join("\n"))
+    }
+}
+
+fn read_index(store: &Store) -> Result<Index, String> {
+    store
+        .get(&DocId::Index)
+        .and_then(|index| Ok(index.read(Index::read)?))
+        .map_err(|e| format!("couldn't read the index: {e:#}"))
+}
+
+fn read_session(store: &Store, id: &SessionId) -> Result<Session, String> {
+    store
+        .get(&DocId::Session(id.clone()))
+        .and_then(|doc| Ok(doc.read(Session::read)?))
+        .map_err(|e| format!("couldn't read session {id}: {e:#}"))
+}
+
+/// A session's agents, which is just `default` for one that hasn't chosen any.
+fn agents(session: &Session) -> Vec<Instance> {
+    if session.agents.is_empty() {
+        vec![Instance::default_agent()]
+    } else {
+        session.agents.clone()
+    }
+}
+
+/// How many messages `read_session` reads unless asked for a different number, and the most it reads at once.
+const READ_PAGE: usize = 20;
+const READ_MOST: usize = 100;
+
+struct ReadSessionTool;
+
+impl Tool for ReadSessionTool {
+    fn name(&self) -> &'static str {
+        "read_session"
+    }
+
+    fn description(&self) -> &'static str {
+        "Reads the most recent page of another session's conversation, oldest first, as its agents see it: without reasoning, tool calls and their results, replies with no text, or messages addressed to one participant. \
+        Its agents are named as `session:agent`. \
+        Pass `before`, a message id, to read the page before it."
+    }
+
+    fn parameters(&self) -> Json {
+        json!({
+            "type": "object",
+            "properties": {
+                "session": { "type": "string", "description": "The session's id, as list_sessions gives it, or the `session:agent` name of an agent in it." },
+                "before": { "type": "string", "description": "Read only messages before this one, by its id." },
+                "limit": { "type": "integer", "description": format!("How many messages to read, at most {READ_MOST}; {READ_PAGE} if not given.") },
+            },
+            "required": ["session"],
+        })
+    }
+
+    fn idempotent(&self) -> bool {
+        true
+    }
+
+    fn run<'a>(&'a self, cx: Context<'a>, arguments: Json) -> BoxFuture<'a, Result<Json, String>> {
+        async move {
+            let Some(id) = arguments.get("session").and_then(Json::as_str) else {
+                return Err("`session` must be a string".to_owned());
+            };
+            let before = match arguments.get("before") {
+                None | Some(Json::Null) => None,
+                Some(Json::String(before)) => Some(before.as_str()),
+                Some(_) => return Err("`before` must be a string".to_owned()),
+            };
+            let limit = match arguments.get("limit") {
+                None | Some(Json::Null) => READ_PAGE,
+                Some(limit) => limit
+                    .as_u64()
+                    .filter(|&n| n > 0)
+                    .ok_or("`limit` must be a positive integer")?
+                    .min(READ_MOST as u64) as usize,
+            };
+            let (id, title, _) = cx.other_session(id)?;
+            let session = read_session(cx.store, &id)?;
+            // `before` may be any message, such as one sent to a single agent, so it's found before any are left out.
+            let mut all = &session.messages[..];
+            if let Some(before) = before {
+                let at = all.iter().position(|m| m.id == before).ok_or_else(|| {
+                    format!("session {id} has no message {before:?} to read before")
+                })?;
+                all = &all[..at];
+            }
+            let messages: Vec<_> = all
+                .iter()
+                .filter(|m| {
+                    m.recipient.is_none()
+                        && m.result.is_none()
+                        && m.status == MessageStatus::Complete
+                        // A reply that only thought and called tools says nothing to read.
+                        && !m.text.trim().is_empty()
+                })
+                .collect();
+            let start = messages.len().saturating_sub(limit);
+            let details = ReadSession {
+                session: id.as_str().to_owned(),
+                title,
+                earlier: start > 0,
+                messages: messages[start..]
+                    .iter()
+                    .map(|m| {
+                        // An agent is named as agents outside its session name it.
+                        let author = match &m.author {
+                            Author::Agent(name) if m.author.session().is_none() => {
+                                Author::in_session(&id, name)
+                            }
+                            author => author.clone(),
+                        };
+                        let (from, name) = match author {
+                            Author::User => ("user", None),
+                            Author::Agent(name) => ("agent", Some(name)),
+                            Author::System(name) => ("system", Some(name)),
+                        };
+                        ReadMessage {
+                            id: m.id.clone(),
+                            from: from.to_owned(),
+                            name,
+                            text: m.text.clone(),
+                        }
+                    })
+                    .collect(),
+            };
+            Ok(serde_json::to_value(details).expect("details serialize"))
+        }
+        .boxed()
+    }
+
+    fn for_model(&self, details: &Json) -> Option<String> {
+        let details: ReadSession = serde_json::from_value(details.clone()).ok()?;
+        let mut text = format!("Session {} ({}):", details.session, details.title);
+        if details.messages.is_empty() {
+            text.push_str("\n\nNo messages.");
+        }
+        for message in &details.messages {
+            let author = match (message.from.as_str(), message.name.clone()) {
+                ("agent", Some(name)) => Author::Agent(name),
+                ("system", Some(name)) => Author::System(name),
+                _ => Author::User,
+            };
+            text.push_str(&format!(
+                "\n\n<!-- id: {} -->\n{}",
+                message.id,
+                wrap(&author, &message.text)
+            ));
+        }
+        if details.earlier
+            && let Some(first) = details.messages.first()
+        {
+            text.push_str(&format!(
+                "\n\nThere are earlier messages: read them with `before` set to {}.",
+                first.id
+            ));
+        }
+        Some(text)
+    }
+}
+
+struct SendMessageTool;
+
+impl Tool for SendMessageTool {
+    fn name(&self) -> &'static str {
+        "send_message"
+    }
+
+    fn description(&self) -> &'static str {
+        "Sends a message to another session, from you, which its agents see as from your session and you. \
+        It's for the whole session unless you name one of its agents. \
+        This is how to answer a message from an agent in another session: what you write in your own session doesn't reach it. \
+        An answer comes back to you as a new message from that session, not as this tool's result."
+    }
+
+    fn parameters(&self) -> Json {
+        json!({
+            "type": "object",
+            "properties": {
+                "session": { "type": "string", "description": "The session's id, as list_sessions gives it, or the `session:agent` name of an agent in it to send it to just that agent." },
+                "text": { "type": "string", "description": "The message." },
+                "agent": { "type": "string", "description": "The id of one of the session's agents to send it to, if it's for just that agent." },
+            },
+            "required": ["session", "text"],
+        })
+    }
+
+    /// The message is named from the call, so running the call again finds it already sent.
+    fn idempotent(&self) -> bool {
+        true
+    }
+
+    fn run<'a>(&'a self, cx: Context<'a>, arguments: Json) -> BoxFuture<'a, Result<Json, String>> {
+        async move {
+            let Some(id) = arguments.get("session").and_then(Json::as_str) else {
+                return Err("`session` must be a string".to_owned());
+            };
+            let Some(text) = arguments.get("text").and_then(Json::as_str) else {
+                return Err("`text` must be a string".to_owned());
+            };
+            if text.trim().is_empty() {
+                return Err("`text` is empty".to_owned());
+            }
+            let agent = match arguments.get("agent") {
+                None | Some(Json::Null) => None,
+                Some(Json::String(agent)) => Some(agent.clone()),
+                Some(_) => return Err("`agent` must be a string".to_owned()),
+            };
+            let (id, title, named) = cx.other_session(id)?;
+            let agent = match (agent, named) {
+                (Some(agent), Some(named)) if agent != named => {
+                    return Err(format!(
+                        "`session` names agent {named}, but `agent` names {agent}"
+                    ));
+                }
+                (agent, named) => agent.or(named.map(str::to_owned)),
+            };
+            let doc = cx
+                .store
+                .get(&DocId::Session(id.clone()))
+                .map_err(|e| format!("couldn't read session {id}: {e:#}"))?;
+            let session = doc
+                .read(Session::read)
+                .map_err(|e| format!("couldn't read session {id}: {e:#}"))?;
+            if let Some(agent) = &agent
+                && !agents(&session).iter().any(|a| &a.id == agent)
+            {
+                return Err(format!("session {id} has no agent {agent}"));
+            }
+            let message: String = cx.derive("message")[..8]
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
+            if !session.messages.iter().any(|m| m.id == message) {
+                let author = cx.agent_from_outside();
+                let now = cx.clock.now_ms();
+                doc.change(|tx| {
+                    schema::push_message(tx, &message, &author, text, MessageStatus::Complete, now);
+                    if let Some(agent) = &agent {
+                        schema::set_recipient(tx, &message, &Author::Agent(agent.clone()));
+                    }
+                })
+                .map_err(|e| format!("couldn't post to session {id}: {e:#}"))?;
+            }
+            let details = SendMessage {
+                session: id.as_str().to_owned(),
+                title,
+                agent,
+                message,
+                text: text.to_owned(),
+            };
+            Ok(serde_json::to_value(details).expect("details serialize"))
+        }
+        .boxed()
+    }
+
+    fn for_model(&self, details: &Json) -> Option<String> {
+        let details: SendMessage = serde_json::from_value(details.clone()).ok()?;
+        let to = match &details.agent {
+            Some(agent) => format!("{agent} in session {}", details.session),
+            None => format!("session {}", details.session),
+        };
+        Some(format!(
+            "Sent to {to} ({}). An answer will arrive as a new message from it.",
+            details.title
+        ))
     }
 }
 

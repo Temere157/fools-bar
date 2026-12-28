@@ -174,6 +174,20 @@ impl Author {
         Author::Agent(DEFAULT_AGENT.to_owned())
     }
 
+    /// The agent `agent` of the session `session`, as it's named from outside that session.
+    pub fn in_session(session: &SessionId, agent: &str) -> Self {
+        Author::Agent(format!("{session}:{agent}"))
+    }
+
+    /// The session and agent of an agent in another session, or `None` for any other author.
+    pub fn session(&self) -> Option<(SessionId, &str)> {
+        let Author::Agent(name) = self else {
+            return None;
+        };
+        let (session, agent) = name.split_once(':')?;
+        Some((SessionId::parse(session).ok()?, agent))
+    }
+
     /// How a message by this author is recorded for builds from before authors.
     pub fn role(&self) -> Role {
         match self {
@@ -1367,15 +1381,15 @@ pub fn set_catalogue(tx: &mut impl Transactable, agents: &[AgentInfo]) {
     }
 }
 
-/// How clients name a session's participants: an agent by its template's display name if it has one, and otherwise as [`Author::label`] does.
+/// How clients name a session's participants: an agent by its template's display name if it has one, one in another session by its id and that session's title, and otherwise as [`Author::label`] does.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Names {
     display: Vec<(String, String)>,
 }
 
 impl Names {
-    pub fn new(session: &Session, catalogue: &Catalogue) -> Self {
-        let display = session
+    pub fn new(session: &Session, catalogue: &Catalogue, index: &Index) -> Self {
+        let mut display: Vec<(String, String)> = session
             .agents
             .iter()
             .filter_map(|agent| {
@@ -1383,6 +1397,25 @@ impl Names {
                 Some((agent.id.clone(), name))
             })
             .collect();
+        let others = session
+            .messages
+            .iter()
+            .flat_map(|m| [Some(&m.author), m.recipient.as_ref()])
+            .flatten();
+        for author in others {
+            let (Author::Agent(name), Some((id, agent))) = (author, author.session()) else {
+                continue;
+            };
+            if display.iter().any(|(known, _)| known == name) {
+                continue;
+            }
+            let title = index
+                .get(&id)
+                .map(|e| e.title.as_str())
+                .filter(|t| !t.is_empty())
+                .unwrap_or_else(|| &id.as_str()[..8]);
+            display.push((name.clone(), format!("{agent} in {title}")));
+        }
         Self { display }
     }
 

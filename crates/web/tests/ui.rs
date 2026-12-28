@@ -317,6 +317,7 @@ async fn labels_each_message_by_who_wrote_it() {
     let mut harness = Harness::connect(dir.path()).await;
 
     let id = harness.client.create_session("team", "default");
+    let builds = harness.client.create_session("builds", "default");
     harness.client.open(&id);
     harness.flush().await;
     let doc = DocId::Session(id.clone());
@@ -327,7 +328,8 @@ async fn labels_each_message_by_who_wrote_it() {
             let notice = Author::System("scheduler".to_owned());
             schema::push_message(tx, "n", &notice, "a reminder", MessageStatus::Complete, 0);
             schema::set_recipient(tx, "n", &Author::Agent("other".to_owned()));
-            let reviewer = Author::Agent("3f2a:reviewer".to_owned());
+            // An agent in another session is named with that session's title, and links to it.
+            let reviewer = Author::in_session(&builds, "reviewer");
             schema::push_message(tx, "r", &reviewer, "done", MessageStatus::Complete, 0);
         })
     });
@@ -342,7 +344,9 @@ async fn labels_each_message_by_who_wrote_it() {
     let view_id = id.clone();
     insta::assert_snapshot!(
         "authors",
-        harness.render(move || view! { <SessionView id=view_id/> }.into_any())
+        harness.render(move || {
+            view! { <SessionView id=view_id on_open=Callback::new(|_| {})/> }.into_any()
+        })
     );
     shutdown.cancel();
 }
@@ -481,6 +485,48 @@ async fn shows_a_tool_call_with_its_result() {
     let view_id = id.clone();
     insta::assert_snapshot!(
         "tool_call",
+        harness.render(move || view! { <SessionView id=view_id/> }.into_any())
+    );
+    shutdown.cancel();
+}
+
+#[tokio::test(start_paused = true)]
+async fn shows_a_message_sent_to_another_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let agents = dir.path().join("agents");
+    std::fs::create_dir(&agents).unwrap();
+    std::fs::write(
+        agents.join("default.md"),
+        "---\ntools: [send_message]\n---\n",
+    )
+    .unwrap();
+    let shutdown = start_server_with_agents(dir.path(), false, Some(agents));
+    let mut harness = Harness::connect(dir.path()).await;
+
+    let id = harness.client.create_session("lead", "default");
+    let worker = harness.client.create_session("worker", "default");
+    harness.client.open(&id);
+    harness.flush().await;
+    harness
+        .pump_until(|r| r.loaded(&DocId::Session(id.clone())).then_some(()))
+        .await;
+    harness.client.post(
+        &id,
+        &format!(
+            r#"!call send_message {{"session": "{worker}", "text": "build it, then test it"}}"#
+        ),
+    );
+    harness.flush().await;
+    harness
+        .pump_until(|r| {
+            let session = Session::read(r.doc(&DocId::Session(id.clone()))?).ok()?;
+            let last = session.messages.last()?;
+            (session.messages.len() == 4 && last.status == MessageStatus::Complete).then_some(())
+        })
+        .await;
+    let view_id = id.clone();
+    insta::assert_snapshot!(
+        "message_sent",
         harness.render(move || view! { <SessionView id=view_id/> }.into_any())
     );
     shutdown.cancel();
