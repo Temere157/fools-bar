@@ -1,6 +1,7 @@
 # Drives the web UI in headless Chromium against the packaged server, run under socket activation.
-# It covers what the native tests can't: the WebAssembly bundle, the page, and the browser's WebSocket, including reconnecting after the server is killed mid-reply, opening the page again from the service worker once it's gone, and not bringing the stored sessions back to a server whose state was wiped.
+# It covers what the native tests can't: the WebAssembly bundle, the page, and the browser's WebSocket, including reconnecting after the server is killed mid-reply, opening the page again from the service worker once it's gone, trying again straight away when asked, and not bringing the stored sessions back to a server whose state was wiped.
 import os
+import re
 import shutil
 import signal
 import socket
@@ -60,10 +61,19 @@ def text_of(selector):
     return elements[0].text if elements else None
 
 
+def status():
+    return text_of(".status .state")
+
+
+def seconds_to_next_try():
+    match = re.fullmatch(r"disconnected, trying again in (\d+)s", status() or "")
+    return int(match[1]) if match else None
+
+
 server = start_server()
 try:
     driver.get(f"http://{ADDRESS}/")
-    wait.until(lambda _: text_of(".status") == "connected")
+    wait.until(lambda _: status() == "connected")
 
     find(".new-session input").send_keys("browser")
     find(".new-session button").click()
@@ -85,9 +95,9 @@ try:
     # Killed outright, as a crash would; the page reconnects to the next run and the reply carries on.
     server.send_signal(signal.SIGKILL)
     server.wait()
-    wait.until(lambda _: text_of(".status") == "disconnected")
+    wait.until(lambda _: seconds_to_next_try() is not None)
     server = start_server()
-    wait.until(lambda _: text_of(".status") == "connected")
+    wait.until(lambda _: status() == "connected")
     wait.until(lambda _: driver.find_elements(By.CSS_SELECTOR, ".message.assistant:not(.streaming)"))
 
     replies = [e.text for e in driver.find_elements(By.CSS_SELECTOR, ".message.assistant .text")]
@@ -101,19 +111,22 @@ try:
     wait.until(lambda _: text_of(".sessions li") == "browser")
     find(".sessions li").click()
     wait.until(lambda _: text_of(".message.assistant .text") == "one two three four five six")
-    assert text_of(".status") == "disconnected"
+    wait.until(lambda _: seconds_to_next_try() is not None)
 
     # Going back leaves the session for the list rather than leaving the page.
     driver.back()
     wait.until(lambda _: text_of(".placeholder") == "Pick a session or start one.")
 
     # The server comes back with its state wiped: the page sets its copies aside rather than merging them into the new state.
+    # It's been failing long enough to wait a while before the next try, which the button brings forward.
     shutil.rmtree(state)
+    wait.until(lambda _: (seconds_to_next_try() or 0) >= 8)
     server = start_server()
-    wait.until(lambda _: text_of(".status") == "connected")
+    find(".status .retry").click()
+    WebDriverWait(driver, 5).until(lambda _: status() == "connected")
     wait.until(lambda _: not driver.find_elements(By.CSS_SELECTOR, ".sessions li"))
     driver.refresh()
-    wait.until(lambda _: text_of(".status") == "connected")
+    wait.until(lambda _: status() == "connected")
     assert not driver.find_elements(By.CSS_SELECTOR, ".sessions li"), "the old session came back"
     print("browser test passed")
 except Exception:

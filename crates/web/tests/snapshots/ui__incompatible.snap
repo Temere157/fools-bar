@@ -22,5 +22,9 @@ expression: "render(&owner, || view! { <App/> }.into_any())"
 <main>
 <p class="placeholder">Pick a session or start one.</p>
 </main>
-<footer class="status disconnected">This page is older than the server, and reloading didn't bring a newer one</footer>
+<footer class="status disconnected">
+<span class="state">This page is older than the server, and reloading didn't bring a newer one</span>
+<!>
+<!--<() />-->
+</footer>
 </div>

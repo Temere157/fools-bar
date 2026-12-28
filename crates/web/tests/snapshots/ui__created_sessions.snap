@@ -31,5 +31,9 @@ expression: "harness.render(|| view! { <App/> }.into_any())"
 <main>
 <p class="placeholder">Pick a session or start one.</p>
 </main>
-<footer class="status">connected</footer>
+<footer class="status">
+<span class="state">connected</span>
+<!>
+<!--<() />-->
+</footer>
 </div>

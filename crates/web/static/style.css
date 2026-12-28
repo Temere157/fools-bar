@@ -307,10 +307,39 @@ form input {
   padding: 0.25rem 1rem;
   font-size: 0.85rem;
   color: var(--muted);
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
 }
 
 .status.disconnected {
   color: #c53030;
+}
+
+/* Shown as a link in the line's own text, so it appearing leaves the status the same height. */
+.status .retry {
+  font: inherit;
+  line-height: inherit;
+  color: var(--accent);
+  background: none;
+  border: none;
+  border-radius: 0.25rem;
+  cursor: pointer;
+  /* A bigger target to press than the text, taken back out of the layout. */
+  padding: 0.125rem 0.5rem;
+  margin: -0.125rem -0.5rem;
+  white-space: nowrap;
+}
+
+.status .retry:hover,
+.status .retry:focus-visible {
+  background: var(--line);
+}
+
+/* The countdown's digits keep their width, so the button doesn't shift as it counts. */
+.status .state {
+  font-variant-numeric: tabular-nums;
+  min-width: 0;
 }
 
 /* A tool call, folded to its summary until clicked. */

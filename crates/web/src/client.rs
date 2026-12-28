@@ -4,6 +4,7 @@ use fools_bar_protocol::schema::{
     self, Author, Catalogue, DEFAULT_AGENT, Index, Instance, MessageStatus, Session,
 };
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 use automerge::ChangeHash;
 use fools_bar_protocol::commands::Invocation;
@@ -51,6 +52,8 @@ struct Inner {
     copies: Option<Copies>,
     /// Sends what the replica has queued, once connected.
     flush: Box<dyn Fn(&mut Replica)>,
+    /// Tries to connect straight away, rather than waiting out the time left before the next try.
+    retry: Rc<dyn Fn()>,
     /// The heads of each document when it was last stored, so unchanged ones aren't stored again.
     stored: BTreeMap<DocId, Vec<ChangeHash>>,
 }
@@ -96,6 +99,15 @@ impl Inner {
     }
 }
 
+/// How far the page has got with reaching the server, while it isn't connected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reconnect {
+    /// A socket is opening, or open and waiting on the server's greeting.
+    Connecting,
+    /// The last try failed, and the next is this many seconds away.
+    Waiting { seconds: u32 },
+}
+
 /// A handle to the replica, shared through context; reading through it subscribes to changes.
 #[derive(Clone, Copy)]
 pub struct Client {
@@ -104,6 +116,8 @@ pub struct Client {
     version: RwSignal<u64>,
     /// Connected, and greeted by the server the copies came from.
     pub connected: RwSignal<bool>,
+    /// What the page is doing to reconnect, which only means something while it isn't connected.
+    pub reconnect: RwSignal<Reconnect>,
     /// Bumped when a reconnect reaches a different server than before, so the UI lets go of the sessions it showed.
     pub server_changes: RwSignal<u64>,
     /// Why the page can't talk to the server, if it can't and reloading didn't help.
@@ -119,6 +133,7 @@ impl Client {
             sources,
             copies,
             flush: Box::new(|_| {}),
+            retry: Rc::new(|| {}),
             stored: BTreeMap::new(),
         };
         inner.open(DocId::Index);
@@ -127,6 +142,7 @@ impl Client {
             inner: StoredValue::new_local(inner),
             version: RwSignal::new(0),
             connected: RwSignal::new(false),
+            reconnect: RwSignal::new(Reconnect::Connecting),
             server_changes: RwSignal::new(0),
             incompatible: RwSignal::new(None),
         }
@@ -159,6 +175,18 @@ impl Client {
     pub fn set_flush(&self, flush: impl Fn(&mut Replica) + 'static) {
         self.inner
             .update_value(|inner| inner.flush = Box::new(flush));
+    }
+
+    pub fn set_retry(&self, retry: impl Fn() + 'static) {
+        self.inner
+            .update_value(|inner| inner.retry = Rc::new(retry));
+    }
+
+    /// Tries to reach the server now, if the page is waiting to try again.
+    pub fn retry(&self) {
+        // Taken out first, as trying again changes the client.
+        let retry = self.inner.with_value(|inner| inner.retry.clone());
+        retry();
     }
 
     /// Applies a message from the server.

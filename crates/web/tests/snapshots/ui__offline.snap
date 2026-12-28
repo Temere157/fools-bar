@@ -27,7 +27,10 @@ expression: "render(&owner, move ||\n{\n    view!\n    {\n        <App/><Session
 <main>
 <p class="placeholder">Pick a session or start one.</p>
 </main>
-<footer class="status disconnected">disconnected</footer>
+<footer class="status disconnected">
+<span class="state">disconnected, trying again in 4s</span>
+<button type="button" class="retry">Retry now</button>
+</footer>
 </div>
 <section class="session">
 <header>

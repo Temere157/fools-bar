@@ -9,7 +9,7 @@ use fools_bar_tools::State;
 use fools_bar_tools::styled::Line;
 use leptos::prelude::*;
 
-use crate::Client;
+use crate::{Client, Reconnect};
 
 #[component]
 pub fn App() -> impl IntoView {
@@ -43,14 +43,28 @@ pub fn App() -> impl IntoView {
 #[component]
 fn ConnectionStatus() -> impl IntoView {
     let client = expect_context::<Client>();
+    // Another try would reach the same server, which this page can't talk to, so there's nothing to retry.
+    let waiting = move || {
+        !client.connected.get()
+            && client.incompatible.with(Option::is_none)
+            && matches!(client.reconnect.get(), Reconnect::Waiting { .. })
+    };
     view! {
         <footer class="status" class:disconnected=move || !client.connected.get()>
-            {move || match client.incompatible.get() {
-                Some(e) if e.server_is_newer() => "This page is older than the server, and reloading didn't bring a newer one".to_owned(),
-                Some(_) => "The server is older than this page, and needs updating".to_owned(),
-                None if client.connected.get() => "connected".to_owned(),
-                None => "disconnected".to_owned(),
-            }}
+            <span class="state">
+                {move || match client.incompatible.get() {
+                    Some(e) if e.server_is_newer() => "This page is older than the server, and reloading didn't bring a newer one".to_owned(),
+                    Some(_) => "The server is older than this page, and needs updating".to_owned(),
+                    None if client.connected.get() => "connected".to_owned(),
+                    None => match client.reconnect.get() {
+                        Reconnect::Connecting => "connecting…".to_owned(),
+                        Reconnect::Waiting { seconds } => format!("disconnected, trying again in {seconds}s"),
+                    },
+                }}
+            </span>
+            <Show when=waiting>
+                <button type="button" class="retry" on:click=move |_| client.retry()>"Retry now"</button>
+            </Show>
         </footer>
     }
 }

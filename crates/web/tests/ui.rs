@@ -16,7 +16,7 @@ use fools_bar_protocol::schema::{
 use fools_bar_protocol::wire::{Hello, Incompatible, ServerMessage};
 use fools_bar_protocol::{DocId, Replica, ServerId, SessionId};
 use fools_bar_server::{Clock, Config, Echo, Listener, Providers, SandboxConfig};
-use fools_bar_web::{App, CLIENT, Client, CommandHelp, SessionView, Sources, Storage};
+use fools_bar_web::{App, CLIENT, Client, CommandHelp, Reconnect, SessionView, Sources, Storage};
 use leptos::prelude::*;
 use tokio_util::sync::CancellationToken;
 
@@ -573,6 +573,8 @@ async fn shows_stored_sessions_and_takes_messages_while_offline() {
     let (owner, client) = new_client(Some(storage));
     client.open(&id);
     client.post(&id, "and an umbrella");
+    // Having failed to reach the server, it counts down to its next try, which can be brought forward.
+    client.reconnect.set(Reconnect::Waiting { seconds: 4 });
     let view_id = id.clone();
     insta::assert_snapshot!(
         "offline",
