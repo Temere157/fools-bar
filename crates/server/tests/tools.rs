@@ -65,10 +65,13 @@ async fn calls_a_tool_and_replies_to_its_result() {
     let details = &result.result.as_ref().unwrap().details;
     assert_eq!(
         details,
-        &json!({ "sessions": [{ "id": id, "title": "first", "status": "running", "current": true }] })
+        &json!({ "sessions": [{ "id": id, "title": "first", "status": "running", "current": true, "agents": ["default"] }] })
     );
 
-    assert_eq!(reply.text, format!("- {id}: first (running, this session)"));
+    assert_eq!(
+        reply.text,
+        format!("- {id}: first (running, agents: default, this session)")
+    );
     assert!(reply.calls.is_empty());
 }
 
@@ -126,7 +129,7 @@ async fn hands_tools_and_results_to_the_api() {
     let id = session.as_str();
     assert_eq!(
         tool["content"],
-        format!("- {id}: first (running, this session)")
+        format!("- {id}: first (running, agents: default, this session)")
     );
     assert_eq!(s.messages[3].text, "one session");
 }
@@ -166,7 +169,7 @@ async fn runs_an_idempotent_call_again_after_a_crash() {
     let id = session.as_str();
     assert_eq!(
         s.messages[3].text,
-        format!("- {id}: first (running, this session)")
+        format!("- {id}: first (running, agents: default, this session)")
     );
 }
 

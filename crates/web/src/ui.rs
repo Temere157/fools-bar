@@ -31,7 +31,7 @@ pub fn App() -> impl IntoView {
             </aside>
             <main>
                 {move || match selected.get() {
-                    Some(id) => view! { <SessionView id on_back=back/> }.into_any(),
+                    Some(id) => view! { <SessionView id on_back=back on_open=Callback::new(move |id| selected.set(Some(id)))/> }.into_any(),
                     None => view! { <p class="placeholder">"Pick a session or start one."</p> }.into_any(),
                 }}
             </main>
@@ -139,11 +139,12 @@ fn Sessions(selected: RwSignal<Option<SessionId>>) -> impl IntoView {
 
 /// One session: its messages, and a box to post a new one.
 ///
-/// `on_back` is called by a button to go back to the sessions, shown only where they don't show beside it.
+/// `on_back` is called by a button to go back to the sessions, shown only where they don't show beside it, and `on_open` with another session to show it, from a link to it.
 #[component]
 pub fn SessionView(
     id: SessionId,
     #[prop(optional, into)] on_back: Option<Callback<()>>,
+    #[prop(optional, into)] on_open: Option<Callback<SessionId>>,
 ) -> impl IntoView {
     let client = expect_context::<Client>();
     client.open(&id);
@@ -170,7 +171,7 @@ pub fn SessionView(
         let catalogue = client.catalogue();
         session.with(|s| {
             s.as_ref()
-                .map(|s| Names::new(s, &catalogue))
+                .map(|s| Names::new(s, &catalogue, &client.index()))
                 .unwrap_or_default()
         })
     });
@@ -356,7 +357,7 @@ pub fn SessionView(
                     <For
                         each=move || message_ids.get()
                         key=String::clone
-                        children=move |message_id| view! { <MessageRow session names unsent message_id/> }
+                        children=move |message_id| view! { <MessageRow session names unsent message_id on_open/> }
                     />
                 </ol>
             </Show>
@@ -475,6 +476,7 @@ fn MessageRow(
     names: Memo<Names>,
     unsent: Memo<Vec<String>>,
     message_id: String,
+    on_open: Option<Callback<SessionId>>,
 ) -> impl IntoView {
     let client = expect_context::<Client>();
     let is_unsent = {
@@ -508,6 +510,19 @@ fn MessageRow(
                 .unwrap_or_default()
         })
     };
+    // A message from an agent in another session links to that session.
+    let from_session =
+        Memo::new(move |_| author.with(|a| a.as_ref().and_then(|a| Some(a.session()?.0))));
+    let who = move || match (from_session.get(), on_open) {
+        (Some(id), Some(on_open)) => view! {
+            <a class="who" href="" title=format!("Open session {id}") on:click=move |ev| {
+                ev.prevent_default();
+                on_open.run(id.clone());
+            }>{speaker}</a>
+        }
+        .into_any(),
+        _ => view! { <span class="who">{speaker}</span> }.into_any(),
+    };
     let status = Memo::new(move |_| message.with(|m| m.as_ref().map(|m| m.status)));
     let text = Memo::new(move |_| message.with(|m| m.as_ref().map(|m| m.text.clone())));
     let reasoning = Memo::new(move |_| {
@@ -538,7 +553,7 @@ fn MessageRow(
             class:interrupted=move || status.get() == Some(MessageStatus::Interrupted)
             class:unsent=move || is_unsent.get()
         >
-            <span class="who">{speaker}</span>
+            {who}
             <div class="body">
                 // Folded by default, so a long chain of thought doesn't push the reply out of view.
                 <Show when=move || reasoning.with(|r| !r.is_empty())>

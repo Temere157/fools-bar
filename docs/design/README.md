@@ -8,6 +8,7 @@ Each is a living document, kept true as the project changes rather than kept as 
 - `agents.md`: how agents are defined as templates, and how sessions come to have them.
 - `commands.md`: how the user drives a session by typing commands, and how clients explain them while they are typed.
 - `goals.md`: what the project is for, its scope and the questions still open.
+- `messaging.md`: how agents in different sessions read each other's conversations, send each other messages and start new sessions.
 - `participants.md`: who writes a session's messages, and how each reaches the model.
 - `repositories.md`: how repositories are added to a session and cloned into its sandbox, how agents' commits get out, and how a repository's devshell is activated.
 - `sandboxes.md`: where agents do their work, and how it's kept apart from the rest of the machine.

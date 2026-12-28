@@ -136,7 +136,29 @@ impl SessionTask {
             let instance = self.instance(&session);
             let author = instance.author();
             self.stamp_received(&doc, &author)?;
-            let pending = session.pending(&author);
+            let mut pending = session.pending(&author);
+            if pending == Some(Pending::Reply) && over_limit(&session, &author) {
+                if !limit_noticed(&session) {
+                    tracing::info!(
+                        "session {}: not answering more messages from other sessions",
+                        self.id
+                    );
+                    let now = self.config.clock.now_ms();
+                    doc.change(|tx| {
+                        schema::push_message(
+                            tx,
+                            &schema::new_message_id(),
+                            &Author::System(LIMIT_SOURCE.to_owned()),
+                            &format!(
+                                "More than {LIMIT} messages have come from other sessions since the user last wrote here, so this session has stopped answering them until the user writes."
+                            ),
+                            MessageStatus::Complete,
+                            now,
+                        );
+                    })?;
+                }
+                pending = None;
+            }
             let agent = match pending.as_ref().map(|_| self.agent(&instance)) {
                 Some(Ok(agent)) => Some(agent),
                 Some(Err(e)) => {
@@ -161,13 +183,13 @@ impl SessionTask {
                 }
                 (Some(Pending::Reply), Some(agent)) => {
                     self.set_status(SessionStatus::Running)?;
-                    let conversation = conversation(&session, &agent.author, None);
+                    let conversation = conversation(&session, &agent, None);
                     self.reply(&doc, &agent, &conversation).await?
                 }
                 // Every reply this task starts is finished before it looks again, so one still streaming was left by an earlier run of the server.
                 (Some(Pending::Unfinished(reply)), Some(agent)) => {
                     self.set_status(SessionStatus::Running)?;
-                    let conversation = conversation(&session, &agent.author, Some(&reply));
+                    let conversation = conversation(&session, &agent, Some(&reply));
                     let message = session.messages.iter().find(|m| m.id == reply);
                     let partial = message.map(|m| m.text.clone()).unwrap_or_default();
                     // Calls can't be continued in place, as a call cut off partway may have had more arguments to come.
@@ -422,6 +444,8 @@ impl SessionTask {
                         repositories: &self.repositories,
                         session: &self.id,
                         agent: &agent.author,
+                        call: &call.id,
+                        clock: &*self.config.clock,
                     };
                     tokio::select! {
                         () = self.shutdown.cancelled() => return Ok(Ended::Shutdown),
@@ -472,11 +496,57 @@ impl SessionTask {
     }
 }
 
+/// How many messages from other sessions a session answers in a row, with nothing from the user between them, before it stops and waits for the user, so two sessions can't keep each other replying forever.
+const LIMIT: usize = 10;
+
+/// The part of the server that posts the notice saying a session has stopped at the [`LIMIT`].
+const LIMIT_SOURCE: &str = crate::provider::MESSAGING;
+
+/// The messages since the user last wrote in the session, or all of them if the user never has.
+fn since_user(session: &Session) -> &[Message] {
+    let start = session
+        .messages
+        .iter()
+        .rposition(|m| m.author == Author::User)
+        .map_or(0, |at| at + 1);
+    &session.messages[start..]
+}
+
+fn is_limit_notice(message: &Message) -> bool {
+    matches!(&message.author, Author::System(source) if source == LIMIT_SOURCE)
+}
+
+/// Whether `agent` would be answering a message from another session past the [`LIMIT`].
+///
+/// Only a reply to such a message is held back: one carrying on after its tools' results isn't, even if a message from another session arrived while they ran, so a session can answer at most one more such message per run of tools.
+///
+/// The notice posted on reaching the limit is a message needing a reply like any other, so it's this that keeps the session from answering it, until the user writes.
+fn over_limit(session: &Session, agent: &Author) -> bool {
+    let messages = since_user(session);
+    let theirs = messages
+        .iter()
+        .filter(|m| m.visible_to(agent) && &m.author != agent && !is_limit_notice(m));
+    let answering_another_session = theirs
+        .clone()
+        .next_back()
+        .is_some_and(|m| m.author.session().is_some());
+    answering_another_session && theirs.filter(|m| m.author.session().is_some()).count() > LIMIT
+}
+
+/// Whether the session has said since the user last wrote that it's stopped at the [`LIMIT`].
+fn limit_noticed(session: &Session) -> bool {
+    since_user(session).iter().any(is_limit_notice)
+}
+
 /// The conversation to hand a provider, as `agent` sees it: every message it can see but interrupted replies and `excluding`, with consecutive messages handed over as the same role joined.
 ///
 /// Replies are handed back without their reasoning, as reasoning models expect, and no agent is handed another's.
 /// Each finished result of a reply's tool calls follows the reply directly, in the order of the calls, since APIs expect them there, even if other messages were posted while the tools ran.
-fn conversation(session: &Session, agent: &Author, excluding: Option<&str>) -> Vec<Turn> {
+///
+/// A message from another session is followed by a note saying how to answer it, since the agent's reply stays in this session.
+fn conversation(session: &Session, replying: &Agent<'_>, excluding: Option<&str>) -> Vec<Turn> {
+    let agent = &replying.author;
+    let can_send = replying.template.tools.iter().any(|t| t == "send_message");
     let results: HashMap<&str, &Message> = session
         .messages
         .iter()
@@ -499,6 +569,10 @@ fn conversation(session: &Session, agent: &Author, excluding: Option<&str>) -> V
         let part = Part {
             author: m.author.clone(),
             text: m.text.clone(),
+            note: m
+                .author
+                .session()
+                .map(|(session, agent)| answering_note(&session, agent, can_send)),
         };
         match turns.last_mut() {
             Some(turn) if turn.role == role && turn.result_of.is_none() => {
@@ -522,6 +596,7 @@ fn conversation(session: &Session, agent: &Author, excluding: Option<&str>) -> V
                 parts: vec![Part {
                     author: message.author.clone(),
                     text: tools::for_model(result, message.status),
+                    note: None,
                 }],
                 calls: Vec::new(),
                 result_of: Some(call.id.clone()),
@@ -529,4 +604,16 @@ fn conversation(session: &Session, agent: &Author, excluding: Option<&str>) -> V
         }
     }
     turns
+}
+
+/// The note following a message from `agent` in `session`, reminding the agent replying that its reply won't reach them.
+fn answering_note(session: &SessionId, agent: &str, can_send: bool) -> String {
+    if can_send {
+        format!(
+            "That message came from another session, so your reply here won't reach it. \
+            To answer it, call send_message with session {session} and agent {agent}."
+        )
+    } else {
+        "That message came from another session, so your reply here won't reach it, and you have no tool to answer it with.".to_owned()
+    }
 }

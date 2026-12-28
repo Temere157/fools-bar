@@ -144,7 +144,12 @@ impl Harness {
     }
 
     fn screen(&self) -> TestBackend {
-        let mut terminal = Terminal::new(TestBackend::new(50, 12)).unwrap();
+        self.screen_sized(50, 12)
+    }
+
+    /// The screen on a terminal of `width` by `height`, for what doesn't fit on the usual one.
+    fn screen_sized(&self, width: u16, height: u16) -> TestBackend {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         terminal.draw(|frame| self.app.draw(frame)).unwrap();
         terminal.backend().clone()
     }
@@ -225,11 +230,16 @@ async fn labels_each_message_by_who_wrote_it() {
 
     // Others' messages are posted by the server, as it will for agents in other sessions and its own notices.
     let doc = DocId::Session(SessionId::from_bytes([1; 16]));
+    let builds = SessionId::from_bytes([2; 16]);
+    harness.app.replica.change(&DocId::Index, |tx| {
+        schema::add_session(tx, &builds, "builds", 0)
+    });
     harness.app.replica.change(&doc, |tx| {
         let notice = Author::System("scheduler".to_owned());
         schema::push_message(tx, "n", &notice, "a reminder", MessageStatus::Complete, 0);
         schema::set_recipient(tx, "n", &Author::Agent("other".to_owned()));
-        let reviewer = Author::Agent("3f2a:reviewer".to_owned());
+        // An agent in another session is named with that session's title.
+        let reviewer = Author::in_session(&builds, "reviewer");
         schema::push_message(tx, "r", &reviewer, "done", MessageStatus::Complete, 0);
     });
     harness
@@ -452,6 +462,47 @@ async fn shows_tool_calls_folded_until_tab() {
 
     harness.key(KeyCode::Tab).await;
     insta::assert_snapshot!("tool_call_unfolded", harness.screen());
+    shutdown.cancel();
+}
+
+#[tokio::test(start_paused = true)]
+async fn shows_messages_sent_to_other_sessions() {
+    let dir = tempfile::tempdir().unwrap();
+    let agents = dir.path().join("agents");
+    std::fs::create_dir(&agents).unwrap();
+    std::fs::write(
+        agents.join("default.md"),
+        "---\ntools: [send_message]\n---\n",
+    )
+    .unwrap();
+    let (socket, shutdown) = start_server_with_agents(dir.path(), false, Some(agents));
+    let mut harness = Harness::connect(&socket).await;
+
+    let worker = SessionId::from_bytes([2; 16]);
+    harness.app.replica.change(&DocId::Index, |tx| {
+        schema::add_session(tx, &worker, "worker", 0)
+    });
+    harness.keys("n").await;
+    harness.keys("lead").await;
+    harness.key(KeyCode::Enter).await;
+    harness
+        .keys(&format!(
+            r#"!call send_message {{"session": "{worker}", "text": "build it, then test it"}}"#
+        ))
+        .await;
+    harness.key(KeyCode::Enter).await;
+    let doc = DocId::Session(SessionId::from_bytes([1; 16]));
+    harness
+        .pump_until(|r| {
+            let session = Session::read(r.doc(&doc)?).ok()?;
+            let last = session.messages.last()?;
+            (session.messages.len() == 4 && last.status == MessageStatus::Complete).then_some(())
+        })
+        .await;
+    insta::assert_snapshot!("message_sent", harness.screen_sized(80, 20));
+
+    harness.key(KeyCode::Tab).await;
+    insta::assert_snapshot!("message_sent_unfolded", harness.screen_sized(80, 20));
     shutdown.cancel();
 }
 

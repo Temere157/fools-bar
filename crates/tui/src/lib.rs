@@ -434,7 +434,13 @@ impl App {
                 } else {
                     let session = self.replica.doc(&doc).and_then(|d| Session::read(d).ok());
                     let catalogue = self.catalogue();
-                    Text::from(message_lines(session.as_ref(), &catalogue, self.unfold))
+                    let index = self.index();
+                    Text::from(message_lines(
+                        session.as_ref(),
+                        &catalogue,
+                        &index,
+                        self.unfold,
+                    ))
                 };
                 let height = main.height.saturating_sub(2);
                 let width = main.width.saturating_sub(2);
@@ -453,13 +459,14 @@ impl App {
 fn message_lines(
     session: Option<&Session>,
     catalogue: &Catalogue,
+    index: &Index,
     unfold: bool,
 ) -> Vec<Line<'static>> {
     let show_reasoning = unfold;
     let Some(session) = session else {
         return vec![Line::from("this session can't be read").red()];
     };
-    let names = Names::new(session, catalogue);
+    let names = Names::new(session, catalogue, index);
     let mut lines = Vec::new();
     for repository in &session.repositories {
         lines.push(Line::from(vec![

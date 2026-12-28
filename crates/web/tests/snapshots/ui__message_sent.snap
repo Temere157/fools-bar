@@ -1,0 +1,85 @@
+---
+source: crates/web/tests/ui.rs
+expression: "harness.render(move || view! { <SessionView id=view_id/> }.into_any())"
+---
+<section class="session">
+<header>
+<!>
+<h2>lead</h2>
+</header>
+<!>
+<ol class="messages">
+<li class="message user">
+<span class="who">you</span>
+<div class="body">
+<!>
+<!--<() />-->
+<span class="text">!call send_message {"session": "02020202020202020202020202020202", "text": "build it, then test it"}</span>
+<!>
+<!>
+<!--<() />-->
+<!>
+<!--<() />-->
+</div>
+</li>
+<li class="message  assistant">
+<span class="who">default</span>
+<div class="body">
+<!>
+<!--<() />-->
+<span class="text"> </span>
+<div class="tool">
+<div class="tool-line">
+<span class="styled-title bold">message</span>
+<span class="styled-muted"> → </span>
+<span class="styled-accent">02020202</span>
+<!>
+</div>
+<div class="tool-line">
+<span class="styled-success">sent</span>
+<span class="styled-muted"> to </span>
+<span class="styled-accent">worker</span>
+<span class="styled-plain"> </span>
+<span class="styled-dim">02020202</span>
+<!>
+</div>
+<div class="tool-line">
+<span class="styled-dim">build it, then test it</span>
+<!>
+</div>
+<!>
+</div>
+<!>
+<!>
+<!--<() />-->
+<div title="Model: default / echo
+Finish reason: tool_calls" class="meta">echo</div>
+</div>
+</li>
+<li class="message  assistant">
+<span class="who">default</span>
+<div class="body">
+<!>
+<!--<() />-->
+<span class="text">Sent to session 02020202020202020202020202020202 (worker). An answer will arrive as a new message from it.</span>
+<!>
+<!>
+<!--<() />-->
+<div title="Model: default / echo
+Prompt tokens: 25
+Generated tokens: 15
+Prompt time: 1.00 s
+Generation time: 15.00 s
+Speed: 1.0 tokens/s
+Finish reason: stop" class="meta">echo · 15 tokens · 1.0 tok/s</div>
+</div>
+</li>
+<!>
+</ol>
+<form class="post">
+<!>
+<!--<() />-->
+<input type="text" placeholder="Message" role="combobox" aria-autocomplete="list" aria-controls="command-help" aria-expanded="false">
+<button type="submit">Send</button>
+</form>
+</section>
