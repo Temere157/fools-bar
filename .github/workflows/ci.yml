@@ -14,4 +14,10 @@ jobs:
           extra_nix_config: |
             extra-substituters = https://lynk.cachix.org
             extra-trusted-public-keys = lynk.cachix.org-1:V3B7U9dBI5tqI+ort0xxOpa7kfxQK+g1t3r7VxYLrh8=
+      # Substitutes from the project cache, and pushes every new store path built by later steps.
+      # Without the secret (such as on pull requests from forks) it only substitutes.
+      - uses: cachix/cachix-action@v16
+        with:
+          name: fools-bar
+          authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
       - run: nix flake check --keep-going --print-build-logs
