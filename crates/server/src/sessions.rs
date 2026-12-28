@@ -28,7 +28,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::Config;
 use crate::agents::{self, Template, Templates};
-use crate::provider::{Part, Piece, Provider, Resume, ToolSpec, Turn};
+use crate::provider::{Part, Piece, Provider, Resume, ToolSpec, Turn, Unframe};
 use crate::repositories::Repositories;
 use crate::sandbox::Sandboxes;
 use crate::store::{Entry, Store};
@@ -323,6 +323,8 @@ impl SessionTask {
 
     /// Generates the rest of a reply that already holds `prefill`, appending as it goes.
     ///
+    /// Its text goes through an [`Unframe`], and once that sees the model writing as someone else the reply is finished, dropping the request for the rest.
+    ///
     /// On shutdown the reply is left marked streaming, for the next run of the server to pick up, on failure for this one to, and on the user stopping the session for it to finish off.
     async fn stream(
         &self,
@@ -344,14 +346,19 @@ impl SessionTask {
             conversation,
             prefill,
         );
+        let mut unframe = Unframe::new(prefill);
         // Messages the user posts while the reply is written are seen as they arrive.
         let mut changed = doc.subscribe();
         loop {
             let piece = tokio::select! {
-                () = self.shutdown.cancelled() => return Ok(Ended::Shutdown),
+                () = self.shutdown.cancelled() => {
+                    self.interrupt(doc, reply, &mut unframe)?;
+                    return Ok(Ended::Shutdown);
+                }
                 result = changed.changed() => {
                     if result.is_ok() {
                         if doc.read(schema::unhandled_stop) {
+                            self.interrupt(doc, reply, &mut unframe)?;
                             return Ok(Ended::Stopped);
                         }
                         self.stamp_received(doc, &agent.author)?;
@@ -362,7 +369,17 @@ impl SessionTask {
             };
             match piece {
                 Some(Ok(Piece::Text(text))) => {
-                    doc.change(|tx| schema::append_text(tx, reply, &text))?;
+                    let text = unframe.push(&text);
+                    if !text.is_empty() {
+                        doc.change(|tx| schema::append_text(tx, reply, &text))?;
+                    }
+                    if unframe.cancelled() {
+                        tracing::info!(
+                            "session {}: ending reply {reply} where its model wrote as someone else",
+                            self.id
+                        );
+                        return self.finish(doc, reply);
+                    }
                 }
                 Some(Ok(Piece::Reasoning(text))) => {
                     doc.change(|tx| schema::append_reasoning(tx, reply, &text))?;
@@ -382,18 +399,37 @@ impl SessionTask {
                         "session {}: generating reply {reply} failed: {e:#}",
                         self.id
                     );
+                    self.interrupt(doc, reply, &mut unframe)?;
                     return Ok(Ended::Failed);
                 }
                 None => {
-                    let now = self.config.clock.now_ms();
-                    doc.change(|tx| {
-                        schema::set_finished(tx, reply, now);
-                        schema::set_message_status(tx, reply, MessageStatus::Complete)
-                    })?;
-                    return Ok(Ended::Complete);
+                    let text = unframe.finish();
+                    if !text.is_empty() {
+                        doc.change(|tx| schema::append_text(tx, reply, &text))?;
+                    }
+                    return self.finish(doc, reply);
                 }
             }
         }
+    }
+
+    /// Appends what `unframe` still holds that's worth keeping of `reply`, which was cut off.
+    fn interrupt(&self, doc: &Entry, reply: &str, unframe: &mut Unframe) -> anyhow::Result<()> {
+        let text = unframe.interrupt();
+        if !text.is_empty() {
+            doc.change(|tx| schema::append_text(tx, reply, &text))?;
+        }
+        Ok(())
+    }
+
+    /// Marks `reply` complete.
+    fn finish(&self, doc: &Entry, reply: &str) -> anyhow::Result<Ended> {
+        let now = self.config.clock.now_ms();
+        doc.change(|tx| {
+            schema::set_finished(tx, reply, now);
+            schema::set_message_status(tx, reply, MessageStatus::Complete)
+        })?;
+        Ok(Ended::Complete)
     }
 
     /// The id to record a new call of `reply` under: the one the model gave it, unless that's missing or already taken in the session, and otherwise one made from the reply's.

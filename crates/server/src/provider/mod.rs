@@ -1,6 +1,7 @@
 //! Where replies come from: the providers the server is configured with, the models each offers, and the one replies use.
 
 mod echo;
+mod framing;
 mod openai;
 
 use std::collections::BTreeMap;
@@ -12,6 +13,7 @@ use futures::future::BoxFuture;
 use futures::stream::BoxStream;
 
 pub use echo::{ECHO_REASONING, Echo};
+pub(crate) use framing::Unframe;
 pub use openai::OpenAi;
 
 /// A message of the conversation as a provider sees it, from the point of view of the agent replying.

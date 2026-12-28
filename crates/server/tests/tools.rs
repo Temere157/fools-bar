@@ -273,3 +273,40 @@ async fn leaves_out_templates_naming_unknown_tools() {
     server.stop().await;
     assert_eq!(names, ["lister"]);
 }
+
+#[tokio::test(start_paused = true)]
+async fn makes_calls_after_a_tag_the_model_copied() {
+    let llama = FakeLlama::start([
+        Step::SayThenCall(
+            &["<message from=\"agent\">\nLet me check.", "\n</message>"],
+            "list_sessions",
+            &["{}"],
+        ),
+        Step::Reply(&["one session"]),
+    ])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let entry = ProviderEntry {
+        provider: Box::new(OpenAi::new(&llama.url, None, true).unwrap()),
+        models: None,
+    };
+    let default = ModelRef {
+        provider: "llama".to_owned(),
+        model: "qwen".to_owned(),
+    };
+    let providers = Providers::new([("llama".to_owned(), entry)], default).unwrap();
+    let agents = agents(dir.path(), &["list_sessions"]);
+    let server = TestServer::with_agents(dir.path(), providers, Some(agents));
+    let mut client = Client::connect(&server.socket).await;
+
+    let session = client.create_session(1, "first").await;
+    client.post(&session, "m1", "what's running?").await;
+    let s = wait_for_messages(&mut client, &session, 4).await;
+    server.stop().await;
+
+    // The closing tag ends the reply's text, but the call after it is still made.
+    assert_eq!(s.messages[1].text, "Let me check.");
+    assert_eq!(s.messages[1].calls[0].arguments, "{}");
+    assert!(s.messages[2].result.is_some());
+    assert_eq!(s.messages[3].text, "one session");
+}

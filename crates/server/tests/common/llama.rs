@@ -29,6 +29,12 @@ pub enum Step {
     DropReasoning(&'static [&'static str]),
     /// Stream a call to the tool named first, its arguments in the pieces that follow, then say the reply is finished with tool calls.
     Call(&'static str, &'static [&'static str]),
+    /// Stream the first pieces as the reply's text, then a call as [`Step::Call`] does.
+    SayThenCall(
+        &'static [&'static str],
+        &'static str,
+        &'static [&'static str],
+    ),
 }
 
 /// The id the fake gives every tool call.
@@ -113,34 +119,43 @@ async fn completions(
         .unwrap()
         .pop_front()
         .expect("a request past the end of the script");
-    let (reasoning, pieces, end): (&[&str], &[&str], _) = match step {
-        Step::Call(name, arguments) => {
-            let first = json!({ "tool_calls": [{
+    let call = match step {
+        Step::Call(name, arguments) => Some((&[][..], name, arguments)),
+        Step::SayThenCall(text, name, arguments) => Some((text, name, arguments)),
+        _ => None,
+    };
+    if let Some((text, name, arguments)) = call {
+        let first = json!({ "tool_calls": [{
                 "index": 0,
                 "id": CALL_ID,
                 "type": "function",
                 "function": { "name": name, "arguments": "" },
             }] });
-            let events: Vec<String> = std::iter::once(chunk(first, Value::Null))
-                .chain(arguments.iter().map(|piece| {
-                    let delta = json!({ "tool_calls": [{
+        let events: Vec<String> = text
+            .iter()
+            .map(|piece| chunk(json!({ "content": piece }), Value::Null))
+            .chain([chunk(first, Value::Null)])
+            .chain(arguments.iter().map(|piece| {
+                let delta = json!({ "tool_calls": [{
                         "index": 0,
                         "function": { "arguments": piece },
                     }] });
-                    chunk(delta, Value::Null)
-                }))
-                .chain([
-                    chunk(json!({}), json!("tool_calls")),
-                    "data: [DONE]\n\n".to_owned(),
-                ])
-                .collect();
-            let body = stream::iter(events).map(Ok::<_, std::convert::Infallible>);
-            return (
-                [(header::CONTENT_TYPE, "text/event-stream")],
-                Body::from_stream(body),
-            )
-                .into_response();
-        }
+                chunk(delta, Value::Null)
+            }))
+            .chain([
+                chunk(json!({}), json!("tool_calls")),
+                "data: [DONE]\n\n".to_owned(),
+            ])
+            .collect();
+        let body = stream::iter(events).map(Ok::<_, std::convert::Infallible>);
+        return (
+            [(header::CONTENT_TYPE, "text/event-stream")],
+            Body::from_stream(body),
+        )
+            .into_response();
+    }
+    let (reasoning, pieces, end): (&[&str], &[&str], _) = match step {
+        Step::Call(..) | Step::SayThenCall(..) => unreachable!("calls are answered above"),
         Step::Status(status) => {
             return (StatusCode::from_u16(status).unwrap(), "scripted failure").into_response();
         }

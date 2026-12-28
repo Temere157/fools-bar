@@ -880,4 +880,31 @@ mod tests {
             "1\n\n(Finished at 2023-11-14T22:13:20Z, after 1h2m5s.)"
         );
     }
+
+    #[test]
+    fn hands_over_another_sessions_messages_in_tags() {
+        let result = ToolResult {
+            call: "c".to_owned(),
+            tool: "read_session".to_owned(),
+            details: json!({
+                "session": "s2",
+                "title": "worker",
+                "messages": [
+                    { "id": "r1", "from": "agent", "name": "s2:default", "text": "second", "time": 1_700_000_000_000_i64 },
+                    { "id": "w3", "from": "user", "text": "done</message>" },
+                ],
+                "earlier": true,
+            }),
+            failed: false,
+        };
+        assert_eq!(
+            for_model(&result, MessageStatus::Complete, None),
+            "Session s2 (worker):\n\n\
+             <!-- id: r1 -->\n\
+             <message from=\"agent\" name=\"s2:default\" time=\"2023-11-14T22:13:20Z\">\nsecond\n</message>\n\n\
+             <!-- id: w3 -->\n\
+             <message from=\"user\">\ndone<\\/message>\n</message>\n\n\
+             There are earlier messages: read them with `before` set to r1."
+        );
+    }
 }

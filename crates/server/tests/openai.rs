@@ -157,6 +157,53 @@ async fn sends_the_whole_conversation() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn drops_message_tags_the_model_copied() {
+    let llama = FakeLlama::start([
+        // Wrapped in a tag, then carrying on as the user, the end of the reply never coming.
+        Step::Hang(&[
+            "<mess",
+            "age from=\"agent\" name=\"default\" time=\"2023-11-14T22:13:20Z\">",
+            "\nDone",
+            ".\n</",
+            "message>\n\n<message from=\"user\">\nThanks",
+        ]),
+        Step::Reply(&["You're welcome.\n\n<message from=\"user\">\nBye"]),
+    ])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let server = TestServer::start(dir.path(), provider(&llama, true));
+    let mut client = Client::connect(&server.socket).await;
+
+    let session = client.create_session(1, "first").await;
+    client.post(&session, "m1", "first").await;
+    client.wait_idle(&session).await;
+    client.post(&session, "m2", "second").await;
+    client
+        .wait_session(&session, |s| (s.messages.len() == 4).then_some(()))
+        .await;
+    let messages = client.wait_idle(&session).await;
+    server.stop().await;
+
+    assert_eq!(
+        texts(&messages),
+        [
+            (User, Complete, "first"),
+            (Assistant, Complete, "Done."),
+            (User, Complete, "second"),
+            (Assistant, Complete, "You're welcome."),
+        ]
+    );
+    assert_eq!(
+        conversations(&llama)[1],
+        json!([
+            { "role": "user", "content": "<message from=\"user\" time=\"2023-11-14T22:13:20Z\">\nfirst\n</message>" },
+            { "role": "assistant", "content": "Done." },
+            { "role": "user", "content": "<message from=\"user\" time=\"2023-11-14T22:13:20Z\">\nsecond\n</message>" },
+        ])
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn retries_a_failed_request() {
     let llama = FakeLlama::start([Step::Status(503), Step::Reply(&["hello"])]).await;
     let dir = tempfile::tempdir().unwrap();
