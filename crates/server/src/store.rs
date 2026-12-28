@@ -3,6 +3,8 @@
 //! A file is the document's saved state followed by the changes made since, each appended and synced to disk as it's made.
 //! A crash can leave the last append torn; loading drops it, and rewrites the file whole so later appends follow a clean end.
 //! Since no change leaves the server before it's on disk, a change a crash loses was never seen by a client, so nothing a client holds can bring it back later.
+//!
+//! The documents' directory also holds the state's id, made up the first time the server finds none there, so wiping the documents gives the state a new one and clients don't merge their copies of the old documents into it.
 
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
@@ -14,15 +16,19 @@ use anyhow::Context;
 use automerge::sync::{self, SyncDoc};
 use automerge::transaction::Transaction;
 use automerge::{Automerge, ChangeHash, LoadOptions, OnPartialLoad};
-use fools_bar_protocol::DocId;
 use fools_bar_protocol::schema::new_doc;
+use fools_bar_protocol::{DocId, ServerId};
 use tokio::sync::watch;
 
 /// How many changes are appended to a file before it's rewritten whole.
 const APPENDS_BEFORE_COMPACTION: usize = 256;
 
+/// The file in the documents' directory holding the state's id.
+const ID_FILE: &str = "id";
+
 pub struct Store {
     dir: PathBuf,
+    id: ServerId,
     docs: Mutex<HashMap<DocId, Arc<Entry>>>,
 }
 
@@ -30,10 +36,17 @@ impl Store {
     pub fn new(dir: &Path) -> anyhow::Result<Self> {
         let dir = dir.join("docs");
         fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+        let id = load_id(&dir)?;
         Ok(Self {
             dir,
+            id,
             docs: Mutex::default(),
         })
+    }
+
+    /// The state's id, which clients check their copies came from.
+    pub fn id(&self) -> &ServerId {
+        &self.id
     }
 
     /// The document, loaded from disk the first time it's asked for, or created empty if it has never been saved.
@@ -182,6 +195,30 @@ impl State {
         self.appends = 0;
         Ok(())
     }
+}
+
+/// Reads the state's id, making one up and saving it if there's none yet.
+fn load_id(dir: &Path) -> anyhow::Result<ServerId> {
+    let path = dir.join(ID_FILE);
+    match fs::read_to_string(&path) {
+        Ok(text) => {
+            return ServerId::parse(text.trim())
+                .with_context(|| format!("reading {}", path.display()));
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+    }
+    let id = ServerId::random();
+    // Written whole and then renamed, so a crash leaves either no id or this one, never a torn one.
+    let tmp = path.with_extension("tmp");
+    let mut file = File::create(&tmp).with_context(|| format!("creating {}", tmp.display()))?;
+    file.write_all(format!("{id}\n").as_bytes())
+        .and_then(|()| file.sync_all())
+        .with_context(|| format!("writing {}", tmp.display()))?;
+    fs::rename(&tmp, &path).with_context(|| format!("creating {}", path.display()))?;
+    sync_dir(&path)?;
+    tracing::info!("this state's id is {id}");
+    Ok(id)
 }
 
 fn sync_dir(file: &Path) -> anyhow::Result<()> {

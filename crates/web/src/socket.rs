@@ -1,7 +1,7 @@
 //! The connection to the server, over the browser's WebSocket.
 
 use fools_bar_protocol::Replica;
-use fools_bar_protocol::wire::{self, SYNC_PATH, ServerMessage};
+use fools_bar_protocol::wire::{self, SYNC_PATH};
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
@@ -57,20 +57,35 @@ pub fn connect(client: Client) {
         move || {
             client.set_flush(send.clone());
             client.update(Replica::reset);
-            client.connected.set(true);
         }
     });
     ws.set_onopen(Some(on_open.as_ref().unchecked_ref()));
     on_open.forget();
 
-    let on_message = Closure::<dyn FnMut(MessageEvent)>::new(move |event: MessageEvent| {
-        let Ok(buffer) = event.data().dyn_into::<js_sys::ArrayBuffer>() else {
-            return;
-        };
-        let bytes = js_sys::Uint8Array::new(&buffer).to_vec();
-        match wire::decode::<ServerMessage>(&bytes) {
-            Ok(message) => client.receive(message),
-            Err(e) => leptos::logging::warn!("{e}"),
+    let on_message = Closure::<dyn FnMut(MessageEvent)>::new({
+        let ws = ws.clone();
+        move |event: MessageEvent| {
+            let Ok(buffer) = event.data().dyn_into::<js_sys::ArrayBuffer>() else {
+                return;
+            };
+            let bytes = js_sys::Uint8Array::new(&buffer).to_vec();
+            match wire::decode_server(&bytes) {
+                Ok(message) => {
+                    let was_connected = client.connected.get_untracked();
+                    client.receive(message);
+                    if !was_connected && client.connected.get_untracked() {
+                        crate::storage::talked_to_server();
+                    }
+                    if client.incompatible.with_untracked(Option::is_some) {
+                        let _ = ws.close();
+                    }
+                }
+                Err(wire::DecodeError::Incompatible(e)) => {
+                    client.refuse(e);
+                    let _ = ws.close();
+                }
+                Err(e) => leptos::logging::warn!("{e}"),
+            }
         }
     });
     ws.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
@@ -79,7 +94,10 @@ pub fn connect(client: Client) {
     let on_close = Closure::<dyn FnMut()>::new(move || {
         client.set_flush(|_| {});
         client.connected.set(false);
-        retry(client);
+        // Another try would reach the same server, which this page can't talk to.
+        if client.incompatible.with_untracked(Option::is_none) {
+            retry(client);
+        }
     });
     ws.set_onclose(Some(on_close.as_ref().unchecked_ref()));
     on_close.forget();

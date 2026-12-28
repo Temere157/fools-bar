@@ -12,7 +12,8 @@ use fools_bar_protocol::connection::Connection;
 use fools_bar_protocol::schema::{
     self, Author, Catalogue, Index, Instance, MessageStatus, Session, SessionStatus,
 };
-use fools_bar_protocol::{DocId, Replica, SessionId};
+use fools_bar_protocol::wire::{Hello, Incompatible, ServerMessage};
+use fools_bar_protocol::{DocId, Replica, ServerId, SessionId};
 use fools_bar_server::{Clock, Config, Echo, Listener, Providers};
 use fools_bar_web::{App, CLIENT, Client, SessionView, Sources, Storage};
 use leptos::prelude::*;
@@ -70,20 +71,50 @@ struct Harness {
 
 /// Stands in for the browser's local storage, shared by the clients of one test as by the visits to one page.
 #[derive(Clone, Default)]
-struct MemoryStorage(Rc<RefCell<BTreeMap<DocId, Vec<u8>>>>);
+struct MemoryStorage {
+    values: Rc<RefCell<BTreeMap<String, Vec<u8>>>>,
+    /// How many bytes of values it holds, if limited, as local storage is.
+    capacity: Option<usize>,
+}
 
 impl Storage for MemoryStorage {
-    fn load(&self, id: &DocId) -> Option<Vec<u8>> {
-        self.0.borrow().get(id).cloned()
+    fn get(&self, key: &str) -> Option<Vec<u8>> {
+        self.values.borrow().get(key).cloned()
     }
 
-    fn store(&self, id: &DocId, saved: &[u8]) {
-        self.0.borrow_mut().insert(id.clone(), saved.to_vec());
+    fn set(&self, key: &str, value: &[u8]) -> bool {
+        let mut values = self.values.borrow_mut();
+        let others: usize = values
+            .iter()
+            .filter(|(k, _)| *k != key)
+            .map(|(_, v)| v.len())
+            .sum();
+        if self.capacity.is_some_and(|c| others + value.len() > c) {
+            return false;
+        }
+        values.insert(key.to_owned(), value.to_vec());
+        true
+    }
+
+    fn remove(&self, key: &str) {
+        self.values.borrow_mut().remove(key);
+    }
+
+    fn keys(&self) -> Vec<String> {
+        self.values.borrow().keys().cloned().collect()
     }
 }
 
 /// A client that hasn't connected, as the page is before its socket opens.
 fn new_client(storage: Option<MemoryStorage>) -> (Owner, Client) {
+    new_client_reloading(storage, |_| false)
+}
+
+/// A client as [`new_client`] makes, whose page reloads as `reload` says.
+fn new_client_reloading(
+    storage: Option<MemoryStorage>,
+    reload: impl FnMut(&Incompatible) -> bool + 'static,
+) -> (Owner, Client) {
     let owner = Owner::new();
     let client = owner.with(|| {
         let mut next = 0u8;
@@ -95,6 +126,7 @@ fn new_client(storage: Option<MemoryStorage>) -> (Owner, Client) {
             now_ms: Box::new(|| 1_700_000_000_000),
             user_agent: Some("TestBrowser/1.0".to_owned()),
             storage: storage.map(|s| Box::new(s) as Box<dyn Storage>),
+            reload: Box::new(reload),
         });
         provide_context(client);
         client
@@ -120,7 +152,6 @@ impl Harness {
             .await
             .unwrap();
         client.update(Replica::reset);
-        client.connected.set(true);
         let mut harness = Self {
             owner,
             client,
@@ -130,7 +161,8 @@ impl Harness {
         harness
             .pump_until(|r| {
                 let catalogue = Catalogue::read(r.doc(&DocId::Agents)?).ok()?;
-                (r.loaded(&DocId::Index) && !catalogue.agents.is_empty()).then_some(())
+                (r.greeted() && r.loaded(&DocId::Index) && !catalogue.agents.is_empty())
+                    .then_some(())
             })
             .await;
         harness
@@ -460,5 +492,203 @@ async fn shows_stored_sessions_and_takes_messages_while_offline() {
         })
         .await;
     assert_eq!(seen, 1_700_000_000_000);
+    shutdown.cancel();
+}
+
+/// Starts a session on the client and waits for its reply.
+async fn replied_session(harness: &mut Harness, title: &str, text: &str) -> SessionId {
+    let id = harness.client.create_session(title, "default");
+    harness.flush().await;
+    let doc = DocId::Session(id.clone());
+    harness.pump_until(|r| r.loaded(&doc).then_some(())).await;
+    harness.client.post(&id, text);
+    harness.flush().await;
+    harness
+        .pump_until(|r| (reply(r, &id)? == (text.into(), MessageStatus::Complete)).then_some(()))
+        .await;
+    id
+}
+
+fn titles(client: &Client) -> Vec<String> {
+    client
+        .index()
+        .sessions
+        .into_iter()
+        .map(|entry| entry.title)
+        .collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn keeps_each_server_s_copies_apart() {
+    let first = tempfile::tempdir().unwrap();
+    let second = tempfile::tempdir().unwrap();
+    let shutdown_first = start_server(first.path(), false);
+    let shutdown_second = start_server(second.path(), false);
+    let storage = MemoryStorage::default();
+
+    let (owner, client) = new_client(Some(storage.clone()));
+    let mut harness = Harness::attach(first.path(), owner, client).await;
+    let id = replied_session(&mut harness, "first's", "hello first").await;
+    harness.client.close(&id);
+    let Harness { owner, client, .. } = harness;
+    // Posted while disconnected, for the first server.
+    client.open(&id);
+    client.post(&id, "unsent");
+    client.close(&id);
+
+    // The page comes to reach another server at the same address, such as the first's state wiped.
+    let mut harness = Harness::attach(second.path(), owner, client).await;
+    assert!(titles(&harness.client).is_empty());
+    let other = replied_session(&mut harness, "second's", "hello second").await;
+    harness.client.close(&other);
+    drop(harness);
+
+    // A later visit, offline, shows the copies of the server it last reached.
+    let (owner, client) = new_client(Some(storage.clone()));
+    assert_eq!(titles(&client), ["second's"]);
+
+    // Reaching the first again brings its copies back, the message posted for it included.
+    let mut harness = Harness::attach(first.path(), owner, client).await;
+    assert_eq!(titles(&harness.client), ["first's"]);
+    harness.client.open(&id);
+    harness.flush().await;
+    harness
+        .pump_until(|r| {
+            let session = Session::read(r.doc(&DocId::Session(id.clone()))?).ok()?;
+            let unsent = session.messages.iter().find(|m| m.text == "unsent")?;
+            unsent.metadata.received
+        })
+        .await;
+    shutdown_first.cancel();
+    shutdown_second.cancel();
+}
+
+#[tokio::test(start_paused = true)]
+async fn makes_room_by_dropping_other_servers_copies() {
+    let first = tempfile::tempdir().unwrap();
+    let second = tempfile::tempdir().unwrap();
+    let shutdown_first = start_server(first.path(), false);
+    let shutdown_second = start_server(second.path(), false);
+    let storage = MemoryStorage::default();
+
+    let (owner, client) = new_client(Some(storage.clone()));
+    let mut harness = Harness::attach(first.path(), owner, client).await;
+    let id = replied_session(&mut harness, "first's", "hello first").await;
+    harness.client.close(&id);
+    drop(harness);
+    let first_bytes: usize = storage.values.borrow().values().map(Vec::len).sum();
+
+    // Only room for about one server's copies.
+    let storage = MemoryStorage {
+        capacity: Some(first_bytes * 3 / 2),
+        ..storage
+    };
+    let (owner, client) = new_client(Some(storage.clone()));
+    let mut harness = Harness::attach(second.path(), owner, client).await;
+    let other = replied_session(&mut harness, "second's", "hello second").await;
+    harness.client.close(&other);
+    drop(harness);
+
+    let (_owner, client) = new_client(Some(storage.clone()));
+    assert_eq!(titles(&client), ["second's"]);
+    let servers = String::from_utf8(storage.get("servers").unwrap()).unwrap();
+    let servers: Vec<&str> = servers.lines().collect();
+    assert_eq!(servers.len(), 1, "the first server's copies were dropped");
+    for key in storage.keys() {
+        assert!(
+            key == "servers" || key.starts_with(servers[0]),
+            "{key} is left"
+        );
+    }
+    shutdown_first.cancel();
+    shutdown_second.cancel();
+}
+
+#[tokio::test]
+async fn reloads_once_for_a_server_it_cant_talk_to() {
+    let reloads = Rc::new(RefCell::new(0));
+    let (owner, client) = new_client_reloading(Some(MemoryStorage::default()), {
+        let reloads = reloads.clone();
+        move |_| {
+            *reloads.borrow_mut() += 1;
+            // The page reloads the first time, and the bundle it brings is still out of date.
+            *reloads.borrow() == 1
+        }
+    });
+    let newer = Hello {
+        protocol: fools_bar_protocol::wire::PROTOCOL_VERSION + 1,
+        ..Hello::new(ServerId::from_bytes([1; 16]))
+    };
+    client.update(Replica::reset);
+    client.receive(ServerMessage::Hello(newer.clone()));
+    assert!(client.update(Replica::take_outgoing).is_empty());
+    assert_eq!(client.incompatible.get_untracked(), None);
+
+    client.update(Replica::reset);
+    client.receive(ServerMessage::Hello(newer));
+    assert!(client.update(Replica::take_outgoing).is_empty());
+    assert_eq!(*reloads.borrow(), 2);
+    insta::assert_snapshot!(
+        "incompatible",
+        render(&owner, || view! { <App/> }.into_any())
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn gives_copies_from_before_servers_had_ids_to_the_first_server_reached() {
+    let dir = tempfile::tempdir().unwrap();
+    let shutdown = start_server(dir.path(), false);
+    let storage = MemoryStorage::default();
+
+    let (owner, client) = new_client(Some(storage.clone()));
+    let mut harness = Harness::attach(dir.path(), owner, client).await;
+    let id = replied_session(&mut harness, "before ids", "hello").await;
+    harness.client.close(&id);
+    drop(harness);
+    // Stored as a page did before servers had ids, under the documents' names alone.
+    storage.remove("servers");
+    for key in storage.keys() {
+        let (_, name) = key.split_once(':').unwrap();
+        let saved = storage.get(&key).unwrap();
+        storage.remove(&key);
+        storage.set(name, &saved);
+    }
+    // Posted on a later visit while offline.
+    let (owner, client) = new_client(Some(storage.clone()));
+    client.open(&id);
+    client.post(&id, "posted offline");
+    client.close(&id);
+    drop((owner, client));
+    let stored: usize = storage.values.borrow().values().map(Vec::len).sum();
+    assert!(storage.keys().iter().all(|k| !k.contains(':')));
+
+    // With barely room for them once, so they only fit if they're never stored twice over.
+    let storage = MemoryStorage {
+        capacity: Some(stored + stored / 4),
+        ..storage
+    };
+    let (owner, client) = new_client(Some(storage.clone()));
+    let mut harness = Harness::attach(dir.path(), owner, client).await;
+    let servers = String::from_utf8(storage.get("servers").unwrap()).unwrap();
+    let server = servers.trim().to_owned();
+    for key in storage.keys() {
+        assert!(
+            key == "servers" || key.starts_with(&format!("{server}:")),
+            "{key} left behind"
+        );
+    }
+    assert_eq!(titles(&harness.client), ["before ids"]);
+    harness.client.open(&id);
+    harness.flush().await;
+    harness
+        .pump_until(|r| {
+            let session = Session::read(r.doc(&DocId::Session(id.clone()))?).ok()?;
+            let posted = session
+                .messages
+                .iter()
+                .find(|m| m.text == "posted offline")?;
+            posted.metadata.received
+        })
+        .await;
     shutdown.cancel();
 }

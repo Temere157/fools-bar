@@ -28,7 +28,7 @@ pub enum Error {
 }
 
 impl Connection {
-    /// Connects to the server listening on `socket`, and starts the replica's sync over on it.
+    /// Connects to the server listening on `socket`, and starts the replica's sync over on it once the server's hello arrives.
     pub async fn connect(socket: &Path, replica: &mut Replica) -> Result<Self, Error> {
         let stream = UnixStream::connect(socket).await?;
         // The host is never looked at; it's only there to make a valid URL.
@@ -62,7 +62,7 @@ impl Connection {
     pub async fn next_message(&mut self) -> Result<ServerMessage, Error> {
         loop {
             match self.ws.next().await.ok_or(Error::Closed)?? {
-                Message::Binary(bytes) => return Ok(wire::decode(&bytes)?),
+                Message::Binary(bytes) => return Ok(wire::decode_server(&bytes)?),
                 Message::Close(_) => return Err(Error::Closed),
                 _ => {}
             }

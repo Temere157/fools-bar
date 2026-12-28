@@ -6,9 +6,12 @@ use fools_bar_protocol::schema::{
 use std::collections::BTreeMap;
 
 use automerge::ChangeHash;
-use fools_bar_protocol::wire::ServerMessage;
-use fools_bar_protocol::{DocId, Replica, SessionId};
+use fools_bar_protocol::replica::ReceiveError;
+use fools_bar_protocol::wire::{Incompatible, ServerMessage};
+use fools_bar_protocol::{DocId, Received, Replica, SessionId};
 use leptos::prelude::*;
+
+use crate::copies::{Copies, Storage};
 
 /// What the UI records itself as on the messages it sends.
 pub const CLIENT: &str = concat!(env!("CARGO_PKG_NAME"), "/", env!("CARGO_PKG_VERSION"));
@@ -21,12 +24,10 @@ pub struct Sources {
     pub user_agent: Option<String>,
     /// Where copies of the documents are kept between visits, so the UI can show them while it can't reach the server.
     pub storage: Option<Box<dyn Storage>>,
-}
-
-/// Keeps saved copies of documents, as the browser's local storage does.
-pub trait Storage {
-    fn load(&self, id: &DocId) -> Option<Vec<u8>>;
-    fn store(&self, id: &DocId, saved: &[u8]);
+    /// Reloads the page, to fetch the server's bundle when this one can't talk to it.
+    ///
+    /// Returns false, without reloading, if it already reloaded for the same server versions, since the bundle that brought is no better.
+    pub reload: Box<dyn FnMut(&Incompatible) -> bool>,
 }
 
 impl Sources {
@@ -38,6 +39,7 @@ impl Sources {
             user_agent: web_sys::window().and_then(|w| w.navigator().user_agent().ok()),
             storage: crate::storage::LocalStorage::new()
                 .map(|s| Box::new(s) as Box<dyn crate::Storage>),
+            reload: Box::new(crate::storage::reload),
         }
     }
 }
@@ -45,6 +47,7 @@ impl Sources {
 struct Inner {
     replica: Replica,
     sources: Sources,
+    copies: Option<Copies>,
     /// Sends what the replica has queued, once connected.
     flush: Box<dyn Fn(&mut Replica)>,
     /// The heads of each document when it was last stored, so unchanged ones aren't stored again.
@@ -57,7 +60,8 @@ impl Inner {
         if self.replica.is_open(&id) {
             return;
         }
-        match self.sources.storage.as_ref().and_then(|s| s.load(&id)) {
+        let server = self.replica.server();
+        match self.copies.as_ref().and_then(|c| c.load(server, &id)) {
             Some(saved) => {
                 self.replica.open_saved(id.clone(), &saved);
                 if let Some(doc) = self.replica.doc(&id) {
@@ -70,9 +74,10 @@ impl Inner {
 
     /// Stores the open documents that changed since they were last stored.
     fn store(&mut self) {
-        let Some(storage) = &self.sources.storage else {
+        let Some(copies) = &self.copies else {
             return;
         };
+        let server = self.replica.server();
         for id in self.replica.open_docs() {
             // An empty copy waiting on the server, kept, would be taken for a whole one on the next visit.
             if !self.replica.loaded(id) {
@@ -83,7 +88,7 @@ impl Inner {
             };
             let heads = doc.get_heads();
             if self.stored.get(id) != Some(&heads) {
-                storage.store(id, &doc.save());
+                copies.store(server, id, &doc.save());
                 self.stored.insert(id.clone(), heads);
             }
         }
@@ -96,14 +101,22 @@ pub struct Client {
     inner: StoredValue<Inner, LocalStorage>,
     /// Bumped on every change to any document, so reads rerun.
     version: RwSignal<u64>,
+    /// Connected, and greeted by the server the copies came from.
     pub connected: RwSignal<bool>,
+    /// Bumped when a reconnect reaches a different server than before, so the UI lets go of the sessions it showed.
+    pub server_changes: RwSignal<u64>,
+    /// Why the page can't talk to the server, if it can't and reloading didn't help.
+    pub incompatible: RwSignal<Option<Incompatible>>,
 }
 
 impl Client {
-    pub fn new(sources: Sources) -> Self {
+    pub fn new(mut sources: Sources) -> Self {
+        let copies = sources.storage.take().map(Copies::new);
         let mut inner = Inner {
-            replica: Replica::new(),
+            // Copies are stored under the server they came from, so the replica starts out as that server's.
+            replica: Replica::for_server(copies.as_ref().and_then(Copies::server)),
             sources,
+            copies,
             flush: Box::new(|_| {}),
             stored: BTreeMap::new(),
         };
@@ -113,6 +126,8 @@ impl Client {
             inner: StoredValue::new_local(inner),
             version: RwSignal::new(0),
             connected: RwSignal::new(false),
+            server_changes: RwSignal::new(0),
+            incompatible: RwSignal::new(None),
         }
     }
 
@@ -145,12 +160,62 @@ impl Client {
             .update_value(|inner| inner.flush = Box::new(flush));
     }
 
+    /// Applies a message from the server.
+    ///
+    /// On reaching a different server than the copies came from, it sets the copies aside under the server they came from, and shows that server's copies instead, if it has any.
     pub fn receive(&self, message: ServerMessage) {
-        self.update(|replica| {
-            if let Err(e) = replica.receive(message) {
-                leptos::logging::warn!("dropping a sync message: {e}");
+        let result = self.update_inner(|inner| {
+            let received = inner.replica.receive(message)?;
+            match &received {
+                Received::Sync(_) => {}
+                Received::Greeted => {
+                    if let (Some(copies), Some(server)) = (&inner.copies, inner.replica.server()) {
+                        copies.reached(server);
+                    }
+                }
+                Received::OtherServer {
+                    previous,
+                    copies: left,
+                } => {
+                    if let Some(copies) = &inner.copies {
+                        // Reached first, so making room for the old copies never removes the new server's.
+                        copies.reached(inner.replica.server().expect("greeted"));
+                        for (id, doc) in left {
+                            if inner.stored.get(id) != Some(&doc.get_heads()) {
+                                copies.store(Some(previous), id, &doc.save());
+                            }
+                        }
+                    }
+                    inner.stored.clear();
+                    inner.open(DocId::Index);
+                    inner.open(DocId::Agents);
+                }
             }
+            Ok::<_, ReceiveError>(received)
         });
+        match result {
+            Ok(Received::Greeted) => self.connected.set(true),
+            Ok(Received::OtherServer { .. }) => {
+                self.connected.set(true);
+                self.server_changes.update(|n| *n += 1);
+            }
+            Ok(Received::Sync(_)) => {}
+            Err(ReceiveError::Incompatible(e)) => self.refuse(e),
+            Err(e) => leptos::logging::warn!("dropping a message from the server: {e}"),
+        }
+    }
+
+    /// Gives up on a server this page can't talk to, reloading for its bundle unless that was already tried.
+    pub fn refuse(&self, incompatible: Incompatible) {
+        self.store();
+        let reloaded = self
+            .inner
+            .try_update_value(|inner| (inner.sources.reload)(&incompatible))
+            .expect("client outlived its owner");
+        if !reloaded {
+            leptos::logging::error!("{incompatible}");
+            self.incompatible.set(Some(incompatible));
+        }
     }
 
     pub fn index(&self) -> Index {
@@ -222,7 +287,12 @@ impl Client {
             .inner
             .with_value(|inner| ((inner.sources.now_ms)(), inner.sources.user_agent.clone()));
         self.update(|r| {
-            r.change(&DocId::Session(id.clone()), |tx| {
+            let doc = DocId::Session(id.clone());
+            // Closed if a reconnect reached another server, before the UI let go of the session.
+            if !r.is_open(&doc) {
+                return;
+            }
+            r.change(&doc, |tx| {
                 let message = schema::new_message_id();
                 schema::push_message(
                     tx,

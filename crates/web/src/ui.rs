@@ -14,6 +14,13 @@ use crate::Client;
 pub fn App() -> impl IntoView {
     let selected = RwSignal::new(None::<SessionId>);
     let back = history::track(selected);
+    // A different server has none of the sessions this one had, so the picked one is gone.
+    let client = expect_context::<Client>();
+    Effect::watch(
+        move || client.server_changes.get(),
+        move |_, _, _| back.run(()),
+        false,
+    );
     view! {
         // On a narrow screen only one of the sessions and the session shows, so which depends on whether one is picked.
         <div class="app" class:picked=move || selected.with(Option::is_some)>
@@ -37,7 +44,12 @@ fn ConnectionStatus() -> impl IntoView {
     let client = expect_context::<Client>();
     view! {
         <footer class="status" class:disconnected=move || !client.connected.get()>
-            {move || if client.connected.get() { "connected" } else { "disconnected" }}
+            {move || match client.incompatible.get() {
+                Some(e) if e.server_is_newer() => "This page is older than the server, and reloading didn't bring a newer one".to_owned(),
+                Some(_) => "The server is older than this page, and needs updating".to_owned(),
+                None if client.connected.get() => "connected".to_owned(),
+                None => "disconnected".to_owned(),
+            }}
         </footer>
     }
 }

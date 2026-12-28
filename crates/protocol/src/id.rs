@@ -60,6 +60,62 @@ impl fmt::Display for SessionId {
     }
 }
 
+/// A server's state, named by 32 lowercase hex digits made up when the state is first created.
+///
+/// Every copy of a document merges with every other, whichever server it came from, so clients tell servers apart by this instead, and don't let copies from one reach another.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct ServerId(String);
+
+#[derive(Debug, thiserror::Error)]
+#[error("not a server id: {0:?}")]
+pub struct InvalidServerId(String);
+
+impl ServerId {
+    pub fn random() -> Self {
+        let mut bytes = [0u8; 16];
+        getrandom::fill(&mut bytes).expect("no source of randomness");
+        Self::from_bytes(bytes)
+    }
+
+    /// The id with these bytes, for tests that need ids to be the same on every run.
+    pub fn from_bytes(bytes: [u8; 16]) -> Self {
+        Self(bytes.iter().map(|b| format!("{b:02x}")).collect())
+    }
+
+    pub fn parse(s: &str) -> Result<Self, InvalidServerId> {
+        if s.len() == 32 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+            Ok(Self(s.to_owned()))
+        } else {
+            Err(InvalidServerId(s.to_owned()))
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for ServerId {
+    type Error = InvalidServerId;
+
+    fn try_from(s: String) -> Result<Self, InvalidServerId> {
+        Self::parse(&s)
+    }
+}
+
+impl From<ServerId> for String {
+    fn from(id: ServerId) -> String {
+        id.0
+    }
+}
+
+impl fmt::Display for ServerId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 /// A document: the index, the catalogue of agents, or one session's.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum DocId {

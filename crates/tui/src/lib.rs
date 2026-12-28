@@ -13,12 +13,13 @@ use std::time::Duration;
 
 use crossterm::event::{Event, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use fools_bar_protocol::connection::{self, Connection};
+use fools_bar_protocol::replica::ReceiveError;
 use fools_bar_protocol::schema::{
     self, Author, Catalogue, DEFAULT_AGENT, Index, Instance, MessageStatus, Names, Session,
     SessionStatus,
 };
-use fools_bar_protocol::wire::ServerMessage;
-use fools_bar_protocol::{DocId, Replica, SessionId};
+use fools_bar_protocol::wire::{self, ServerMessage};
+use fools_bar_protocol::{DocId, Received, Replica, SessionId};
 use fools_bar_tools::State;
 use fools_bar_tools::styled::{self, Style as Meaning};
 use futures::StreamExt;
@@ -106,6 +107,17 @@ impl App {
 
     pub fn set_connected(&mut self, connected: bool) {
         self.connected = connected;
+    }
+
+    /// Applies a message from the server, starting afresh if a reconnect reached a different server than before, so nothing from the old one reaches it.
+    pub fn receive(&mut self, message: ServerMessage) -> Result<(), ReceiveError> {
+        if let Received::OtherServer { .. } = self.replica.receive(message)? {
+            self.replica.open(DocId::Index);
+            self.replica.open(DocId::Agents);
+            self.input.clear();
+            self.screen = Screen::Sessions { selected: 0 };
+        }
+        Ok(())
     }
 
     fn index(&self) -> Index {
@@ -475,7 +487,7 @@ pub async fn run(terminal: &mut DefaultTerminal, sockets: &[PathBuf]) -> anyhow:
     let mut retry = tokio::time::interval(Duration::from_secs(1));
 
     while !app.should_quit() {
-        app.set_connected(connection.is_some());
+        app.set_connected(connection.is_some() && app.replica.greeted());
         terminal.draw(|frame| app.draw(frame))?;
         if let Some(conn) = &mut connection
             && conn.send(&mut app.replica).await.is_err()
@@ -506,10 +518,14 @@ pub async fn run(terminal: &mut DefaultTerminal, sockets: &[PathBuf]) -> anyhow:
             Woke::Event(Some(Ok(_))) => {}
             Woke::Event(Some(Err(e))) => return Err(e.into()),
             Woke::Event(None) => return Ok(()),
-            Woke::Message(Ok(message)) => {
-                if app.replica.receive(message).is_err() {
-                    connection = None;
-                }
+            Woke::Message(Ok(message)) => match app.receive(message) {
+                Ok(()) => {}
+                // Reconnecting would only reach the same server again.
+                Err(ReceiveError::Incompatible(e)) => return Err(e.into()),
+                Err(_) => connection = None,
+            },
+            Woke::Message(Err(connection::Error::Decode(wire::DecodeError::Incompatible(e)))) => {
+                return Err(e.into());
             }
             Woke::Message(Err(_)) => connection = None,
             Woke::Retry => connection = connect(sockets, &mut app.replica).await,
