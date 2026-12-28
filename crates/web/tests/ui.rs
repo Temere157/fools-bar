@@ -11,7 +11,7 @@ use std::time::Duration;
 use fools_bar_protocol::commands::{self, Command, Draft, Help};
 use fools_bar_protocol::connection::Connection;
 use fools_bar_protocol::schema::{
-    self, Author, Catalogue, Index, Instance, MessageStatus, Session, SessionStatus,
+    self, Author, Catalogue, Index, Instance, Link, LinkKind, MessageStatus, Session, SessionStatus,
 };
 use fools_bar_protocol::wire::{Hello, Incompatible, ServerMessage};
 use fools_bar_protocol::{DocId, Replica, ServerId, SessionId};
@@ -843,5 +843,72 @@ async fn shows_a_shell_command_with_its_output() {
         "shell",
         harness.render(move || view! { <SessionView id=view_id/> }.into_any())
     );
+    shutdown.cancel();
+}
+
+#[tokio::test(start_paused = true)]
+async fn lists_created_sessions_under_their_creators() {
+    let dir = tempfile::tempdir().unwrap();
+    let shutdown = start_server(dir.path(), false);
+    let mut harness = Harness::connect(dir.path()).await;
+
+    // Links are written by the server, as create_session will, and by later features of kinds this build doesn't know.
+    let ids: Vec<SessionId> = (1..=4).map(|n| SessionId::from_bytes([n; 16])).collect();
+    harness.client.update(|r| {
+        r.change(&DocId::Index, |tx| {
+            for (id, title) in ids.iter().zip(["lead", "elsewhere", "helper", "fork"]) {
+                schema::add_session(tx, id, title, 0);
+            }
+            let link = |kind, session: &SessionId| Link {
+                kind,
+                session: session.clone(),
+                agent: None,
+                other_agent: Some("default".to_owned()),
+            };
+            schema::add_link(tx, &ids[2], &link(LinkKind::CreatedBy, &ids[0]));
+            // A creator that isn't listed is shown beside the session it created instead.
+            let gone = SessionId::from_bytes([9; 16]);
+            schema::add_link(tx, &ids[1], &link(LinkKind::CreatedBy, &gone));
+            let forked = LinkKind::Other("forked-from".to_owned());
+            schema::add_link(tx, &ids[3], &link(forked, &ids[2]));
+        })
+    });
+    insta::assert_snapshot!(
+        "created_sessions",
+        harness.render(|| view! { <App/> }.into_any())
+    );
+    let view_id = ids[2].clone();
+    insta::assert_snapshot!(
+        "created_session",
+        harness.render(move || {
+            view! { <SessionView id=view_id on_open=Callback::new(|_| ())/> }.into_any()
+        })
+    );
+
+    // The call that made it, as the server writes it, links to it from its result.
+    let lead = DocId::Session(ids[0].clone());
+    harness.client.open(&ids[0]);
+    harness.flush().await;
+    harness.pump_until(|r| r.loaded(&lead).then_some(())).await;
+    let agent = Author::default_agent();
+    harness.client.update(|r| {
+        r.change(&lead, |tx| {
+            schema::push_message(tx, "r1", &agent, "", MessageStatus::Complete, 0);
+            schema::push_call(tx, "r1", "c1", "create_session");
+            schema::append_call_arguments(tx, "r1", r#"{"title": "helper", "message": "help"}"#);
+            schema::push_result(tx, "t1", &agent, "c1", "create_session", 0);
+            let details = serde_json::json!({ "id": ids[2].as_str(), "title": "helper" });
+            schema::set_result(tx, "t1", &details, false);
+            schema::set_message_status(tx, "t1", MessageStatus::Complete);
+        })
+    });
+    let view_id = ids[0].clone();
+    insta::assert_snapshot!(
+        "creating_session",
+        harness.render(move || {
+            view! { <SessionView id=view_id on_open=Callback::new(|_| ())/> }.into_any()
+        })
+    );
+    harness.flush().await;
     shutdown.cancel();
 }

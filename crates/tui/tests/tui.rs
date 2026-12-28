@@ -7,7 +7,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use fools_bar_protocol::SessionId;
 use fools_bar_protocol::connection::Connection;
 use fools_bar_protocol::schema::{
-    self, Author, Catalogue, Index, Instance, MessageStatus, Session, SessionStatus,
+    self, Author, Catalogue, Index, Instance, Link, LinkKind, MessageStatus, Session, SessionStatus,
 };
 use fools_bar_protocol::{DocId, Replica};
 use fools_bar_server::{Clock, Config, ECHO_REASONING, Echo, Listener, Providers, SandboxConfig};
@@ -592,4 +592,45 @@ async fn starts_afresh_on_reaching_another_server() {
     insta::assert_snapshot!(harness.screen());
     shutdown_first.cancel();
     shutdown_second.cancel();
+}
+
+#[tokio::test(start_paused = true)]
+async fn lists_created_sessions_under_their_creators() {
+    let dir = tempfile::tempdir().unwrap();
+    let (socket, shutdown) = start_server(dir.path(), false);
+    let mut harness = Harness::connect(&socket).await;
+
+    // Links are written by the server, as create_session will, and by later features of kinds this build doesn't know.
+    let ids: Vec<SessionId> = (1..=4).map(|n| SessionId::from_bytes([n; 16])).collect();
+    harness.app.replica.change(&DocId::Index, |tx| {
+        for (id, title) in ids.iter().zip(["lead", "elsewhere", "helper", "fork"]) {
+            schema::add_session(tx, id, title, 0);
+        }
+        let link = |kind, session: &SessionId| Link {
+            kind,
+            session: session.clone(),
+            agent: None,
+            other_agent: Some("default".to_owned()),
+        };
+        schema::add_link(tx, &ids[2], &link(LinkKind::CreatedBy, &ids[0]));
+        // A creator that isn't listed is shown beside the session it created instead.
+        let gone = SessionId::from_bytes([9; 16]);
+        schema::add_link(tx, &ids[1], &link(LinkKind::CreatedBy, &gone));
+        let forked = LinkKind::Other("forked-from".to_owned());
+        schema::add_link(tx, &ids[3], &link(forked, &ids[2]));
+    });
+    harness
+        .connection
+        .send(&mut harness.app.replica)
+        .await
+        .unwrap();
+    insta::assert_snapshot!("created_sessions", harness.screen());
+
+    harness.key(KeyCode::Down).await;
+    harness.key(KeyCode::Enter).await;
+    harness
+        .pump_until(|r| r.loaded(&DocId::Session(ids[2].clone())).then_some(()))
+        .await;
+    insta::assert_snapshot!("created_session", harness.screen());
+    shutdown.cancel();
 }

@@ -1,6 +1,6 @@
 //! The layout of the documents, and the reads and edits clients and the server make to them.
 //!
-//! The index is a map from session id to an entry with the session's title, creation time and status.
+//! The index is a map from session id to an entry with the session's title, creation time and status, and its links to other sessions, keyed by their kind and the other session.
 //! The catalogue is a map from the name of each agent template the server offers to what clients show of it.
 //! A session's document holds the list of its messages, and once it has chosen them, its agents and its repositories.
 //! Each repository is a map under the name of its directory in the sandbox, holding the URL it's cloned from and the branch to start on, written by the client that adds it, and the commit it was cloned at or why it couldn't be, written by the server.
@@ -277,6 +277,78 @@ pub struct IndexEntry {
     /// Milliseconds since the Unix epoch.
     pub created: i64,
     pub status: SessionStatus,
+    /// The session's links to other sessions, ordered by kind and then session.
+    pub links: Vec<Link>,
+}
+
+/// A relation between two sessions, recorded on the one it starts from.
+///
+/// It's stored one way only: the other direction is found by looking through the index, so the two ends can't disagree.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Link {
+    pub kind: LinkKind,
+    /// The session it points to.
+    pub session: SessionId,
+    /// The agent in the session it starts from that it's about, if any.
+    pub agent: Option<String>,
+    /// The agent in the session it points to that it's about, if any, such as the one that did the creating.
+    pub other_agent: Option<String>,
+}
+
+/// What a link means.
+///
+/// Kinds this build doesn't know are kept by name, so clients can still show them generically.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum LinkKind {
+    /// The session was created by an agent in the one it points to.
+    CreatedBy,
+    Other(String),
+}
+
+impl LinkKind {
+    pub fn as_str(&self) -> &str {
+        match self {
+            LinkKind::CreatedBy => "created-by",
+            LinkKind::Other(kind) => kind,
+        }
+    }
+
+    fn parse(s: &str) -> Self {
+        match s {
+            "created-by" => LinkKind::CreatedBy,
+            s => LinkKind::Other(s.to_owned()),
+        }
+    }
+}
+
+impl fmt::Display for LinkKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl Link {
+    /// The key a link is stored under in its session's map of links, so writing the same link again replaces it.
+    fn key(&self) -> String {
+        format!("{}/{}", self.kind, self.session)
+    }
+
+    fn read(doc: &impl ReadDoc, obj: &ObjId) -> Option<Self> {
+        Some(Link {
+            kind: LinkKind::parse(&get_string(doc, obj, "kind")?),
+            session: SessionId::parse(&get_string(doc, obj, "session")?).ok()?,
+            agent: get_string(doc, obj, "agent"),
+            other_agent: get_string(doc, obj, "other_agent"),
+        })
+    }
+}
+
+/// A session listed in the [tree](Index::tree) of sessions.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TreeEntry<'a> {
+    pub entry: &'a IndexEntry,
+    /// How many sessions up the session that created it is, or 0 for one no listed session created.
+    pub depth: usize,
 }
 
 impl Index {
@@ -296,6 +368,7 @@ impl Index {
                     status: get_string(doc, &obj, "status")
                         .and_then(|s| SessionStatus::parse(&s))
                         .unwrap_or(SessionStatus::Idle),
+                    links: read_links(doc, &obj),
                 })
             })
             .collect();
@@ -306,6 +379,139 @@ impl Index {
     pub fn get(&self, id: &SessionId) -> Option<&IndexEntry> {
         self.sessions.iter().find(|e| &e.id == id)
     }
+
+    /// The session that created `id`, if it's listed.
+    pub fn creator(&self, id: &SessionId) -> Option<&IndexEntry> {
+        let link = self
+            .get(id)?
+            .links
+            .iter()
+            .find(|l| l.kind == LinkKind::CreatedBy)?;
+        self.get(&link.session)
+    }
+
+    /// The links other sessions have to `id`, each with the session it starts from, oldest session first: the other direction of each link.
+    pub fn links_to<'a>(
+        &'a self,
+        id: &'a SessionId,
+    ) -> impl Iterator<Item = (&'a IndexEntry, &'a Link)> + 'a {
+        self.sessions.iter().flat_map(move |entry| {
+            entry
+                .links
+                .iter()
+                .filter(move |l| &l.session == id)
+                .map(move |l| (entry, l))
+        })
+    }
+
+    /// Every session, each followed by those created from it, oldest first at every level.
+    ///
+    /// A session whose creator isn't listed, or that is caught in a loop of creators, which no server writes, is listed at the top level.
+    pub fn tree(&self) -> Vec<TreeEntry<'_>> {
+        let parent = |entry: &IndexEntry| {
+            let creator = self.creator(&entry.id)?;
+            // Walk up to check the creators don't loop back to this session.
+            let mut seen = vec![&entry.id];
+            let mut at = creator;
+            loop {
+                if seen.contains(&&at.id) {
+                    return None;
+                }
+                seen.push(&at.id);
+                match self.creator(&at.id) {
+                    Some(next) => at = next,
+                    None => return Some(&creator.id),
+                }
+            }
+        };
+        let parents: Vec<Option<&SessionId>> = self.sessions.iter().map(parent).collect();
+        let mut tree = Vec::with_capacity(self.sessions.len());
+        fn visit<'a>(
+            index: &'a Index,
+            parents: &[Option<&SessionId>],
+            parent: Option<&SessionId>,
+            depth: usize,
+            tree: &mut Vec<TreeEntry<'a>>,
+        ) {
+            for (entry, p) in index.sessions.iter().zip(parents) {
+                if *p == parent {
+                    tree.push(TreeEntry { entry, depth });
+                    visit(index, parents, Some(&entry.id), depth + 1, tree);
+                }
+            }
+        }
+        visit(self, &parents, None, 0, &mut tree);
+        tree
+    }
+}
+
+/// A link as clients show it beside a session, in either direction.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinkLabel {
+    /// What the link says, naming the other session by its title.
+    pub text: String,
+    /// The other session, to go to.
+    pub session: SessionId,
+    /// Whether the link is recorded on the session it's shown beside, rather than on the other.
+    pub outgoing: bool,
+    /// Whether the link is of a kind clients show in the shape of the sessions list instead, so it needn't be shown beside a session in it.
+    pub nests: bool,
+}
+
+impl Index {
+    /// A session's title, or the start of its id if it isn't listed.
+    pub fn title(&self, id: &SessionId) -> String {
+        match self.get(id) {
+            Some(entry) => entry.title.clone(),
+            None => format!("session {}", &id.as_str()[..8]),
+        }
+    }
+
+    /// What clients show of `id`'s links, its own first and then those of other sessions to it.
+    ///
+    /// Kinds this build doesn't know are shown generically, by their name and the other session.
+    pub fn link_labels(&self, id: &SessionId) -> Vec<LinkLabel> {
+        let own = self.get(id).map(|e| e.links.as_slice()).unwrap_or_default();
+        let outgoing = own.iter().map(|link| {
+            let title = self.title(&link.session);
+            let text = match (&link.kind, &link.other_agent) {
+                (LinkKind::CreatedBy, Some(agent)) => format!("created by {agent} in {title}"),
+                (LinkKind::CreatedBy, None) => format!("created by {title}"),
+                (LinkKind::Other(kind), _) => format!("{kind} {title}"),
+            };
+            LinkLabel {
+                text,
+                session: link.session.clone(),
+                outgoing: true,
+                nests: link.kind == LinkKind::CreatedBy,
+            }
+        });
+        let incoming = self.links_to(id).map(|(entry, link)| {
+            let text = match &link.kind {
+                LinkKind::CreatedBy => format!("created {}", entry.title),
+                LinkKind::Other(kind) => format!("{} {kind} this", entry.title),
+            };
+            LinkLabel {
+                text,
+                session: entry.id.clone(),
+                outgoing: false,
+                nests: link.kind == LinkKind::CreatedBy,
+            }
+        });
+        outgoing.chain(incoming).collect()
+    }
+}
+
+fn read_links(doc: &impl ReadDoc, entry: &ObjId) -> Vec<Link> {
+    let Some(links) = get_obj(doc, entry, "links") else {
+        return Vec::new();
+    };
+    let mut links: Vec<Link> = doc
+        .map_range(&links, ..)
+        .filter_map(|item| Link::read(doc, &item.id()))
+        .collect();
+    links.sort_by(|a, b| (&a.kind, &a.session).cmp(&(&b.kind, &b.session)));
+    links
 }
 
 fn sessions_obj(tx: &impl ReadDoc) -> ObjId {
@@ -322,6 +528,41 @@ pub fn add_session(tx: &mut impl Transactable, id: &SessionId, title: &str, crea
         .expect("sessions is a map");
     tx.put(&entry, "title", title).expect("entry is a map");
     tx.put(&entry, "created", created).expect("entry is a map");
+    // Made with the entry, so links later written by different replicas land in the same map.
+    tx.put_object(&entry, "links", ObjType::Map)
+        .expect("entry is a map");
+}
+
+/// Records a link from the listed session `from`, doing nothing if it isn't listed.
+///
+/// A link of the same kind to the same session replaces it, so writing one twice leaves one.
+pub fn add_link(tx: &mut impl Transactable, from: &SessionId, link: &Link) {
+    let sessions = sessions_obj(tx);
+    let Some(entry) = get_obj(tx, &sessions, from.as_str()) else {
+        return;
+    };
+    // Entries listed before links were recorded have no map of them.
+    let links = match get_obj(tx, &entry, "links") {
+        Some(links) => links,
+        None => tx
+            .put_object(&entry, "links", ObjType::Map)
+            .expect("entry is a map"),
+    };
+    let obj = tx
+        .put_object(&links, link.key(), ObjType::Map)
+        .expect("links is a map");
+    tx.put(&obj, "kind", link.kind.as_str())
+        .expect("link is a map");
+    tx.put(&obj, "session", link.session.as_str())
+        .expect("link is a map");
+    if let Some(agent) = &link.agent {
+        tx.put(&obj, "agent", agent.as_str())
+            .expect("link is a map");
+    }
+    if let Some(agent) = &link.other_agent {
+        tx.put(&obj, "other_agent", agent.as_str())
+            .expect("link is a map");
+    }
 }
 
 /// Sets a listed session's status, doing nothing if it isn't listed.
@@ -1467,6 +1708,95 @@ mod tests {
             .map(|m| m.author)
             .collect();
         assert_eq!(authors, [Author::User, Author::default_agent()]);
+    }
+
+    fn created_by(session: &SessionId) -> Link {
+        Link {
+            kind: LinkKind::CreatedBy,
+            session: session.clone(),
+            agent: None,
+            other_agent: Some("lead".to_owned()),
+        }
+    }
+
+    #[test]
+    fn lists_created_sessions_under_their_creators() {
+        let ids: Vec<SessionId> = (0..5).map(|n| SessionId::from_bytes([n; 16])).collect();
+        let mut doc = new_doc(&DocId::Index);
+        let mut tx = doc.transaction();
+        for (n, id) in ids.iter().enumerate() {
+            add_session(&mut tx, id, &format!("s{n}"), n as i64);
+        }
+        // s2 and s4 come from s0, s3 from s2, and s1 points nowhere listed.
+        add_link(&mut tx, &ids[2], &created_by(&ids[0]));
+        add_link(&mut tx, &ids[4], &created_by(&ids[0]));
+        add_link(&mut tx, &ids[3], &created_by(&ids[2]));
+        add_link(
+            &mut tx,
+            &ids[1],
+            &created_by(&SessionId::from_bytes([9; 16])),
+        );
+        tx.commit();
+        let index = Index::read(&doc).unwrap();
+        let tree: Vec<(&str, usize)> = index
+            .tree()
+            .iter()
+            .map(|t| (t.entry.title.as_str(), t.depth))
+            .collect();
+        assert_eq!(
+            tree,
+            [("s0", 0), ("s2", 1), ("s3", 2), ("s4", 1), ("s1", 0)]
+        );
+        let created: Vec<&str> = index
+            .links_to(&ids[0])
+            .map(|(entry, _)| entry.title.as_str())
+            .collect();
+        assert_eq!(created, ["s2", "s4"]);
+        assert_eq!(index.creator(&ids[3]).unwrap().title, "s2");
+    }
+
+    #[test]
+    fn lists_sessions_whose_creators_loop_at_the_top() {
+        let a = SessionId::from_bytes([1; 16]);
+        let b = SessionId::from_bytes([2; 16]);
+        let mut doc = new_doc(&DocId::Index);
+        let mut tx = doc.transaction();
+        add_session(&mut tx, &a, "a", 0);
+        add_session(&mut tx, &b, "b", 1);
+        add_link(&mut tx, &a, &created_by(&b));
+        add_link(&mut tx, &b, &created_by(&a));
+        tx.commit();
+        let index = Index::read(&doc).unwrap();
+        let depths: Vec<usize> = index.tree().iter().map(|t| t.depth).collect();
+        assert_eq!(depths, [0, 0]);
+    }
+
+    #[test]
+    fn merges_links_written_by_different_replicas() {
+        let id = SessionId::from_bytes([1; 16]);
+        let other = SessionId::from_bytes([2; 16]);
+        let mut a = new_doc(&DocId::Index);
+        let mut tx = a.transaction();
+        add_session(&mut tx, &id, "s", 0);
+        tx.commit();
+        let mut b = a.fork();
+        let mut tx = a.transaction();
+        add_link(&mut tx, &id, &created_by(&other));
+        tx.commit();
+        let mut tx = b.transaction();
+        add_link(&mut tx, &id, &created_by(&other));
+        let mut forked = created_by(&other);
+        forked.kind = LinkKind::Other("forked-from".to_owned());
+        add_link(&mut tx, &id, &forked);
+        tx.commit();
+        a.merge(&mut b).unwrap();
+        let index = Index::read(&a).unwrap();
+        let kinds: Vec<&str> = index.sessions[0]
+            .links
+            .iter()
+            .map(|l| l.kind.as_str())
+            .collect();
+        assert_eq!(kinds, ["created-by", "forked-from"]);
     }
 
     #[test]

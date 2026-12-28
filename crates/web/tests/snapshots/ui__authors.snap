@@ -8,6 +8,7 @@ expression: "harness.render(move ||\n{\n    view!\n    { <SessionView id=view_id
 <h2>team</h2>
 </header>
 <!>
+<!>
 <ol class="messages">
 <li class="message   system">
 <span class="who">system → other</span>

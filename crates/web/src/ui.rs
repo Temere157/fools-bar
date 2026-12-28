@@ -3,7 +3,7 @@
 use fools_bar_protocol::SessionId;
 use fools_bar_protocol::commands::{self, Command, Draft, Help};
 use fools_bar_protocol::schema::{
-    Author, DEFAULT_AGENT, MessageStatus, Metadata, Names, Session, SessionStatus,
+    Author, DEFAULT_AGENT, LinkLabel, MessageStatus, Metadata, Names, Session, SessionStatus,
 };
 use fools_bar_tools::State;
 use fools_bar_tools::styled::Line;
@@ -78,10 +78,11 @@ fn Sessions(selected: RwSignal<Option<SessionId>>) -> impl IntoView {
         <nav>
             <h2>"Sessions"</h2>
             <ul class="sessions">
+                // Keyed by depth too, so a session moves when it's found to have been created by another.
                 <For
-                    each=move || index.with(|i| i.sessions.iter().map(|e| e.id.clone()).collect::<Vec<_>>())
-                    key=SessionId::clone
-                    children=move |id| {
+                    each=move || index.with(|i| i.tree().iter().map(|t| (t.entry.id.clone(), t.depth)).collect::<Vec<_>>())
+                    key=Clone::clone
+                    children=move |(id, depth): (SessionId, usize)| {
                         let entry = Memo::new({
                             let id = id.clone();
                             move |_| index.with(|i| i.get(&id).cloned())
@@ -93,13 +94,31 @@ fn Sessions(selected: RwSignal<Option<SessionId>>) -> impl IntoView {
                         let running = move || {
                             entry.with(|e| e.as_ref().is_some_and(|e| e.status == SessionStatus::Running))
                         };
+                        let created = depth > 0;
+                        // Links its place in the list doesn't already show.
+                        let links = Memo::new({
+                            let id = id.clone();
+                            move |_| {
+                                index.with(|i| {
+                                    i.link_labels(&id)
+                                        .into_iter()
+                                        .filter(|l| l.outgoing && !(l.nests && created))
+                                        .map(|l| l.text)
+                                        .collect::<Vec<_>>()
+                                        .join(" · ")
+                                })
+                            }
+                        });
                         view! {
                             <li
                                 class:selected=is_selected
                                 class:running=running
+                                class:created=created
+                                style=created.then(|| format!("--depth: {depth}"))
                                 on:click=move |_| selected.set(Some(id.clone()))
                             >
                                 {move || entry.with(|e| e.as_ref().map(|e| e.title.clone()))}
+                                {move || links.with(|l| (!l.is_empty()).then(|| view! { " " <span class="links">{l.clone()}</span> }))}
                             </li>
                         }
                     }
@@ -134,6 +153,23 @@ fn Sessions(selected: RwSignal<Option<SessionId>>) -> impl IntoView {
                 <button type="submit">"Start"</button>
             </form>
         </nav>
+    }
+}
+
+/// A link to another session, going there through `on_open` if there's somewhere to go.
+fn link_view(link: LinkLabel, on_open: Option<Callback<SessionId>>) -> impl IntoView {
+    match on_open {
+        Some(open) => {
+            let session = link.session;
+            view! {
+                <a href="" title=format!("Open session {session}") on:click=move |ev| {
+                    ev.prevent_default();
+                    open.run(session.clone());
+                }>{link.text}</a>
+            }
+            .into_any()
+        }
+        None => link.text.into_any(),
     }
 }
 
@@ -209,6 +245,7 @@ pub fn SessionView(
     });
 
     let id_for_links = id.clone();
+    let id_for_session_links = id.clone();
     let draft = RwSignal::new(String::new());
     // Where the cursor is in the draft, in bytes, or none for its end.
     let caret = RwSignal::new(None::<usize>);
@@ -312,6 +349,20 @@ pub fn SessionView(
                 })}
                 <h2>{title}</h2>
             </header>
+            {
+                // Kept apart so the links are drawn again only when they change, not with every change to the documents.
+                let links = Memo::new(move |_| client.index().link_labels(&id_for_session_links));
+                move || {
+                    let links = links.get();
+                    (!links.is_empty()).then(|| {
+                        let items = links
+                            .into_iter()
+                            .map(|link| view! { <li>{link_view(link, on_open)}</li> })
+                            .collect_view();
+                        view! { <ul class="links">{items}</ul> }
+                    })
+                }
+            }
             {move || {
                 let repositories = session.with(|s| {
                     s.as_ref().map(|s| s.repositories.clone()).unwrap_or_default()
@@ -566,7 +617,7 @@ fn MessageRow(
                 <For
                     each=move || call_ids.get()
                     key=String::clone
-                    children=move |call_id| view! { <ToolCallView session message_id=message_id.clone() call_id/> }
+                    children=move |call_id| view! { <ToolCallView session message_id=message_id.clone() call_id on_open/> }
                 />
                 <Show when=move || is_unsent.get()>
                     <div class="meta pending">
@@ -587,6 +638,7 @@ fn ToolCallView(
     session: Memo<Option<Session>>,
     message_id: String,
     call_id: String,
+    on_open: Option<Callback<SessionId>>,
 ) -> impl IntoView {
     let expanded = RwSignal::new(false);
     let lines = Memo::new(move |_| {
@@ -613,12 +665,13 @@ fn ToolCallView(
             class:expanded=move || expanded.get()
             on:click=move |_| expanded.update(|e| *e = !*e)
         >
-            {move || lines.get().into_iter().map(line_view).collect_view()}
+            {move || lines.get().into_iter().map(|line| line_view(line, on_open)).collect_view()}
         </div>
     }
 }
 
-fn line_view(line: Line) -> impl IntoView {
+/// A line a renderer drew, its spans that link to a session going there through `on_open`, if there's somewhere to go.
+fn line_view(line: Line, on_open: Option<Callback<SessionId>>) -> impl IntoView {
     let spans = line
         .into_iter()
         .map(|span| {
@@ -627,7 +680,22 @@ fn line_view(line: Line) -> impl IntoView {
                 span.style.name(),
                 if span.bold { " bold" } else { "" }
             );
-            view! { <span class=class>{span.text}</span> }
+            let target = span
+                .session
+                .as_deref()
+                .and_then(|s| SessionId::parse(s).ok());
+            match (target, on_open) {
+                (Some(id), Some(open)) => view! {
+                    <a class=class href="" title=format!("Open session {id}") on:click=move |ev| {
+                        // The tool folds and unfolds on a click anywhere else in it.
+                        ev.prevent_default();
+                        ev.stop_propagation();
+                        open.run(id.clone());
+                    }>{span.text}</a>
+                }
+                .into_any(),
+                _ => view! { <span class=class>{span.text}</span> }.into_any(),
+            }
         })
         .collect_view();
     view! { <div class="tool-line">{spans}</div> }

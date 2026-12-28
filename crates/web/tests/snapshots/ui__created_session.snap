@@ -1,0 +1,23 @@
+---
+source: crates/web/tests/ui.rs
+expression: "harness.render(move ||\n{\n    view!\n    { <SessionView id=view_id on_open=Callback::new(|_| ())/> }.into_any()\n})"
+---
+<section class="session">
+<header>
+<!>
+<h2>helper</h2>
+</header>
+<ul class="links">
+<li>
+<a href="" title="Open session 01010101010101010101010101010101">created by default in lead</a>
+</li>
+<li>
+<a href="" title="Open session 04040404040404040404040404040404">fork forked-from this</a>
+</li>
+<!>
+</ul>
+<!>
+<p class="placeholder">Loading…</p>
+<!>
+<!--<() />-->
+</section>

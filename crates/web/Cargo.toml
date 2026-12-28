@@ -44,6 +44,7 @@ web-sys = { version = "0.3", features = [
 fools-bar-protocol = { path = "../protocol", features = ["tokio"] }
 fools-bar-server = { path = "../server" }
 insta = { version = "1", features = ["filters"] }
+serde_json = "1"
 tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt", "test-util"] }
 tokio-util = "0.7"

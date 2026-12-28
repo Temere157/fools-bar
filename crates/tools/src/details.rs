@@ -74,6 +74,21 @@ pub struct SendMessage {
     pub text: String,
 }
 
+/// The session `create_session` made.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateSession {
+    /// The new session's id.
+    pub id: String,
+    #[serde(default)]
+    pub title: String,
+    /// The templates of its agents, or empty if it has just the default.
+    #[serde(default)]
+    pub agents: Vec<String>,
+    /// The URLs of the repositories it was given.
+    #[serde(default)]
+    pub repositories: Vec<String>,
+}
+
 /// The details of a call that failed before or instead of its tool saying anything of its own.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Failure {

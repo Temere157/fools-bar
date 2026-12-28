@@ -1,0 +1,16 @@
+---
+source: crates/tui/tests/tui.rs
+expression: harness.screen()
+---
+"┌sessions────────────────────────────────────────┐"
+"│>   lead                                        │"
+"│    └ helper                                    │"
+"│    elsewhere  created by default in session 090│"
+"│    fork  forked-from helper                    │"
+"│                                                │"
+"│                                                │"
+"│                                                │"
+"│                                                │"
+"│                                                │"
+"└────────────────────────────────────────────────┘"
+"connected · enter open · n new · q quit           "
