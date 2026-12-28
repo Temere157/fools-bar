@@ -6,6 +6,7 @@ Each is a living document, kept true as the project changes rather than kept as 
 <!-- lynk filesystem.map-entry docs/design/ -->
 - `README.md`: this guide to writing and keeping them.
 - `agents.md`: how agents are defined as templates, and how sessions come to have them.
+- `commands.md`: how the user drives a session by typing commands, and how clients explain them while they are typed.
 - `goals.md`: what the project is for, its scope and the questions still open.
 - `participants.md`: who writes a session's messages, and how each reaches the model.
 - `repositories.md`: how repositories are added to a session and cloned into its sandbox, how agents' commits get out, and how a repository's devshell is activated.
