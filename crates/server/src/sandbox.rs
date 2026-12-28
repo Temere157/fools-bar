@@ -1,0 +1,393 @@
+//! Sessions' sandboxes, where agents' commands run, kept apart from the machine and from each other with bubblewrap.
+//!
+//! A session's sandbox is a workspace directory in the server's state, created the first time one of its agents runs a command, and kept across restarts.
+//! Every command is a fresh process, in namespaces of its own, that sees the workspace at [`WORKSPACE`], the Nix store read-only, an empty temporary directory, and the base environment's tools on its path, and has no network.
+//! Nothing runs in the sandbox between commands, so a restart stops a running command just as a crash would, with nothing left to reconnect to.
+//!
+//! The server never reads or writes inside a workspace itself: a command may have left symbolic links or files there meant to mislead it, so whatever leaves a sandbox does so as a command's output.
+
+use std::io;
+use std::os::fd::OwnedFd;
+use std::path::PathBuf;
+use std::process::{ExitStatus, Stdio};
+use std::time::Duration;
+
+use anyhow::Context as _;
+use fools_bar_protocol::SessionId;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
+use tokio::net::unix::pipe;
+use tokio::process::Command as Process;
+
+/// Where a sandbox's workspace is, as its commands see it.
+pub const WORKSPACE: &str = "/workspace";
+
+/// What the server needs to make sandboxes.
+#[derive(Clone, Debug)]
+pub struct SandboxConfig {
+    /// The `bwrap` program.
+    pub bwrap: PathBuf,
+    /// The base environment: a directory in the Nix store whose `bin` is a sandbox's path, and which provides `bin/sh` and `bin/env` for the paths scripts expect them at.
+    pub environment: PathBuf,
+}
+
+impl SandboxConfig {
+    /// The sandbox `FOOLS_BAR_BWRAP` and `FOOLS_BAR_SANDBOX_ENVIRONMENT` describe, as the package's wrapper and the devshell set them, if both are set.
+    ///
+    /// Tests make their servers' sandboxes from it.
+    pub fn from_env() -> Option<Self> {
+        Some(Self {
+            bwrap: std::env::var_os("FOOLS_BAR_BWRAP")?.into(),
+            environment: std::env::var_os("FOOLS_BAR_SANDBOX_ENVIRONMENT")?.into(),
+        })
+    }
+}
+
+/// A command to run in a sandbox.
+#[derive(Clone, Debug)]
+pub struct Command {
+    /// The program and its arguments; the program is looked up on the sandbox's path.
+    pub args: Vec<String>,
+    /// The working directory, relative to the workspace.
+    pub dir: String,
+    /// Environment variables set on top of the sandbox's own.
+    pub env: Vec<(String, String)>,
+    pub stdin: Vec<u8>,
+    /// How long it may run before it's killed.
+    pub timeout: Duration,
+    /// Whether standard error goes to the same pipe as standard output, interleaved as a terminal would show them, or is kept apart.
+    pub combine_output: bool,
+    /// How many bytes of each output are kept; past it, the middle is dropped, keeping the start and end.
+    pub limit: usize,
+}
+
+/// How a command ended, and what it wrote.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Finished {
+    pub ending: Ending,
+    pub stdout: Output,
+    /// Empty if standard error was combined with standard output.
+    pub stderr: Output,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ending {
+    Exited(i32),
+    Killed { signal: i32 },
+    TimedOut,
+}
+
+/// What a command wrote to one pipe, cut down to the command's limit.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Output {
+    /// The start of what was written.
+    pub head: Vec<u8>,
+    /// How many bytes were dropped between the head and the tail.
+    pub dropped: u64,
+    /// The end of what was written, empty if nothing was dropped.
+    pub tail: Vec<u8>,
+}
+
+impl Output {
+    /// The output as text, noting where bytes were dropped.
+    pub fn lossy(&self) -> String {
+        let mut text = String::from_utf8_lossy(&self.head).into_owned();
+        if self.dropped > 0 {
+            text.push_str(&format!("\n[{} bytes dropped]\n", self.dropped));
+            text.push_str(&String::from_utf8_lossy(&self.tail));
+        }
+        text
+    }
+}
+
+/// Every session's sandbox, under one directory of the server's state.
+pub struct Sandboxes {
+    root: PathBuf,
+    config: Option<SandboxConfig>,
+}
+
+impl Sandboxes {
+    /// Sandboxes kept under `root`, or none at all if there is no `config`, so that commands fail saying so.
+    pub fn new(root: PathBuf, config: Option<SandboxConfig>) -> Self {
+        Self { root, config }
+    }
+
+    /// Runs `command` in the session's sandbox, creating the sandbox if it's the session's first.
+    ///
+    /// The command is killed if the future is dropped, as it is when the server shuts down.
+    pub async fn run(&self, session: &SessionId, command: Command) -> anyhow::Result<Finished> {
+        let config = self
+            .config
+            .as_ref()
+            .context("this server has no sandbox to run commands in")?;
+        let dir = relative_dir(&command.dir)?;
+        let workspace = self.root.join(session.as_str()).join("workspace");
+        // Only the server's user may enter, so nobody else on the host can read the agents' work or run what they left there.
+        tokio::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&workspace)
+            .await
+            .with_context(|| format!("creating the workspace {}", workspace.display()))?;
+
+        let environment = &config.environment;
+        let mut process = Process::new(&config.bwrap);
+        process
+            .args([
+                "--unshare-all",
+                "--unshare-user",
+                "--die-with-parent",
+                "--new-session",
+            ])
+            // Commands can't make namespaces of their own, which are where most of the kernel's privilege escalations are reached from.
+            .args(["--disable-userns", "--assert-userns-disabled"])
+            .args(["--ro-bind", "/nix/store", "/nix/store"])
+            .arg("--bind")
+            .arg(&workspace)
+            .arg(WORKSPACE)
+            .args(["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"])
+            .arg("--symlink")
+            .arg(environment.join("bin/sh"))
+            .arg("/bin/sh")
+            .arg("--symlink")
+            .arg(environment.join("bin/env"))
+            .arg("/usr/bin/env")
+            .args(["--chdir", &format!("{WORKSPACE}/{dir}")])
+            .arg("--clearenv")
+            .arg("--setenv")
+            .arg("PATH")
+            .arg(environment.join("bin"))
+            .args(["--setenv", "HOME", WORKSPACE])
+            .args(["--setenv", "TMPDIR", "/tmp"])
+            .args(["--setenv", "LANG", "C.UTF-8"]);
+        for (name, value) in &command.env {
+            process.args(["--setenv", name, value]);
+        }
+        process
+            .arg("--")
+            .args(&command.args)
+            .env_clear()
+            .stdin(Stdio::piped())
+            .kill_on_drop(true);
+
+        let (stdout, stderr) = if command.combine_output {
+            let (reader, writer) = io::pipe()?;
+            process.stdout(writer.try_clone()?).stderr(writer);
+            (receiver(reader)?, None)
+        } else {
+            let (out, out_writer) = io::pipe()?;
+            let (err, err_writer) = io::pipe()?;
+            process.stdout(out_writer).stderr(err_writer);
+            (receiver(out)?, Some(receiver(err)?))
+        };
+        let mut child = process
+            .spawn()
+            .with_context(|| format!("starting {}", config.bwrap.display()))?;
+        // The command holds the write ends; they have to close here for the reads to end with the sandbox.
+        drop(process);
+
+        let mut stdin = child.stdin.take().expect("stdin is piped");
+        let input = command.stdin;
+        let limit = command.limit;
+        let feed = async move {
+            // A command that exits without reading all its input isn't an error.
+            let _ = stdin.write_all(&input).await;
+        };
+        let read_err = async {
+            match stderr {
+                Some(stderr) => read_limited(stderr, limit).await,
+                None => Ok(Output::default()),
+            }
+        };
+        let wait = async {
+            tokio::select! {
+                status = child.wait() => Ok::<_, io::Error>(ending(status?)),
+                () = tokio::time::sleep(command.timeout) => {
+                    // Killing bubblewrap kills everything in the sandbox, which it started with --die-with-parent in a process namespace of its own, so the output's pipes close too.
+                    // If the kill fails, the sandbox is already gone or will be with the server; waiting on it keeps the reads from outliving it either way.
+                    if child.kill().await.is_err() {
+                        child.wait().await?;
+                    }
+                    Ok(Ending::TimedOut)
+                }
+            }
+        };
+        let ((), stdout, stderr, ending) =
+            tokio::join!(feed, read_limited(stdout, limit), read_err, wait);
+        Ok(Finished {
+            ending: ending?,
+            stdout: stdout?,
+            stderr: stderr?,
+        })
+    }
+}
+
+/// `dir` as a path below the workspace, refused if it would lead out of it.
+///
+/// This only guards against a mistake: bubblewrap resolves the path inside the sandbox, where there is nothing outside the workspace to reach that the command couldn't already.
+fn relative_dir(dir: &str) -> anyhow::Result<String> {
+    let dir = dir.strip_prefix(WORKSPACE).unwrap_or(dir).trim_matches('/');
+    if dir.split('/').any(|part| part == "..") {
+        anyhow::bail!("the working directory {dir:?} leads out of the workspace");
+    }
+    Ok(dir.to_owned())
+}
+
+fn receiver(reader: io::PipeReader) -> io::Result<pipe::Receiver> {
+    pipe::Receiver::from_owned_fd(OwnedFd::from(reader))
+}
+
+fn ending(status: ExitStatus) -> Ending {
+    use std::os::unix::process::ExitStatusExt;
+    match (status.code(), status.signal()) {
+        (Some(code), _) => Ending::Exited(code),
+        (None, Some(signal)) => Ending::Killed { signal },
+        (None, None) => Ending::Exited(-1),
+    }
+}
+
+/// Reads `reader` to its end, keeping the first and last halves of `limit` bytes and counting the rest.
+async fn read_limited(mut reader: impl AsyncRead + Unpin, limit: usize) -> io::Result<Output> {
+    let half = limit / 2;
+    let mut output = Output::default();
+    let mut tail = std::collections::VecDeque::new();
+    let mut buffer = vec![0; 16 * 1024];
+    let mut total = 0u64;
+    loop {
+        let n = reader.read(&mut buffer).await?;
+        if n == 0 {
+            break;
+        }
+        total += n as u64;
+        let mut chunk = &buffer[..n];
+        if output.head.len() < limit - half {
+            let take = chunk.len().min(limit - half - output.head.len());
+            output.head.extend_from_slice(&chunk[..take]);
+            chunk = &chunk[take..];
+        }
+        tail.extend(chunk);
+        if tail.len() > half {
+            tail.drain(..tail.len() - half);
+        }
+    }
+    let kept = (output.head.len() + tail.len()) as u64;
+    output.dropped = total - kept;
+    if output.dropped == 0 {
+        output.head.extend(tail);
+    } else {
+        output.tail = tail.into();
+    }
+    Ok(output)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn keeps_the_start_and_end_of_long_output() {
+        let output = read_limited(&b"0123456789"[..], 4).await.unwrap();
+        assert_eq!(output.head, b"01");
+        assert_eq!(output.dropped, 6);
+        assert_eq!(output.tail, b"89");
+
+        let output = read_limited(&b"0123"[..], 4).await.unwrap();
+        assert_eq!(output.head, b"0123");
+        assert_eq!(output.dropped, 0);
+        assert!(output.tail.is_empty());
+    }
+
+    /// Sandboxes in a temporary directory, made the way the Nix check and the devshell set up for tests.
+    fn sandboxes() -> (tempfile::TempDir, Sandboxes) {
+        let config = SandboxConfig::from_env()
+            .expect("FOOLS_BAR_BWRAP and FOOLS_BAR_SANDBOX_ENVIRONMENT are set");
+        let dir = tempfile::tempdir().unwrap();
+        let sandboxes = Sandboxes::new(dir.path().to_owned(), Some(config));
+        (dir, sandboxes)
+    }
+
+    fn command(script: &str) -> Command {
+        Command {
+            args: vec!["sh".to_owned(), "-c".to_owned(), script.to_owned()],
+            dir: String::new(),
+            env: Vec::new(),
+            stdin: Vec::new(),
+            timeout: Duration::from_secs(60),
+            combine_output: false,
+            limit: 1024,
+        }
+    }
+
+    #[tokio::test]
+    async fn passes_input_environment_and_separate_output() {
+        let (_dir, sandboxes) = sandboxes();
+        let session = SessionId::from_bytes([1; 16]);
+        let finished = sandboxes
+            .run(
+                &session,
+                Command {
+                    env: vec![("NAME".to_owned(), "agent".to_owned())],
+                    stdin: b"input".to_vec(),
+                    ..command("mkdir -p sub; cd sub; cat; echo \" $NAME\" >&2; exit 4")
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(finished.ending, Ending::Exited(4), "{finished:?}");
+        assert_eq!(finished.stdout.head, b"input");
+        assert_eq!(finished.stderr.head, b" agent\n");
+
+        let finished = sandboxes
+            .run(
+                &session,
+                Command {
+                    dir: "/workspace/sub".to_owned(),
+                    ..command("pwd")
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(finished.stdout.head, b"/workspace/sub\n");
+    }
+
+    #[tokio::test]
+    async fn kills_commands_past_their_timeout_keeping_their_output() {
+        let (_dir, sandboxes) = sandboxes();
+        let session = SessionId::from_bytes([1; 16]);
+        let finished = sandboxes
+            .run(
+                &session,
+                Command {
+                    // Long enough for bubblewrap to start the command on a loaded machine, so it has written before it's killed.
+                    timeout: Duration::from_secs(5),
+                    combine_output: true,
+                    // The background process dies with the rest of the sandbox, or its open output would keep the run waiting.
+                    ..command("echo started; sleep 600 & sleep 600")
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(finished.ending, Ending::TimedOut, "{finished:?}");
+        assert_eq!(finished.stdout.head, b"started\n");
+    }
+
+    #[tokio::test]
+    async fn fails_without_a_sandbox() {
+        let dir = tempfile::tempdir().unwrap();
+        let sandboxes = Sandboxes::new(dir.path().to_owned(), None);
+        let error = sandboxes
+            .run(&SessionId::from_bytes([1; 16]), command("true"))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "this server has no sandbox to run commands in"
+        );
+    }
+
+    #[test]
+    fn keeps_working_directories_in_the_workspace() {
+        assert_eq!(relative_dir("").unwrap(), "");
+        assert_eq!(relative_dir("/workspace/a/b/").unwrap(), "a/b");
+        assert!(relative_dir("a/../../b").is_err());
+    }
+}

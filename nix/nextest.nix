@@ -5,6 +5,7 @@
       craneLib,
       commonArgs,
       cargoArtifacts,
+      sandboxEnv,
       ...
     }:
     {
@@ -16,6 +17,7 @@
           # The model provider's HTTP client won't start without the system's CA certificates, which the sandbox lacks.
           SSL_CERT_FILE = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
         }
+        // sandboxEnv
       );
 
       make-shells.default.packages = [ pkgs.cargo-nextest ];

@@ -3,7 +3,7 @@
 use fools_bar_protocol::schema::{MessageStatus, ToolCall, ToolResult};
 use serde_json::Value as Json;
 
-use crate::details::{Failure, ListSessions};
+use crate::details::{Failure, ListSessions, Shell, strip_escapes};
 use crate::styled::{Line, Span, Style, bold, span};
 
 /// Where a call has got to.
@@ -49,6 +49,7 @@ trait Renderer: Sync {
 fn renderer(tool: &str) -> Option<&'static dyn Renderer> {
     match tool {
         "list_sessions" => Some(&ListSessionsRenderer),
+        "shell" => Some(&ShellRenderer),
         _ => None,
     }
 }
@@ -193,6 +194,49 @@ impl Renderer for ListSessionsRenderer {
     }
 }
 
+struct ShellRenderer;
+
+impl Renderer for ShellRenderer {
+    fn call(&self, arguments: Option<&Json>) -> Line {
+        let mut line = vec![bold(Style::Title, "$")];
+        if let Some(command) = arguments.and_then(|a| a.get("command")?.as_str()) {
+            line.push(span(Style::Plain, " "));
+            line.push(span(Style::Accent, command.to_owned()));
+        }
+        line
+    }
+
+    fn result(&self, details: &Json, state: State, expanded: bool) -> Option<Vec<Line>> {
+        if state == State::Running && details.is_null() {
+            return Some(vec![vec![span(Style::Warning, "⋮ running…")]]);
+        }
+        let details: Shell = serde_json::from_value(details.clone()).ok()?;
+        let output = strip_escapes(&details.output);
+        let output: Vec<&str> = output.lines().collect();
+        let mut summary = vec![match details.trouble() {
+            None => span(Style::Success, "done"),
+            Some(trouble) => span(Style::Error, trouble),
+        }];
+        summary.push(span(
+            Style::Muted,
+            match output.len() {
+                0 => " · no output".to_owned(),
+                1 => " · 1 line".to_owned(),
+                n => format!(" · {n} lines"),
+            },
+        ));
+        let mut lines = vec![summary];
+        if expanded {
+            lines.extend(
+                output
+                    .iter()
+                    .map(|line| vec![span(Style::Plain, (*line).to_owned())]),
+            );
+        }
+        Some(lines)
+    }
+}
+
 /// The start of a session's id, enough to tell sessions apart at a glance.
 fn short_id(id: &str) -> &str {
     id.get(..8).unwrap_or(id)
@@ -273,6 +317,25 @@ mod tests {
                 false
             )),
             ["nope", "failed: there's no tool named nope"]
+        );
+    }
+
+    #[test]
+    fn renders_shell_commands() {
+        let result = ToolResult {
+            call: "c1".to_owned(),
+            tool: "shell".to_owned(),
+            details: json!({ "command": "ls", "output": "\u{1b}[34ma\u{1b}[0m\nb\n", "exit_code": 2 }),
+            failed: false,
+        };
+        let call = call("shell", r#"{"command": "ls"}"#);
+        assert_eq!(
+            text(&render(&call, Some(&result), State::Complete, false)),
+            ["$ ls", "exit status 2 · 2 lines"]
+        );
+        assert_eq!(
+            text(&render(&call, Some(&result), State::Complete, true)),
+            ["$ ls", "exit status 2 · 2 lines", "a", "b"]
         );
     }
 }

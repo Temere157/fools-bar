@@ -32,9 +32,3 @@ A provider whose API lists its models, as `llama-server` does, offers what it li
 One provider's model is the default, which an agent replies with unless its [template](agents.md) chooses another.
 
 A provider's API key is read from a file, normally a systemd credential named for the provider that the unit loads with `LoadCredential=`, so it is never in the configuration file, the unit's environment or its command line, and the system instance's dynamic user can read it without owning it.
-
-## Open questions
-
-These are left until code needs them; [sessions](sessions.md) settles how clients reach the server and how sessions are kept.
-
-- Where an agent does its work, and how its tools are isolated.

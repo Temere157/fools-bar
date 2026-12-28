@@ -1,0 +1,16 @@
+---
+source: crates/tui/tests/tui.rs
+expression: harness.screen()
+---
+"┌shell───────────────────────────────────────────┐"
+"│          exit status 1 · 2 lines               │"
+"│          one                                   │"
+"│          two                                   │"
+"│        echo                                    │"
+"│default onetwo(exit status 1)                   │"
+"│        echo · 3 tokens · [tok/s]             │"
+"└────────────────────────────────────────────────┘"
+"┌message─────────────────────────────────────────┐"
+"│▏                                               │"
+"└────────────────────────────────────────────────┘"
+"connected · enter send · tab unfold · esc back    "

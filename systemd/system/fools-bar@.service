@@ -1,5 +1,6 @@
 # One instance of the server, run as an isolated system service, started by its socket.
 # Enabling it too starts it at boot, so sessions left running carry on without waiting for a client to connect.
+# Sandboxes are made with bubblewrap in unprivileged user namespaces, and inherit this unit's seccomp filters, so the hardening leaves out what would stop either: see the comments below.
 [Unit]
 Description=fools-bar server (%i)
 Requires=fools-bar@%i.socket
@@ -14,7 +15,7 @@ Restart=on-failure
 DynamicUser=yes
 CapabilityBoundingSet=
 LockPersonality=yes
-MemoryDenyWriteExecute=yes
+# MemoryDenyWriteExecute= is left out: sandboxed commands would inherit it, and it breaks every JIT, such as Node's.
 NoNewPrivileges=yes
 PrivateDevices=yes
 PrivateTmp=yes
@@ -22,15 +23,18 @@ ProtectClock=yes
 ProtectControlGroups=yes
 ProtectHome=yes
 ProtectHostname=yes
-ProtectKernelLogs=yes
 ProtectKernelModules=yes
-ProtectKernelTunables=yes
+# ProtectKernelTunables= and ProtectKernelLogs= are left out: they cover parts of /proc, and a user namespace can only mount a fresh /proc where none of it is covered.
+# The service's dynamic user can't write the tunables or read the kernel log anyway.
 ProtectSystem=strict
-RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
-RestrictNamespaces=yes
+# bubblewrap brings up a sandbox's loopback interface over netlink.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+# The namespaces bubblewrap gives each sandbox.
+RestrictNamespaces=user mnt pid net ipc uts cgroup
 RestrictRealtime=yes
 SystemCallArchitectures=native
-SystemCallFilter=@system-service
+# bubblewrap needs @mount to build a sandbox's filesystem; sandboxed commands are bound by this filter too.
+SystemCallFilter=@system-service @mount
 
 [Install]
 WantedBy=multi-user.target

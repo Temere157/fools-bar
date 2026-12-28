@@ -1,21 +1,25 @@
 //! The tools agents can call, each built into the server: its definition as models are offered it, how it runs, and how its results are handed to the model.
 //!
-//! No tool acts on the machine the server runs on; the first tools only read the server's own documents.
+//! No tool acts on the machine the server runs on: a tool either reads the server's own documents or runs commands in the session's [sandbox](crate::sandbox).
 //! How clients show a tool's calls is kept apart, in the tools crate both clients share, so a tool removed from here keeps its renderer there.
 
 use fools_bar_protocol::schema::{Index, MessageStatus, SessionStatus, ToolResult};
 use fools_bar_protocol::{DocId, SessionId};
-use fools_bar_tools::details::{Failure, ListSessions, SessionSummary};
+use std::time::Duration;
+
+use fools_bar_tools::details::{Failure, ListSessions, SessionSummary, Shell, strip_escapes};
 use futures::FutureExt;
 use futures::future::BoxFuture;
 use serde_json::{Value as Json, json};
 
 use crate::provider::ToolSpec;
+use crate::sandbox::{self, Ending, Sandboxes};
 use crate::store::Store;
 
 /// What a tool can reach while it runs.
 pub struct Context<'a> {
     pub store: &'a Store,
+    pub sandboxes: &'a Sandboxes,
     /// The session the call was made in.
     pub session: &'a SessionId,
 }
@@ -39,7 +43,7 @@ pub trait Tool: Send + Sync + 'static {
     fn for_model(&self, details: &Json) -> Option<String>;
 }
 
-const TOOLS: &[&dyn Tool] = &[&ListSessionsTool];
+const TOOLS: &[&dyn Tool] = &[&ListSessionsTool, &ShellTool];
 
 /// The tool named `name`, if the server has one.
 pub fn get(name: &str) -> Option<&'static dyn Tool> {
@@ -173,6 +177,98 @@ impl Tool for ListSessionsTool {
             })
             .collect();
         Some(lines.join("\n"))
+    }
+}
+
+/// How long `shell` lets a command run before killing it.
+const SHELL_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+
+/// How much of a command's output `shell` keeps in its result, which clients show in full; the model is handed less.
+const SHELL_OUTPUT: usize = 256 * 1024;
+
+struct ShellTool;
+
+impl Tool for ShellTool {
+    fn name(&self) -> &'static str {
+        "shell"
+    }
+
+    fn description(&self) -> &'static str {
+        "Runs a command line with `bash -c` in your sandbox, starting in the workspace, and returns its output, standard output and standard error interleaved, and how it ended. \
+        The workspace, /workspace, is yours to work in, and is kept between commands; nothing else is, so each command starts from the workspace with a fresh shell and an empty /tmp. \
+        There is no network access, and commands are killed after ten minutes."
+    }
+
+    fn parameters(&self) -> Json {
+        json!({
+            "type": "object",
+            "properties": {
+                "command": { "type": "string", "description": "The command line to run." },
+            },
+            "required": ["command"],
+        })
+    }
+
+    fn idempotent(&self) -> bool {
+        false
+    }
+
+    fn run<'a>(&'a self, cx: Context<'a>, arguments: Json) -> BoxFuture<'a, Result<Json, String>> {
+        async move {
+            let Some(command) = arguments.get("command").and_then(Json::as_str) else {
+                return Err("`command` must be a string".to_owned());
+            };
+            let finished = cx
+                .sandboxes
+                .run(
+                    cx.session,
+                    sandbox::Command {
+                        args: vec!["bash".to_owned(), "-c".to_owned(), command.to_owned()],
+                        dir: String::new(),
+                        env: Vec::new(),
+                        stdin: Vec::new(),
+                        timeout: SHELL_TIMEOUT,
+                        combine_output: true,
+                        limit: SHELL_OUTPUT,
+                    },
+                )
+                .await
+                .map_err(|e| format!("{e:#}"))?;
+            let (exit_code, signal, timed_out) = match finished.ending {
+                Ending::Exited(code) => (Some(code), None, false),
+                Ending::Killed { signal } => (None, Some(signal), false),
+                Ending::TimedOut => (None, None, true),
+            };
+            let details = Shell {
+                command: command.to_owned(),
+                output: finished.stdout.lossy(),
+                exit_code,
+                signal,
+                timed_out,
+            };
+            Ok(serde_json::to_value(details).expect("details serialize"))
+        }
+        .boxed()
+    }
+
+    fn for_model(&self, details: &Json) -> Option<String> {
+        let details: Shell = serde_json::from_value(details.clone()).ok()?;
+        let mut text = strip_escapes(&details.output);
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+        match details.trouble() {
+            None if text.is_empty() => text.push_str("(no output)"),
+            None => {}
+            Some(trouble) if details.timed_out => {
+                text.push_str(&format!(
+                    "({trouble} after {} minutes)",
+                    SHELL_TIMEOUT.as_secs() / 60
+                ));
+            }
+            Some(trouble) => text.push_str(&format!("({trouble})")),
+        }
+        Some(text.trim_end().to_owned())
     }
 }
 

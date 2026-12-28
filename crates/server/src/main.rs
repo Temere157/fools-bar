@@ -11,7 +11,7 @@ use fools_bar_server::{ModelRef, ProviderEntry, Providers};
 
 use anyhow::{Context, bail};
 use clap::Parser;
-use fools_bar_server::{Config, Echo, Listener, OpenAi, Provider, SystemClock};
+use fools_bar_server::{Config, Echo, Listener, OpenAi, Provider, SandboxConfig, SystemClock};
 use listenfd::ListenFd;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio_util::sync::CancellationToken;
@@ -29,6 +29,16 @@ struct Args {
     /// The web UI's files, served at `/`.
     #[arg(long, env = "FOOLS_BAR_WEB_ROOT")]
     web_root: Option<PathBuf>,
+
+    /// The `bwrap` program sandboxes are made with; the package's wrapper sets it.
+    ///
+    /// Without it, or without `--sandbox-environment`, agents can't run commands.
+    #[arg(long, env = "FOOLS_BAR_BWRAP")]
+    bwrap: Option<PathBuf>,
+
+    /// The base environment of the tools in every sandbox, a directory in the Nix store with a `bin`; the package's wrapper sets it.
+    #[arg(long, env = "FOOLS_BAR_SANDBOX_ENVIRONMENT")]
+    sandbox_environment: Option<PathBuf>,
 
     /// The configuration file, beside which the `agents` directory holds the agent templates.
     ///
@@ -73,6 +83,13 @@ async fn run() -> anyhow::Result<()> {
     let providers = providers(config_file(&args)?)?;
     let agents_dir = agents_dir(&args);
     let listeners = listeners()?;
+    let sandbox = match (args.bwrap, args.sandbox_environment) {
+        (Some(bwrap), Some(environment)) => Some(SandboxConfig { bwrap, environment }),
+        _ => {
+            tracing::warn!("no sandbox is set up, so agents can't run commands");
+            None
+        }
+    };
 
     let shutdown = CancellationToken::new();
     let mut terminate = signal(SignalKind::terminate())?;
@@ -94,6 +111,7 @@ async fn run() -> anyhow::Result<()> {
         web_root: args.web_root,
         providers,
         agents_dir,
+        sandbox,
         clock: Box::new(SystemClock),
     };
     fools_bar_server::run(config, listeners, shutdown).await

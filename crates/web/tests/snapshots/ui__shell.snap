@@ -1,0 +1,77 @@
+---
+source: crates/web/tests/ui.rs
+expression: "harness.render(move || view! { <SessionView id=view_id/> }.into_any())"
+---
+<section class="session">
+<header>
+<!>
+<h2>shell</h2>
+</header>
+<ol class="messages">
+<li class="message user">
+<span class="who">you</span>
+<div class="body">
+<!>
+<!--<() />-->
+<span class="text">/call shell {"command": "printf 'one\\ntwo\\n'; exit 1"}</span>
+<!>
+<!>
+<!--<() />-->
+<!>
+<!--<() />-->
+</div>
+</li>
+<li class="message  assistant">
+<span class="who">default</span>
+<div class="body">
+<!>
+<!--<() />-->
+<span class="text"> </span>
+<div class="tool">
+<div class="tool-line">
+<span class="styled-title bold">$</span>
+<span class="styled-plain"> </span>
+<span class="styled-accent">printf 'one\ntwo\n'; exit 1</span>
+<!>
+</div>
+<div class="tool-line">
+<span class="styled-error">exit status 1</span>
+<span class="styled-muted"> · 2 lines</span>
+<!>
+</div>
+<!>
+</div>
+<!>
+<!>
+<!--<() />-->
+<div title="Model: default / echo
+Finish reason: tool_calls" class="meta">echo</div>
+</div>
+</li>
+<li class="message  assistant">
+<span class="who">default</span>
+<div class="body">
+<!>
+<!--<() />-->
+<span class="text">one
+two
+(exit status 1)</span>
+<!>
+<!>
+<!--<() />-->
+<div title="Model: default / echo
+Prompt tokens: 12
+Generated tokens: 3
+Prompt time: [s]
+Generation time: [s]
+Speed: 1.0 tokens/s
+Finish reason: stop" class="meta">echo · 3 tokens · [tok/s]</div>
+</div>
+</li>
+<!>
+</ol>
+<form class="post">
+<input type="text" placeholder="Message">
+<button type="submit">Send</button>
+</form>
+</section>
