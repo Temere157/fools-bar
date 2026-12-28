@@ -16,7 +16,7 @@ use fools_bar_protocol::schema::{
 use fools_bar_protocol::wire::{Hello, Incompatible, ServerMessage};
 use fools_bar_protocol::{DocId, Replica, ServerId, SessionId};
 use fools_bar_server::{Clock, Config, Echo, Listener, Providers, SandboxConfig};
-use fools_bar_web::{App, CLIENT, Client, CommandHelp, SessionView, Sources, Storage};
+use fools_bar_web::{App, CLIENT, Client, CommandHelp, Reconnect, SessionView, Sources, Storage};
 use leptos::prelude::*;
 use tokio_util::sync::CancellationToken;
 
@@ -573,6 +573,8 @@ async fn shows_stored_sessions_and_takes_messages_while_offline() {
     let (owner, client) = new_client(Some(storage));
     client.open(&id);
     client.post(&id, "and an umbrella");
+    // Having failed to reach the server, it counts down to its next try, which can be brought forward.
+    client.reconnect.set(Reconnect::Waiting { seconds: 4 });
     let view_id = id.clone();
     insta::assert_snapshot!(
         "offline",
@@ -811,7 +813,7 @@ async fn gives_copies_from_before_servers_had_ids_to_the_first_server_reached() 
 async fn shows_a_shell_command_with_its_output() {
     // The echo provider's timings are measured, and vary from run to run on the real clock.
     let mut settings = insta::Settings::clone_current();
-    settings.add_filter(r"\d+\.\d+ (s|tok/s)", "[$1]");
+    settings.add_filter(r"\d+\.\d+ (s|tok/s|tokens/s)", "[$1]");
     let _settings = settings.bind_to_scope();
     let dir = tempfile::tempdir().unwrap();
     let agents = dir.path().join("agents");

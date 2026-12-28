@@ -1,5 +1,8 @@
 //! The connection to the server, over the browser's WebSocket.
 
+use std::cell::Cell;
+use std::time::Duration;
+
 use fools_bar_protocol::Replica;
 use fools_bar_protocol::wire::{self, SYNC_PATH};
 use leptos::prelude::*;
@@ -7,7 +10,17 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
 use web_sys::{BinaryType, MessageEvent, WebSocket};
 
-use crate::Client;
+use crate::{Client, Reconnect};
+
+/// The longest wait between tries, so a server that's been down a while is still found soon after it's back.
+const MAX_WAIT_SECONDS: u32 = 30;
+
+thread_local! {
+    /// Tries in a row that haven't reached the server, each doubling the wait before the next.
+    static FAILURES: Cell<u32> = const { Cell::new(0) };
+    /// Counts down the wait before the next try, while there is one.
+    static COUNTDOWN: Cell<Option<IntervalHandle>> = const { Cell::new(None) };
+}
 
 /// The sync URL, relative to the page, so the UI works behind a proxy that serves it under a path.
 fn sync_url() -> Option<String> {
@@ -23,8 +36,9 @@ fn sync_url() -> Option<String> {
     Some(url.href())
 }
 
-/// Connects, and connects again a second after each time the connection drops.
+/// Connects, and connects again each time the connection drops, waiting longer after each try that fails.
 pub fn connect(client: Client) {
+    client.reconnect.set(Reconnect::Connecting);
     let Some(url) = sync_url() else {
         leptos::logging::error!("can't work out the sync URL");
         return;
@@ -74,6 +88,7 @@ pub fn connect(client: Client) {
                     let was_connected = client.connected.get_untracked();
                     client.receive(message);
                     if !was_connected && client.connected.get_untracked() {
+                        FAILURES.set(0);
                         crate::storage::talked_to_server();
                     }
                     if client.incompatible.with_untracked(Option::is_some) {
@@ -103,6 +118,47 @@ pub fn connect(client: Client) {
     on_close.forget();
 }
 
+/// Waits before trying again, showing how long is left: a second after the first failure, doubling after each one after.
 fn retry(client: Client) {
-    set_timeout(move || connect(client), std::time::Duration::from_secs(1));
+    let failures = FAILURES.get();
+    FAILURES.set(failures + 1);
+    let seconds = 1u32
+        .checked_shl(failures)
+        .map_or(MAX_WAIT_SECONDS, |s| s.min(MAX_WAIT_SECONDS));
+    client.reconnect.set(Reconnect::Waiting { seconds });
+    let countdown = set_interval_with_handle(
+        move || match client.reconnect.get_untracked() {
+            Reconnect::Waiting { seconds } if seconds > 1 => {
+                client.reconnect.set(Reconnect::Waiting {
+                    seconds: seconds - 1,
+                });
+            }
+            _ => try_again(client),
+        },
+        Duration::from_secs(1),
+    );
+    match countdown {
+        Ok(handle) => COUNTDOWN.set(Some(handle)),
+        Err(e) => {
+            leptos::logging::error!("can't wait to try again: {e:?}");
+            connect(client);
+        }
+    }
+}
+
+/// Tries again straight away if waiting to; does nothing while connecting or connected.
+///
+/// A try brought forward that fails waits as long as the one it cut short, rather than twice as long.
+pub fn retry_now(client: Client) {
+    if COUNTDOWN.with(|c| c.get().is_some()) {
+        FAILURES.set(FAILURES.get().saturating_sub(1));
+        try_again(client);
+    }
+}
+
+fn try_again(client: Client) {
+    if let Some(countdown) = COUNTDOWN.take() {
+        countdown.clear();
+        connect(client);
+    }
 }

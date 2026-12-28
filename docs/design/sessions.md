@@ -123,11 +123,13 @@ Picking a session adds to the browser's history, so going back returns to the se
 It's meant to be usable on a phone whose connection comes and goes, so it installs as a progressive web app and opens without a connection.
 A service worker keeps the page and its bundle, trying the network first because the files aren't versioned by name, so the UI is never older than the server whenever the server can be reached.
 The page keeps a copy of each document it has open in the browser's local storage, so sessions seen before can be read offline, and messages posted then sync once it reconnects, as Automerge merges them like any other change.
+While it can't reach the server it says so, along with how long until it tries again, waiting a second after the first failed try and twice as long after each one after, up to half a minute, so a server that's down for long isn't hammered by every page left open on it.
+A button tries again straight away, as does the device coming back online or the page being shown again, since a phone returning to the page after a while away may otherwise sit out most of a long wait.
 Until the server records receiving one of the user's messages, the message is shown as not yet sent, which is what the user needs to know, rather than whether its change has merely left the browser.
 Only documents the page holds whole are stored: one it opened but never heard from the server about would be stored empty, and taken for a whole one on the next visit.
 Local storage was chosen over IndexedDB for its synchronous API, which lets the page store its copies as it's being hidden or closed, when a phone may give it no later chance; its few megabytes are plenty for a person's sessions, and a copy that doesn't fit is skipped rather than evicting others of the same server.
 Its components are tested by rendering them to HTML in native tests, against a real server.
-A browser test also runs the built bundle in headless Chromium against the packaged server, and kills the server partway through a reply to check that the page reconnects and the reply finishes, then kills it again to check that the page reopens offline with the session it stored, and finally wipes its state before starting it again, to check the page doesn't bring the session back.
+A browser test also runs the built bundle in headless Chromium against the packaged server, and kills the server partway through a reply to check that the page reconnects and the reply finishes, then kills it again to check that the page reopens offline with the session it stored, and finally wipes its state before starting it again and pressing the button to try again, to check the page reconnects at once and doesn't bring the session back.
 
 ## Telling servers apart
 

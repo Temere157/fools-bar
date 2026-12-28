@@ -1,0 +1,79 @@
+---
+source: crates/web/tests/ui.rs
+assertion_line: 844
+expression: "harness.render(move || view! { <SessionView id=view_id/> }.into_any())"
+---
+<section class="session">
+<header>
+<!>
+<h2>shell</h2>
+</header>
+<!>
+<!>
+<ol class="messages">
+<li class="message user">
+<span class="who">you</span>
+<div class="body">
+<!>
+<!--<() />-->
+<span class="text">!call shell {"command": "printf 'one\\ntwo\\n'; exit 1"}</span>
+<!>
+<!>
+<!--<() />-->
+<!>
+<!--<() />-->
+</div>
+</li>
+<li class="message  assistant">
+<span class="who">default</span>
+<div class="body">
+<!>
+<!--<() />-->
+<span class="text"> </span>
+<div class="tool">
+<div class="tool-line">
+<span class="styled-title bold">$</span>
+<span class="styled-plain"> </span>
+<span class="styled-accent">printf 'one\ntwo\n'; exit 1</span>
+<!>
+</div>
+<div class="tool-line">
+<span class="styled-error">failed: this server has no sandbox to run commands in</span>
+<!>
+</div>
+<!>
+</div>
+<!>
+<!>
+<!--<() />-->
+<div title="Model: default / echo
+Finish reason: tool_calls" class="meta">echo</div>
+</div>
+</li>
+<li class="message  assistant">
+<span class="who">default</span>
+<div class="body">
+<!>
+<!--<() />-->
+<span class="text">error: this server has no sandbox to run commands in</span>
+<!>
+<!>
+<!--<() />-->
+<div title="Model: default / echo
+Prompt tokens: 17
+Generated tokens: 10
+Prompt time: [s]
+Generation time: [s]
+Speed: 1.0 tokens/s
+Finish reason: stop" class="meta">echo · 10 tokens · [tok/s]</div>
+</div>
+</li>
+<!>
+</ol>
+<form class="post">
+<!>
+<!--<() />-->
+<input type="text" placeholder="Message" role="combobox" aria-autocomplete="list" aria-controls="command-help" aria-expanded="false">
+<button type="submit">Send</button>
+</form>
+</section>
