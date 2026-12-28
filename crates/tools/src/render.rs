@@ -4,9 +4,10 @@ use fools_bar_protocol::schema::{MessageStatus, ToolCall, ToolResult};
 use serde_json::Value as Json;
 
 use crate::details::{
-    Failure, ListSessions, ReadMessage, ReadSession, SendMessage, Shell, strip_escapes,
+    CreateSession, Failure, ListSessions, ReadMessage, ReadSession, SendMessage, Shell,
+    strip_escapes,
 };
-use crate::styled::{Line, Span, Style, bold, span};
+use crate::styled::{Line, Span, Style, bold, link, span};
 
 /// Where a call has got to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,6 +51,7 @@ trait Renderer: Sync {
 /// This lists every tool there has been a renderer for, including any the server no longer offers, so old sessions still show their calls.
 fn renderer(tool: &str) -> Option<&'static dyn Renderer> {
     match tool {
+        "create_session" => Some(&CreateSessionRenderer),
         "list_sessions" => Some(&ListSessionsRenderer),
         "read_session" => Some(&ReadSessionRenderer),
         "send_message" => Some(&SendMessageRenderer),
@@ -211,14 +213,17 @@ fn session_argument(arguments: Option<&Json>) -> Option<String> {
         .map(|session| short_id(session).to_owned())
 }
 
-/// A session as a result names it, by its title and the start of its id.
+/// A session as a result names it, by its title linking to it and the start of its id.
 fn session_spans(title: &str, id: &str) -> Vec<Span> {
+    // The title links to the session, or the id does if there's no title.
     let mut spans = Vec::new();
     if !title.is_empty() {
-        spans.push(span(Style::Accent, title.to_owned()));
+        spans.push(link(Style::Accent, title.to_owned(), id.to_owned()));
         spans.push(span(Style::Plain, " "));
+        spans.push(span(Style::Dim, short_id(id).to_owned()));
+    } else {
+        spans.push(link(Style::Dim, short_id(id).to_owned(), id.to_owned()));
     }
-    spans.push(span(Style::Dim, short_id(id).to_owned()));
     spans
 }
 
@@ -344,6 +349,49 @@ impl Renderer for SendMessageRenderer {
             );
         } else if !details.text.is_empty() {
             lines.push(vec![span(Style::Dim, first_line(&details.text))]);
+        }
+        Some(lines)
+    }
+}
+
+struct CreateSessionRenderer;
+
+impl Renderer for CreateSessionRenderer {
+    fn call(&self, arguments: Option<&Json>) -> Line {
+        let mut line = vec![bold(Style::Title, "create session")];
+        if let Some(title) = arguments.and_then(|a| a.get("title")?.as_str()) {
+            line.push(span(Style::Plain, " "));
+            line.push(span(Style::Accent, title.to_owned()));
+        }
+        line
+    }
+
+    fn result(&self, details: &Json, state: State, expanded: bool) -> Option<Vec<Line>> {
+        if state == State::Running && details.is_null() {
+            return Some(vec![vec![span(Style::Warning, "⋮ creating…")]]);
+        }
+        let details: CreateSession = serde_json::from_value(details.clone()).ok()?;
+        let mut summary = vec![span(Style::Success, "created ")];
+        summary.extend(session_spans(&details.title, &details.id));
+        if !details.agents.is_empty() {
+            summary.push(span(
+                Style::Muted,
+                format!(" · {}", details.agents.join(", ")),
+            ));
+        }
+        match details.repositories.len() {
+            0 => {}
+            1 => summary.push(span(Style::Muted, " · 1 repository")),
+            n => summary.push(span(Style::Muted, format!(" · {n} repositories"))),
+        }
+        let mut lines = vec![summary];
+        if expanded {
+            lines.extend(
+                details
+                    .repositories
+                    .iter()
+                    .map(|url| vec![span(Style::Plain, url.clone())]),
+            );
         }
         Some(lines)
     }
@@ -554,6 +602,36 @@ mod tests {
                 "default",
                 "  built",
             ]
+        );
+    }
+
+    #[test]
+    fn renders_created_sessions() {
+        let result = ToolResult {
+            call: "c1".to_owned(),
+            tool: "create_session".to_owned(),
+            details: json!({
+                "id": "0123456789abcdef0123456789abcdef",
+                "title": "review",
+                "agents": ["reviewer"],
+                "repositories": ["https://example.com/a.git"],
+            }),
+            failed: false,
+        };
+        let call = call(
+            "create_session",
+            r#"{"title": "review", "message": "look at a"}"#,
+        );
+        assert_eq!(
+            text(&render(&call, Some(&result), State::Complete, false)),
+            [
+                "create session review",
+                "created review 01234567 · reviewer · 1 repository"
+            ]
+        );
+        assert_eq!(
+            text(&render(&call, Some(&result), State::Complete, true))[2],
+            "https://example.com/a.git"
         );
     }
 

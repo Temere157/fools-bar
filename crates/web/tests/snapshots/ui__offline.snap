@@ -7,8 +7,10 @@ expression: "render(&owner, move ||\n{\n    view!\n    {\n        <App/><Session
 <nav>
 <h2>Sessions</h2>
 <ul class="sessions">
-<li class="">elsewhere</li>
-<li class="">trip</li>
+<li class="">elsewhere<!>
+</li>
+<li class="">trip<!>
+</li>
 <!>
 </ul>
 <form class="new-session">
@@ -32,6 +34,7 @@ expression: "render(&owner, move ||\n{\n    view!\n    {\n        <App/><Session
 <button type="button" aria-label="Back to sessions" class="back">‹</button>
 <h2>trip</h2>
 </header>
+<!>
 <!>
 <ol class="messages">
 <li class="message user">

@@ -1,6 +1,7 @@
 //! Styled text, which renderers produce and each client draws in its own way.
 //!
 //! Spans are styled by what they mean rather than by colour, so the terminal client and the web UI each map them to their own theme.
+//! A span can also link to a session, which a client that can go there makes it do.
 
 /// What a span means, which a client turns into a colour.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,6 +42,8 @@ pub struct Span {
     pub text: String,
     pub style: Style,
     pub bold: bool,
+    /// The id of the session the span links to, if it does.
+    pub session: Option<String>,
 }
 
 /// A line of spans.
@@ -52,6 +55,7 @@ pub fn span(style: Style, text: impl Into<String>) -> Span {
         text: text.into(),
         style,
         bold: false,
+        session: None,
     }
 }
 
@@ -59,6 +63,14 @@ pub fn span(style: Style, text: impl Into<String>) -> Span {
 pub fn bold(style: Style, text: impl Into<String>) -> Span {
     Span {
         bold: true,
+        ..span(style, text)
+    }
+}
+
+/// A span of `text` in `style` linking to the session `session`.
+pub fn link(style: Style, text: impl Into<String>, session: impl Into<String>) -> Span {
+    Span {
+        session: Some(session.into()),
         ..span(style, text)
     }
 }

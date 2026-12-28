@@ -7,6 +7,7 @@ expression: "harness.render(move || view! { <SessionView id=view_id/> }.into_any
 <!>
 <h2>work</h2>
 </header>
+<!>
 <ul class="repositories">
 <li>
 <strong>c</strong> <span class="state">couldn't be cloned: only https:// and file:// repositories can be cloned</span>

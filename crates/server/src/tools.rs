@@ -4,15 +4,16 @@
 //! How clients show a tool's calls is kept apart, in the tools crate both clients share, so a tool removed from here keeps its renderer there.
 
 use fools_bar_protocol::schema::{
-    self, Author, Index, Instance, MessageStatus, Session, SessionStatus, ToolResult,
+    self, Author, Catalogue, Index, Instance, Link, LinkKind, MessageStatus, Session,
+    SessionStatus, ToolResult,
 };
 use fools_bar_protocol::{DocId, SessionId};
 use sha2::{Digest, Sha256};
 use std::time::Duration;
 
 use fools_bar_tools::details::{
-    Failure, ListSessions, ReadMessage, ReadSession, SendMessage, SessionSummary, Shell,
-    strip_escapes,
+    CreateSession, Failure, ListSessions, ReadMessage, ReadSession, SendMessage, SessionSummary,
+    Shell, strip_escapes,
 };
 use futures::FutureExt;
 use futures::future::BoxFuture;
@@ -59,6 +60,7 @@ pub trait Tool: Send + Sync + 'static {
 }
 
 const TOOLS: &[&dyn Tool] = &[
+    &CreateSessionTool,
     &ListSessionsTool,
     &ReadSessionTool,
     &SendMessageTool,
@@ -533,6 +535,187 @@ impl Tool for SendMessageTool {
         Some(format!(
             "Sent to {to} ({}). An answer will arrive as a new message from it.",
             details.title
+        ))
+    }
+}
+
+struct CreateSessionTool;
+
+/// A repository `create_session` is asked to give the new session.
+#[derive(serde::Deserialize)]
+struct RepositoryArgument {
+    url: String,
+    #[serde(default)]
+    branch: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+struct CreateSessionArguments {
+    title: String,
+    message: String,
+    #[serde(default)]
+    agents: Vec<String>,
+    #[serde(default)]
+    repositories: Vec<RepositoryArgument>,
+}
+
+impl Tool for CreateSessionTool {
+    fn name(&self) -> &'static str {
+        "create_session"
+    }
+
+    fn description(&self) -> &'static str {
+        "Starts a new session, with its own agent and sandbox, to hand it a task, and returns its id. \
+        Your message is its first, from you, so its agent knows who to answer; it can see none of your session, so the message should say everything the task needs. \
+        If its agent has the send_message tool, it can answer with a message back to you, which arrives here as a new message, so don't wait for an answer in this call; otherwise, read its session with read_session to see how it went. \
+        Repositories given are cloned into its sandbox before its first command."
+    }
+
+    fn parameters(&self) -> Json {
+        json!({
+            "type": "object",
+            "properties": {
+                "title": { "type": "string", "description": "The new session's title, as the user will see it listed." },
+                "message": { "type": "string", "description": "The first message, the task for its agent." },
+                "agents": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "The agent templates it gets, by name. Leave it out for the default agent.",
+                },
+                "repositories": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "url": { "type": "string", "description": "Where to clone the repository from." },
+                            "branch": { "type": "string", "description": "The branch to start from, by default the repository's default branch." },
+                        },
+                        "required": ["url"],
+                    },
+                    "description": "Repositories to clone into its sandbox.",
+                },
+            },
+            "required": ["title", "message"],
+        })
+    }
+
+    /// The new session and its first message are named from the call, so a call run again finds them already made.
+    fn idempotent(&self) -> bool {
+        true
+    }
+
+    fn run<'a>(&'a self, cx: Context<'a>, arguments: Json) -> BoxFuture<'a, Result<Json, String>> {
+        async move {
+            let arguments: CreateSessionArguments =
+                serde_json::from_value(arguments).map_err(|e| format!("{e}"))?;
+            if arguments.title.trim().is_empty() {
+                return Err("`title` mustn't be empty".to_owned());
+            }
+            if arguments.message.trim().is_empty() {
+                return Err("`message` mustn't be empty".to_owned());
+            }
+            let Author::Agent(creator) = cx.agent else {
+                return Err("only an agent can create a session".to_owned());
+            };
+            let id = SessionId::from_bytes(cx.derive("session"));
+            let message_id: String = cx.derive("first message")[..8]
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
+            let now = cx.clock.now_ms();
+            let index = cx
+                .store
+                .get(&DocId::Index)
+                .map_err(|e| format!("couldn't read the index: {e:#}"))?;
+            let listed = index
+                .read(Index::read)
+                .is_ok_and(|index| index.get(&id).is_some());
+
+            // A call run again after it listed the session has nothing left to do, even if a template it named has since gone.
+            if !listed {
+                let catalogue = cx
+                    .store
+                    .get(&DocId::Agents)
+                    .and_then(|agents| Ok(agents.read(Catalogue::read)?))
+                    .map_err(|e| format!("couldn't read the agent templates: {e:#}"))?;
+                let mut agents: Vec<Instance> = Vec::new();
+                for template in &arguments.agents {
+                    if catalogue.get(template).is_none() {
+                        return Err(format!("there's no agent template named {template}"));
+                    }
+                    if agents.iter().any(|a| &a.id == template) {
+                        return Err(format!("{template} is given twice"));
+                    }
+                    agents.push(Instance {
+                        id: template.clone(),
+                        template: template.clone(),
+                    });
+                }
+
+                // The document is written before the session is listed, so the session's agent finds everything in place when it starts, and a call run again after a crash between the two finds the message there and only lists the session.
+                let doc = cx
+                    .store
+                    .get(&DocId::Session(id.clone()))
+                    .map_err(|e| format!("couldn't create the session: {e:#}"))?;
+                let written = doc
+                    .read(Session::read)
+                    .is_ok_and(|s| s.messages.iter().any(|m| m.id == message_id));
+                if !written {
+                    doc.change(|tx| {
+                        if !agents.is_empty() {
+                            schema::set_agents(tx, &agents);
+                        }
+                        for repository in &arguments.repositories {
+                            schema::add_repository_at(
+                                tx,
+                                &repository.url,
+                                repository.branch.as_deref(),
+                            );
+                        }
+                        schema::push_message(
+                            tx,
+                            &message_id,
+                            &cx.agent_from_outside(),
+                            &arguments.message,
+                            MessageStatus::Complete,
+                            now,
+                        );
+                    })
+                    .map_err(|e| format!("couldn't write the session: {e:#}"))?;
+                }
+                index
+                    .change(|tx| {
+                        schema::add_session(tx, &id, &arguments.title, now);
+                        schema::add_link(
+                            tx,
+                            &id,
+                            &Link {
+                                kind: LinkKind::CreatedBy,
+                                session: cx.session.clone(),
+                                agent: None,
+                                other_agent: Some(creator.clone()),
+                            },
+                        );
+                    })
+                    .map_err(|e| format!("couldn't list the session: {e:#}"))?;
+            }
+
+            let details = CreateSession {
+                id: id.as_str().to_owned(),
+                title: arguments.title,
+                agents: arguments.agents,
+                repositories: arguments.repositories.into_iter().map(|r| r.url).collect(),
+            };
+            Ok(serde_json::to_value(details).expect("details serialize"))
+        }
+        .boxed()
+    }
+
+    fn for_model(&self, details: &Json) -> Option<String> {
+        let details: CreateSession = serde_json::from_value(details.clone()).ok()?;
+        Some(format!(
+            "Created session {} ({}), which has your message. If its agent can send messages, its answer will arrive as a message to you; otherwise read its session to see how it went.",
+            details.id, details.title
         ))
     }
 }

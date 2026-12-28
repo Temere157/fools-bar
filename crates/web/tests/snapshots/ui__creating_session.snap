@@ -1,0 +1,55 @@
+---
+source: crates/web/tests/ui.rs
+expression: "harness.render(move ||\n{\n    view!\n    { <SessionView id=view_id on_open=Callback::new(|_| ())/> }.into_any()\n})"
+---
+<section class="session">
+<header>
+<!>
+<h2>lead</h2>
+</header>
+<ul class="links">
+<li>
+<a href="" title="Open session 03030303030303030303030303030303">created helper</a>
+</li>
+<!>
+</ul>
+<!>
+<ol class="messages">
+<li class="message  assistant">
+<span class="who">default</span>
+<div class="body">
+<!>
+<!--<() />-->
+<span class="text"> </span>
+<div class="tool">
+<div class="tool-line">
+<span class="styled-title bold">create session</span>
+<span class="styled-plain"> </span>
+<span class="styled-accent">helper</span>
+<!>
+</div>
+<div class="tool-line">
+<span class="styled-success">created </span>
+<a href="" title="Open session 03030303030303030303030303030303" class="styled-accent">helper</a>
+<span class="styled-plain"> </span>
+<span class="styled-dim">03030303</span>
+<!>
+</div>
+<!>
+</div>
+<!>
+<!>
+<!--<() />-->
+<!>
+<!--<() />-->
+</div>
+</li>
+<!>
+</ol>
+<form class="post">
+<!>
+<!--<() />-->
+<input type="text" placeholder="Message" role="combobox" aria-autocomplete="list" aria-controls="command-help" aria-expanded="false">
+<button type="submit">Send</button>
+</form>
+</section>

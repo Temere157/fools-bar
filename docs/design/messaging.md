@@ -66,6 +66,7 @@ So it's stored as the first kind of a general link, rather than a field of its o
 A link is recorded on the session it starts from, in its entry in the index, since that's where clients show sessions and what they need to draw a tree without opening every document.
 Each link names its kind, the session it points to, and optionally an agent in either, such as the one that did the creating.
 A session's links are kept as a map keyed by kind and the other session, so writing the same link twice, as a call run again after a crash would, leaves one, and links written by different replicas merge without conflict.
+The map is made with the entry when the session is listed, so two replicas adding links to it later add them to the same map rather than each making one of their own, which would leave just one of them.
 A link is stored one way only, and clients find the other direction by looking through the index, so the two ends can never disagree.
 Fields a kind needs beyond these are added to its links as optional, as the document's own are.
 
@@ -92,13 +93,13 @@ This is the same budget participants plans for several agents in one session, ap
 ## Showing it
 
 Clients label a message from another session by its agent and that session's title, and the web UI links the label to the session.
-The renderers for these tools name the session they reached by its title and the start of its id; they'll link to it once styled text can carry links, as [tools](tools.md#still-to-do) plans, and so will the terminal client's labels, where a terminal supports links.
-The sessions list will show the sessions an agent created under the session that created them, and a session's links beside it, with the kinds it doesn't know shown generically.
+The renderers for these tools name the session they reached, or made, by its title and the start of its id, and the web UI links the title to the session; the terminal client will link them and its labels too, where a terminal supports links, as [tools](tools.md#still-to-do) plans.
+The sessions list shows the sessions an agent created under the session that created them, and a session's other links beside it, including a creator that isn't listed, with the kinds it doesn't know shown generically.
+A session's own view starts with all its links, both ways.
 
 ## Still to do
 
-- `create_session`, with links between sessions in the index and `created-by` as their first kind, as [above](#links-between-sessions).
-- Links to sessions in renderers and in the terminal client, as [above](#showing-it).
+- Links to sessions in the terminal client, as [above](#showing-it).
 
 These are left until the tools work, and agents have used them a while:
 

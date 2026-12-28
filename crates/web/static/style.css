@@ -78,6 +78,20 @@ h2 {
   border-radius: 0.3rem;
 }
 
+.sessions li.created {
+  padding-left: calc(0.5rem + var(--depth) * 1rem);
+}
+
+.sessions li.created::before {
+  content: "└ ";
+  color: var(--muted);
+}
+
+.sessions .links {
+  color: var(--muted);
+  font-size: 0.85em;
+}
+
 .sessions li.selected {
   background: var(--line);
 }
@@ -98,6 +112,20 @@ h2 {
   list-style: none;
   margin: 0 0 0.5rem;
   padding: 0;
+}
+
+ul.links {
+  list-style: none;
+  margin: 0 0 0.5rem;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1rem;
+  color: var(--muted);
+}
+
+ul.links a {
+  color: inherit;
 }
 
 .repositories .state {

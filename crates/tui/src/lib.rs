@@ -1,5 +1,7 @@
 //! The terminal client: a list of sessions, and a view of one where you post messages and watch the replies arrive.
 //!
+//! The sessions list shows the sessions an agent created under the session that created it, with any other links dim beside a session; a session's view starts with all its links, both ways.
+//!
 //! A reasoning model's thinking is shown folded to one line above its reply, and tab unfolds all of it in every reply, as there is no per-message cursor to unfold just one.
 //! A reply's tool calls follow its text, each with its result, rendered by the tools crate's renderers, folded to a summary and unfolded by tab with the thinking.
 //! Under a reply that's no longer being written goes a dim line summing up its metadata.
@@ -17,8 +19,8 @@ use fools_bar_protocol::commands::{self, Draft, Help};
 use fools_bar_protocol::connection::{self, Connection};
 use fools_bar_protocol::replica::ReceiveError;
 use fools_bar_protocol::schema::{
-    self, Author, Catalogue, DEFAULT_AGENT, Index, Instance, MessageStatus, Names, Session,
-    SessionStatus,
+    self, Author, Catalogue, DEFAULT_AGENT, Index, IndexEntry, Instance, MessageStatus, Names,
+    Session, SessionStatus, TreeEntry,
 };
 use fools_bar_protocol::wire::{self, ServerMessage};
 use fools_bar_protocol::{DocId, Received, Replica, SessionId};
@@ -182,8 +184,8 @@ impl App {
                         *selected = (*selected + 1).min(count.saturating_sub(1));
                     }
                     KeyCode::Enter => {
-                        if let Some(entry) = index.sessions.get(*selected) {
-                            self.open_session(entry.id.clone());
+                        if let Some(listed) = index.tree().get(*selected) {
+                            self.open_session(listed.entry.id.clone());
                         }
                     }
                     _ => {}
@@ -236,7 +238,11 @@ impl App {
                     }
                     KeyCode::Esc => {
                         let doc = DocId::Session(id.clone());
-                        let selected = index.sessions.iter().position(|e| e.id == id).unwrap_or(0);
+                        let selected = index
+                            .tree()
+                            .iter()
+                            .position(|t| t.entry.id == id)
+                            .unwrap_or(0);
                         self.replica.close(&doc);
                         self.clear_input();
                         self.screen = Screen::Sessions { selected };
@@ -403,16 +409,25 @@ impl App {
             }
             Screen::Sessions { selected } => {
                 let selected = Some(*selected);
-                let items: Vec<ListItem> = self
-                    .index()
-                    .sessions
+                let index = self.index();
+                let items: Vec<ListItem> = index
+                    .tree()
                     .into_iter()
-                    .map(|entry| {
+                    .map(|TreeEntry { entry, depth }| {
                         let marker = match entry.status {
                             SessionStatus::Running => "● ",
                             SessionStatus::Idle => "  ",
                         };
-                        ListItem::new(format!("{marker}{}", entry.title))
+                        let nesting = match depth {
+                            0 => String::new(),
+                            depth => format!("{}└ ", "  ".repeat(depth - 1)),
+                        };
+                        let mut line = vec![Span::raw(format!("{marker}{nesting}{}", entry.title))];
+                        let others = other_links(&index, entry, depth);
+                        if !others.is_empty() {
+                            line.push(Span::raw(format!("  {others}")).dim());
+                        }
+                        ListItem::new(Line::from(line))
                     })
                     .collect();
                 let list = List::new(items)
@@ -435,12 +450,20 @@ impl App {
                     let session = self.replica.doc(&doc).and_then(|d| Session::read(d).ok());
                     let catalogue = self.catalogue();
                     let index = self.index();
-                    Text::from(message_lines(
+                    let mut lines = Vec::new();
+                    let links = index.link_labels(id);
+                    if !links.is_empty() {
+                        let links: Vec<String> = links.into_iter().map(|l| l.text).collect();
+                        lines.push(Line::from(links.join(" · ")).dim());
+                        lines.push(Line::default());
+                    }
+                    lines.extend(message_lines(
                         session.as_ref(),
                         &catalogue,
                         &index,
                         self.unfold,
-                    ))
+                    ));
+                    Text::from(lines)
                 };
                 let height = main.height.saturating_sub(2);
                 let width = main.width.saturating_sub(2);
@@ -454,6 +477,17 @@ impl App {
             }
         }
     }
+}
+
+/// The links of `entry` shown beside it in the sessions list: its own, but those its place in the list, `depth` sessions down, already shows.
+fn other_links(index: &Index, entry: &IndexEntry, depth: usize) -> String {
+    let labels: Vec<String> = index
+        .link_labels(&entry.id)
+        .into_iter()
+        .filter(|l| l.outgoing && !(l.nests && depth > 0))
+        .map(|l| l.text)
+        .collect();
+    labels.join(" · ")
 }
 
 fn message_lines(

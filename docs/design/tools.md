@@ -128,6 +128,7 @@ It renders a call from its arguments, which are missing while the model is still
 A failure is shown the same way for every tool, from the error its details give.
 
 It renders to styled text rather than to either client's own widgets: lines of spans, each styled by meaning rather than by colour, such as a title, an accent, muted, dimmed, success, a warning or an error, and bold or not.
+A span can link to a session, which the web UI makes go to it when clicked.
 Each client maps those to its own theme, a terminal's colours or the web UI's CSS classes, so a renderer is written once and looks at home in both.
 Some kinds of content will be blocks the clients draw themselves, since each does them best its own way: terminal output with its colour codes, code highlighted by language, and a diff, each added with the first tool that needs it.
 
@@ -179,7 +180,6 @@ These are left until the tools above work, but are why the design keeps room for
 - MCP servers as a source of tools, run inside the sandbox like any other program, with their tools given to templates under the server's prefix, such as `github__create_issue`.
   Their set of tools can change while they run, so the catalogue will need to follow it as it does the agents directory.
   They'd use the generic renderer, and MCP's annotation for an idempotent tool would mark them so.
-- The tool for agents to create sessions, as [messaging](messaging.md#still-to-do) plans.
 - The user approving calls before they run.
   The sandbox makes running calls unasked safe enough to begin with, but tools from MCP servers may act on services outside it.
   A tool, or a template's entry for it, would be marked as needing approval, its result would wait in the document marked as awaiting it, and clients would write the approval, as they write everything else the user decides.
@@ -188,6 +188,6 @@ These are left until the tools above work, but are why the design keeps room for
 - The file tools, with the code and diff blocks they need, and the terminal block for `shell`'s output, which until then is shown with its colours stripped.
 - Progress: tools writing their details while they run, and renderers told the time, for anything that counts up.
   No tool needs either until one runs for long enough to watch.
-- Links in styled text, which the web UI would make clickable and the terminal client show as links where the terminal supports them.
+- Showing styled text's links in the terminal client as links, where the terminal supports them.
 - Settings for tools in templates, and the catalogue listing each template's tools.
 - Images in results, such as a screenshot, once a provider and model take them, which would want an image block for renderers.
