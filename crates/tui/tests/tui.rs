@@ -249,6 +249,55 @@ async fn labels_each_message_by_who_wrote_it() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn adds_repositories_and_shows_how_they_stand() {
+    let dir = tempfile::tempdir().unwrap();
+    let (socket, shutdown) = start_server(dir.path(), false);
+    let mut harness = Harness::connect(&socket).await;
+
+    harness.keys("n").await;
+    harness.keys("work").await;
+    harness.key(KeyCode::Enter).await;
+    for command in [
+        "/repository https://github.com/a/fools-bar.git dev",
+        "/repository https://github.com/b/fools-bar",
+        "/repository ssh://example.invalid/c",
+    ] {
+        harness.keys(command).await;
+        harness.key(KeyCode::Enter).await;
+    }
+
+    // What became of each is written by the server, once a command clones them in.
+    let doc = DocId::Session(SessionId::from_bytes([1; 16]));
+    harness.app.replica.change(&doc, |tx| {
+        schema::set_repository_cloned(tx, "fools-bar", Ok("0123456789abcdef0123"));
+        schema::set_repository_cloned(
+            tx,
+            "c",
+            Err("only https:// and file:// repositories can be cloned"),
+        );
+    });
+    harness
+        .connection
+        .send(&mut harness.app.replica)
+        .await
+        .unwrap();
+    harness.pump_until(|r| r.loaded(&doc).then_some(())).await;
+    let session = Session::read(harness.app.replica.doc(&doc).unwrap()).unwrap();
+    assert!(
+        session.messages.is_empty(),
+        "a command was posted as a message"
+    );
+    let names: Vec<_> = session
+        .repositories
+        .iter()
+        .map(|r| r.name.as_str())
+        .collect();
+    assert_eq!(names, ["c", "fools-bar", "fools-bar-2"]);
+    insta::assert_snapshot!("repositories", harness.screen());
+    shutdown.cancel();
+}
+
+#[tokio::test(start_paused = true)]
 async fn starts_a_session_with_the_chosen_agent() {
     let dir = tempfile::tempdir().unwrap();
     let agents = dir.path().join("agents");

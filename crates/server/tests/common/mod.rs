@@ -52,6 +52,16 @@ impl TestServer {
 
     /// Starts a server as [`TestServer::with_providers`] does, reading agent templates from `agents`.
     pub fn with_agents(dir: &Path, providers: Providers, agents: Option<PathBuf>) -> Self {
+        Self::with_sandbox(dir, providers, agents, SandboxConfig::from_env())
+    }
+
+    /// Starts a server as [`TestServer::with_agents`] does, making its sandboxes with `sandbox`.
+    pub fn with_sandbox(
+        dir: &Path,
+        providers: Providers,
+        agents: Option<PathBuf>,
+        sandbox: Option<SandboxConfig>,
+    ) -> Self {
         let socket = dir.join("server.sock");
         let _ = std::fs::remove_file(&socket);
         let listener = UnixListener::bind(&socket).unwrap();
@@ -61,7 +71,7 @@ impl TestServer {
             web_root: None,
             providers,
             agents_dir: agents,
-            sandbox: SandboxConfig::from_env(),
+            sandbox,
             clock: Box::new(FixedClock),
         };
         let task = tokio::spawn(fools_bar_server::run(
@@ -200,6 +210,14 @@ impl Client {
             .await
     }
 
+    /// Adds a repository to a session, as a client does when the user types `/repository`.
+    pub async fn add_repository(&mut self, id: &SessionId, url: &str, branch: Option<&str>) {
+        self.replica.change(&DocId::Session(id.clone()), |tx| {
+            schema::add_repository_at(tx, url, branch)
+        });
+        self.flush().await;
+    }
+
     pub fn index(&self) -> Index {
         Index::read(self.replica.doc(&DocId::Index).unwrap()).unwrap()
     }
@@ -231,4 +249,27 @@ impl Client {
         })
         .await
     }
+}
+
+/// Gets `path` from the server's HTTP on `socket`, returning the status and body.
+pub async fn http_get(socket: &Path, path: &str) -> (u16, Vec<u8>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut stream = tokio::net::UnixStream::connect(socket).await.unwrap();
+    let request = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut response = Vec::new();
+    stream.read_to_end(&mut response).await.unwrap();
+    let end = response
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .expect("a response has headers");
+    let head = String::from_utf8_lossy(&response[..end]);
+    let status = head.split(' ').nth(1).unwrap().parse().unwrap();
+    assert!(
+        !head
+            .to_ascii_lowercase()
+            .contains("transfer-encoding: chunked"),
+        "the body is chunked: {head}"
+    );
+    (status, response[end + 4..].to_vec())
 }

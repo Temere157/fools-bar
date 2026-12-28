@@ -282,6 +282,15 @@ impl Client {
         id
     }
 
+    /// Adds the repository at `url` to the session, to start from `branch` or its default branch.
+    pub fn add_repository(&self, id: &SessionId, url: &str, branch: Option<&str>) {
+        self.update(|r| {
+            r.change(&DocId::Session(id.clone()), |tx| {
+                schema::add_repository_at(tx, url, branch);
+            });
+        });
+    }
+
     pub fn post(&self, id: &SessionId, text: &str) {
         let (now, user_agent) = self
             .inner

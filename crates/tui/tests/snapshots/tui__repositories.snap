@@ -1,0 +1,16 @@
+---
+source: crates/tui/tests/tui.rs
+expression: harness.screen()
+---
+"┌work────────────────────────────────────────────┐"
+"│c couldn't be cloned: only https:// and file:// │"
+"│repositories can be cloned                      │"
+"│fools-bar dev at 0123456789ab                   │"
+"│fools-bar-2 cloned in by the next command       │"
+"│                                                │"
+"│                                                │"
+"└────────────────────────────────────────────────┘"
+"┌message─────────────────────────────────────────┐"
+"│▏                                               │"
+"└────────────────────────────────────────────────┘"
+"connected · enter send · tab unfold · esc back    "

@@ -223,6 +223,12 @@ impl App {
                 KeyCode::Enter if !self.input.trim().is_empty() => {
                     let text = std::mem::take(&mut self.input);
                     let now = (self.sources.now_ms)();
+                    if let Some((url, branch)) = schema::repository_command(&text) {
+                        self.replica.change(&DocId::Session(id.clone()), |tx| {
+                            schema::add_repository_at(tx, url, branch);
+                        });
+                        return;
+                    }
                     self.replica.change(&DocId::Session(id.clone()), |tx| {
                         let message = schema::new_message_id();
                         schema::push_message(
@@ -357,6 +363,15 @@ fn message_lines(
     };
     let names = Names::new(session, catalogue);
     let mut lines = Vec::new();
+    for repository in &session.repositories {
+        lines.push(Line::from(vec![
+            Span::raw(format!("{} ", repository.name)).bold(),
+            Span::raw(repository.state()).dim(),
+        ]));
+    }
+    if !session.repositories.is_empty() {
+        lines.push(Line::default());
+    }
     // Every message's text starts in the same column, after the widest label.
     // Results are shown with the calls they answer, not as messages of their own.
     let messages = || session.messages.iter().filter(|m| m.result.is_none());

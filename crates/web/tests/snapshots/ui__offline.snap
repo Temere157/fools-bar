@@ -32,6 +32,7 @@ expression: "render(&owner, move ||\n{\n    view!\n    {\n        <App/><Session
 <button type="button" aria-label="Back to sessions" class="back">‹</button>
 <h2>trip</h2>
 </header>
+<!>
 <ol class="messages">
 <li class="message user">
 <span class="who">you</span>

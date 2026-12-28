@@ -3,7 +3,7 @@
 //! No tool acts on the machine the server runs on: a tool either reads the server's own documents or runs commands in the session's [sandbox](crate::sandbox).
 //! How clients show a tool's calls is kept apart, in the tools crate both clients share, so a tool removed from here keeps its renderer there.
 
-use fools_bar_protocol::schema::{Index, MessageStatus, SessionStatus, ToolResult};
+use fools_bar_protocol::schema::{Author, Index, MessageStatus, SessionStatus, ToolResult};
 use fools_bar_protocol::{DocId, SessionId};
 use std::time::Duration;
 
@@ -13,15 +13,19 @@ use futures::future::BoxFuture;
 use serde_json::{Value as Json, json};
 
 use crate::provider::ToolSpec;
-use crate::sandbox::{self, Ending, Sandboxes};
+use crate::repositories::Repositories;
+use crate::sandbox::{self, Ending, Finished, Sandboxes};
 use crate::store::Store;
 
 /// What a tool can reach while it runs.
 pub struct Context<'a> {
     pub store: &'a Store,
     pub sandboxes: &'a Sandboxes,
+    pub repositories: &'a Repositories,
     /// The session the call was made in.
     pub session: &'a SessionId,
+    /// The agent that made it.
+    pub agent: &'a Author,
 }
 
 pub trait Tool: Send + Sync + 'static {
@@ -65,6 +69,31 @@ pub fn failure(error: impl Into<String>) -> Json {
         error: error.into(),
     })
     .expect("a failure serializes")
+}
+
+impl Context<'_> {
+    /// Runs `command` in the session's sandbox, first cloning in any of the session's repositories that aren't yet.
+    ///
+    /// A repository that can't be cloned is recorded in the session, and doesn't stop the command.
+    /// The agent's commits are its own: git's author and committer are set from the sandbox's [templates](sandbox::Commits) for it, and its commits end with their trailers.
+    async fn run(&self, mut command: sandbox::Command) -> anyhow::Result<Finished> {
+        if let Err(e) = self
+            .repositories
+            .prepare(self.store, self.sandboxes, self.session)
+            .await
+        {
+            tracing::warn!(
+                "couldn't prepare session {}'s repositories: {e:#}",
+                self.session
+            );
+        }
+        let env = self
+            .sandboxes
+            .commits()
+            .env(self.agent.label(), self.session)?;
+        command.env.extend(env);
+        self.sandboxes.run(self.session, command).await
+    }
 }
 
 /// How much of a result the model is handed before the middle is cut out.
@@ -219,19 +248,15 @@ impl Tool for ShellTool {
                 return Err("`command` must be a string".to_owned());
             };
             let finished = cx
-                .sandboxes
-                .run(
-                    cx.session,
-                    sandbox::Command {
-                        args: vec!["bash".to_owned(), "-c".to_owned(), command.to_owned()],
-                        dir: String::new(),
-                        env: Vec::new(),
-                        stdin: Vec::new(),
-                        timeout: SHELL_TIMEOUT,
-                        combine_output: true,
-                        limit: SHELL_OUTPUT,
-                    },
-                )
+                .run(sandbox::Command {
+                    args: vec!["bash".to_owned(), "-c".to_owned(), command.to_owned()],
+                    dir: String::new(),
+                    env: Vec::new(),
+                    stdin: Vec::new(),
+                    timeout: SHELL_TIMEOUT,
+                    combine_output: true,
+                    limit: SHELL_OUTPUT,
+                })
                 .await
                 .map_err(|e| format!("{e:#}"))?;
             let (exit_code, signal, timed_out) = match finished.ending {
