@@ -62,17 +62,19 @@ Finish reason: tool_calls" class="meta">echo</div>
 <div class="body">
 <!>
 <!--<() />-->
-<span class="text">Sent to session 02020202020202020202020202020202 (worker). An answer will arrive as a new message from it.</span>
+<span class="text">Sent to session 02020202020202020202020202020202 (worker). An answer will arrive as a new message from it.
+
+(Finished at 2023-11-14T22:13:20Z.)</span>
 <!>
 <!>
 <!--<() />-->
 <div title="Model: default / echo
-Prompt tokens: 25
-Generated tokens: 15
+Prompt tokens: 28
+Generated tokens: 17
 Prompt time: 1.00 s
-Generation time: 15.00 s
+Generation time: 17.00 s
 Speed: 1.0 tokens/s
-Finish reason: stop" class="meta">echo · 15 tokens · 1.0 tok/s</div>
+Finish reason: stop" class="meta">echo · 17 tokens · 1.0 tok/s</div>
 </div>
 </li>
 <!>

@@ -91,7 +91,7 @@ async fn sends_a_message_that_the_other_session_answers() {
     assert_eq!(
         sender.messages[3].text,
         format!(
-            "Sent to session {} (worker). An answer will arrive as a new message from it.",
+            "Sent to session {} (worker). An answer will arrive as a new message from it.\n\n(Finished at 2023-11-14T22:13:20Z.)",
             to.as_str()
         )
     );
@@ -269,7 +269,7 @@ async fn reads_another_sessions_conversation() {
              <message from=\"agent\" name=\"{id}:default\" time=\"2023-11-14T22:13:20Z\">\nsecond\n</message>\n\n\
              <!-- id: w3 -->\n\
              <message from=\"user\" time=\"2023-11-14T22:13:20Z\">\n!call list_sessions {{}}\n</message>\n\n\
-             There are earlier messages: read them with `before` set to {second_reply}."
+             There are earlier messages: read them with `before` set to {second_reply}.\n\n(Finished at 2023-11-14T22:13:20Z.)"
         )
     );
 }
@@ -288,7 +288,7 @@ async fn lists_each_sessions_agents() {
     assert_eq!(
         sender.messages[3].text,
         format!(
-            "- {}: lead (running, agents: default, this session)",
+            "- {}: lead (running, agents: default, this session)\n\n(Finished at 2023-11-14T22:13:20Z.)",
             from.as_str()
         )
     );

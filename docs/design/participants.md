@@ -82,7 +82,7 @@ The time is the one stored with the message, never the time it's handed over, so
 It's the server's clock wherever there is one: when the server first saw a user's message, since the client's clock may be wrong and its message may have been written while disconnected, and when the server wrote anyone else's.
 Times are given in UTC to the second, as RFC 3339; the server doesn't know the user's time zone.
 An agent's own messages are handed over bare, as the assistant's, so they carry no time; putting one in them would teach the model to write timestamps into its replies.
-Tool results carry none either, being the API's own turns rather than tagged messages, so how long a run of tools took shows in the time of the next message.
+Tool results aren't tagged, being the API's own turns, so they end with a line saying when the tool finished and how long it took, as [tools](tools.md) describes.
 
 Chat templates differ on two messages in a row from the same role: some join them, and some refuse the request.
 So consecutive messages that are handed over as the same role are joined into one, separated by a blank line, each keeping its tag, which also covers the user posting twice before a reply.

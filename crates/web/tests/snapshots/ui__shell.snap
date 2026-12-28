@@ -57,17 +57,19 @@ Finish reason: tool_calls" class="meta">echo</div>
 <!--<() />-->
 <span class="text">one
 two
-(exit status 1)</span>
+(exit status 1)
+
+(Finished at 2023-11-14T22:13:20Z.)</span>
 <!>
 <!>
 <!--<() />-->
 <div title="Model: default / echo
-Prompt tokens: 12
-Generated tokens: 3
+Prompt tokens: 15
+Generated tokens: 5
 Prompt time: [s]
 Generation time: [s]
 Speed: [tokens/s]
-Finish reason: stop" class="meta">echo · 3 tokens · [tok/s]</div>
+Finish reason: stop" class="meta">echo · 5 tokens · [tok/s]</div>
 </div>
 </li>
 <!>

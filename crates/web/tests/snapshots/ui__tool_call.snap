@@ -54,17 +54,19 @@ Finish reason: tool_calls" class="meta">echo</div>
 <div class="body">
 <!>
 <!--<() />-->
-<span class="text">- 01010101010101010101010101010101: lister (running, agents: default, this session)</span>
+<span class="text">- 01010101010101010101010101010101: lister (running, agents: default, this session)
+
+(Finished at 2023-11-14T22:13:20Z.)</span>
 <!>
 <!>
 <!--<() />-->
 <div title="Model: default / echo
-Prompt tokens: 10
-Generated tokens: 8
+Prompt tokens: 13
+Generated tokens: 10
 Prompt time: 1.00 s
-Generation time: 8.00 s
+Generation time: 10.00 s
 Speed: 1.0 tokens/s
-Finish reason: stop" class="meta">echo · 8 tokens · 1.0 tok/s</div>
+Finish reason: stop" class="meta">echo · 10 tokens · 1.0 tok/s</div>
 </div>
 </li>
 <!>

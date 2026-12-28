@@ -599,7 +599,11 @@ fn conversation(session: &Session, replying: &Agent<'_>, excluding: Option<&str>
                 role: Role::User,
                 parts: vec![Part {
                     author: message.author.clone(),
-                    text: tools::for_model(result, message.status),
+                    text: tools::for_model(
+                        result,
+                        message.status,
+                        message.metadata.finished.map(|f| (message.created, f)),
+                    ),
                     time: message.sent(),
                     note: None,
                 }],

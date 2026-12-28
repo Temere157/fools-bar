@@ -99,7 +99,7 @@ fn start_with(dir: &Path, commits: Commits) -> TestServer {
     )
 }
 
-/// Has the agent run `command` with `shell`, returning what it was handed of the result.
+/// Has the agent run `command` with `shell`, returning what it was handed of the result, short of the line saying when it finished.
 async fn shell(client: &mut Client, session: &SessionId, command: &str) -> String {
     let before = client.session(session).messages.len();
     let call = format!("!call shell {}", json!({ "command": command }));
@@ -111,7 +111,11 @@ async fn shell(client: &mut Client, session: &SessionId, command: &str) -> Strin
                 .then(|| s.clone())
         })
         .await;
-    s.messages.last().unwrap().text.clone()
+    let text = &s.messages.last().unwrap().text;
+    // The line saying when the command finished is the same for every call under the fixed clock.
+    text.strip_suffix("\n\n(Finished at 2023-11-14T22:13:20Z.)")
+        .unwrap_or_else(|| panic!("no finishing time in {text:?}"))
+        .to_owned()
 }
 
 #[tokio::test]

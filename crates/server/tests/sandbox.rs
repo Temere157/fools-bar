@@ -34,13 +34,17 @@ fn start(dir: &Path) -> TestServer {
     TestServer::with_agents(dir, Providers::single(echo, "test"), Some(agents(dir)))
 }
 
-/// Has the agent run `command` with `shell`, returning what it was handed of the result, which the echo provider replies with.
+/// Has the agent run `command` with `shell`, returning what it was handed of the result, which the echo provider replies with, short of the line saying when it finished.
 async fn shell(client: &mut Client, session: &SessionId, command: &str) -> String {
     let before = client.session(session).messages.len();
     let call = format!("!call shell {}", json!({ "command": command }));
     client.post(session, &format!("m{before}"), &call).await;
     let s = wait_for_messages(client, session, before + 4).await;
-    s.messages.last().unwrap().text.clone()
+    let text = &s.messages.last().unwrap().text;
+    // The line saying when the command finished is the same for every call under the fixed clock.
+    text.strip_suffix("\n\n(Finished at 2023-11-14T22:13:20Z.)")
+        .unwrap_or_else(|| panic!("no finishing time in {text:?}"))
+        .to_owned()
 }
 
 /// Waits until the session holds `n` messages and its last is finished.
