@@ -201,7 +201,7 @@ async fn clones_repositories_in_and_serves_their_branches_as_patches() {
         .await;
         assert_eq!(status, expected, "{path}");
     }
-    let unknown = SessionId::from_bytes([9; 16]);
+    let unknown = SessionId::from_bytes([9; 8]);
     let (status, _) = http_get(
         &server.socket,
         &format!("/sessions/{unknown}/repositories/project.patch"),

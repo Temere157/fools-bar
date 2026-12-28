@@ -119,7 +119,7 @@ async fn addresses_one_agent_or_refuses() {
         json!({ "session": named, "text": "check it", "agent": "default" }),
         json!({ "session": to.as_str(), "text": "check it", "agent": "default" }),
         json!({ "session": from.as_str(), "text": "hi" }),
-        json!({ "session": SessionId::from_bytes([9; 16]).as_str(), "text": "hi" }),
+        json!({ "session": SessionId::from_bytes([9; 8]).as_str(), "text": "hi" }),
     ];
     for (n, arguments) in attempts.into_iter().enumerate() {
         call(
@@ -166,7 +166,10 @@ async fn addresses_one_agent_or_refuses() {
             "`session` names agent reviewer, but `agent` names default".to_owned(),
             format!("session {} has no agent default", to.as_str()),
             "that's this session".to_owned(),
-            format!("there's no session {}", "09".repeat(16)),
+            format!(
+                "there's no session {}",
+                SessionId::from_bytes([9; 8]).as_str()
+            ),
         ]
     );
 }
@@ -174,8 +177,8 @@ async fn addresses_one_agent_or_refuses() {
 #[tokio::test(start_paused = true)]
 async fn sends_once_when_a_call_is_run_again() {
     let dir = tempfile::tempdir().unwrap();
-    let from = SessionId::from_bytes([1; 16]);
-    let to = SessionId::from_bytes([2; 16]);
+    let from = SessionId::from_bytes([1; 8]);
+    let to = SessionId::from_bytes([2; 8]);
     let agent = Author::default_agent();
     let arguments = json!({ "session": to.as_str(), "text": "build it" }).to_string();
     // What a server that crashed while sending would leave behind, given whether the message had been posted.
@@ -301,7 +304,7 @@ async fn stops_answering_other_sessions_until_the_user_writes() {
     let mut client = Client::connect(&server.socket).await;
 
     let to = client.create_session(2, "worker").await;
-    let other = Author::in_session(&SessionId::from_bytes([1; 16]), "default");
+    let other = Author::in_session(&SessionId::from_bytes([1; 8]), "default");
     let ids: Vec<String> = (0..11).map(|n| format!("o{n}")).collect();
     let ten: Vec<_> = ids[..10]
         .iter()
@@ -347,7 +350,7 @@ async fn reminds_the_model_how_to_answer_another_session() {
     let mut client = Client::connect(&server.socket).await;
 
     let to = client.create_session(2, "worker").await;
-    let lead = SessionId::from_bytes([1; 16]);
+    let lead = SessionId::from_bytes([1; 8]);
     let other = Author::in_session(&lead, "lead");
     client
         .post_all(&to, &[("o1", other, None, "build it")])

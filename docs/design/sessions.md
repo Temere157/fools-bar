@@ -118,6 +118,20 @@ The echo provider reports too, counting words as tokens, so clients can be tried
 
 Clients show a short line under each finished reply: its model, how many tokens it generated and how fast, and why it stopped if not because it was done.
 
+## Session ids
+
+A client names a session it creates with a random id, so sessions made offline never need the server to hand one out.
+An id is 64 random bits written as 11 base58 digits, such as `4Ndq8vXbT2k`.
+Ids are shown to models in tags and used to address sessions in their tools, so their length matters to local models.
+In measurements, local models spent about 20 more tokens on each 128-bit hex id than on a 64-bit base32 one, and 64-bit base58 was cheaper still, the cheapest format tried, with one mistake in about 360 answers that copied an id back.
+Word lists read better but cost more tokens, and people only recognise and paste ids, not type them.
+64 bits is plenty for the sessions one server holds, and still far too many to guess.
+
+Sessions created when ids were 32 lowercase hex digits keep them: those ids still parse, so their documents load and their links still work, and nothing is migrated.
+A rename would have to rewrite every document that names the session, which other sessions' messages do, and copies held by clients would come back under the old name.
+
+A sandbox's directory is named after its session, so on a filesystem that ignores case two ids differing only in case would share one; with 64 random bits that's too unlikely to guard against.
+
 ## Running the server
 
 The server only runs under socket activation: it serves the sockets systemd passes it and opens none of its own.

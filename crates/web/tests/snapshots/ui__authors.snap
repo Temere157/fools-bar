@@ -24,7 +24,7 @@ expression: "harness.render(move ||\n{\n    view!\n    { <SessionView id=view_id
 </div>
 </li>
 <li class="message  assistant">
-<a href="" title="Open session 02020202020202020202020202020202" class="who">reviewer in builds</a>
+<a href="" title="Open session 1LUkzM5qLs3" class="who">reviewer in builds</a>
 <div class="body">
 <!>
 <!--<() />-->

@@ -640,7 +640,11 @@ impl Tool for CreateSessionTool {
             let Author::Agent(creator) = cx.agent else {
                 return Err("only an agent can create a session".to_owned());
             };
-            let id = SessionId::from_bytes(cx.derive("session"));
+            let id = SessionId::from_bytes(
+                cx.derive("session")[..8]
+                    .try_into()
+                    .expect("16 bytes hold 8"),
+            );
             let message_id: String = cx.derive("first message")[..8]
                 .iter()
                 .map(|b| format!("{b:02x}"))

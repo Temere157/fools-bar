@@ -51,7 +51,7 @@ async fn a_wiped_server_gets_nothing_from_before() {
     let server = TestServer::start(dir.path(), echo(true));
     // Made while disconnected, so it's waiting to be sent when the server greets the reconnect.
     client.replica.change(&DocId::Index, |tx| {
-        schema::add_session(tx, &SessionId::from_bytes([2; 16]), "offline", 0)
+        schema::add_session(tx, &SessionId::from_bytes([2; 8]), "offline", 0)
     });
     client.reconnect(&server.socket).await;
     client.wait_for(|r| r.greeted().then_some(())).await;

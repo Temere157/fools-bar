@@ -15,7 +15,7 @@ expression: "harness.render(move || view! { <SessionView id=view_id/> }.into_any
 <div class="body">
 <!>
 <!--<() />-->
-<span class="text">!call send_message {"session": "02020202020202020202020202020202", "text": "build it, then test it"}</span>
+<span class="text">!call send_message {"session": "1LUkzM5qLs3", "text": "build it, then test it"}</span>
 <!>
 <!>
 <!--<() />-->
@@ -33,7 +33,7 @@ expression: "harness.render(move || view! { <SessionView id=view_id/> }.into_any
 <div class="tool-line">
 <span class="styled-title bold">message</span>
 <span class="styled-muted"> → </span>
-<span class="styled-accent">02020202</span>
+<span class="styled-accent">1LUkzM5q</span>
 <!>
 </div>
 <div class="tool-line">
@@ -41,7 +41,7 @@ expression: "harness.render(move || view! { <SessionView id=view_id/> }.into_any
 <span class="styled-muted"> to </span>
 <span class="styled-accent">worker</span>
 <span class="styled-plain"> </span>
-<span class="styled-dim">02020202</span>
+<span class="styled-dim">1LUkzM5q</span>
 <!>
 </div>
 <div class="tool-line">
@@ -62,7 +62,7 @@ Finish reason: tool_calls" class="meta">echo</div>
 <div class="body">
 <!>
 <!--<() />-->
-<span class="text">Sent to session 02020202020202020202020202020202 (worker). An answer will arrive as a new message from it.
+<span class="text">Sent to session 1LUkzM5qLs3 (worker). An answer will arrive as a new message from it.
 
 (Finished at 2023-11-14T22:13:20Z.)</span>
 <!>

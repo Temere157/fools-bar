@@ -14,7 +14,7 @@ expression: "harness.render(move || view! { <SessionView id=view_id/> }.into_any
 <!>
 </li>
 <li>
-<strong>fools-bar</strong> <span class="state">dev at 0123456789ab</span> <a href="sessions/01010101010101010101010101010101/repositories/fools-bar.patch" target="_blank" rel="noopener">patch</a>
+<strong>fools-bar</strong> <span class="state">dev at 0123456789ab</span> <a href="sessions/1Ajszg3RAw2/repositories/fools-bar.patch" target="_blank" rel="noopener">patch</a>
 </li>
 <li>
 <strong>fools-bar-2</strong> <span class="state">cloned in by the next command</span>
