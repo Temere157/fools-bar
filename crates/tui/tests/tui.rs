@@ -113,7 +113,7 @@ impl Harness {
                     .await
                     .expect("timed out waiting on the server")
                     .unwrap();
-            self.app.replica.receive(message).unwrap();
+            self.app.receive(message).unwrap();
             self.connection.send(&mut self.app.replica).await.unwrap();
         }
     }
@@ -379,4 +379,33 @@ fn looks_for_the_user_instance_before_the_system_one() {
         socket_candidates("default", None),
         [PathBuf::from("/run/fools-bar/default.sock")]
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn starts_afresh_on_reaching_another_server() {
+    let first = tempfile::tempdir().unwrap();
+    let second = tempfile::tempdir().unwrap();
+    let (first_socket, shutdown_first) = start_server(first.path(), false);
+    let (second_socket, shutdown_second) = start_server(second.path(), false);
+    let mut harness = Harness::connect(&first_socket).await;
+    harness.keys("n").await;
+    harness.keys("first's").await;
+    harness.key(KeyCode::Enter).await;
+    harness.keys("hi").await;
+    harness.key(KeyCode::Enter).await;
+    harness.reply_is("hi", MessageStatus::Complete).await;
+
+    // A reconnect reaches another server's state, such as the first's wiped, which has none of its sessions.
+    harness.connection = Connection::connect(&second_socket, &mut harness.app.replica)
+        .await
+        .unwrap();
+    harness
+        .pump_until(|r| {
+            let catalogue = Catalogue::read(r.doc(&DocId::Agents)?).ok()?;
+            (r.greeted() && r.loaded(&DocId::Index) && !catalogue.agents.is_empty()).then_some(())
+        })
+        .await;
+    insta::assert_snapshot!(harness.screen());
+    shutdown_first.cancel();
+    shutdown_second.cancel();
 }

@@ -1,0 +1,26 @@
+---
+source: crates/web/tests/ui.rs
+expression: "render(&owner, || view! { <App/> }.into_any())"
+---
+<div class="app">
+<aside>
+<nav>
+<h2>Sessions</h2>
+<ul class="sessions">
+<!>
+</ul>
+<form class="new-session">
+<input type="text" placeholder="New session title">
+<select title="Agent">
+<!>
+</select>
+<button type="submit">Start</button>
+</form>
+</nav>
+<img class="logo" src="logo.svg" alt="fools-bar">
+</aside>
+<main>
+<p class="placeholder">Pick a session or start one.</p>
+</main>
+<footer class="status disconnected">This page is older than the server, and reloading didn't bring a newer one</footer>
+</div>

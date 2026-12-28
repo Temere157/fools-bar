@@ -1,4 +1,6 @@
 //! The sync WebSocket: one connection per client, carrying sync for every document it has open.
+//!
+//! Every connection starts with the server's hello, naming the state and the versions the client checks before it sends anything.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -6,7 +8,7 @@ use std::sync::Arc;
 use automerge::sync;
 use axum::extract::ws::{Message, WebSocket};
 use fools_bar_protocol::DocId;
-use fools_bar_protocol::wire::{self, ClientMessage, ServerMessage};
+use fools_bar_protocol::wire::{self, ClientMessage, Hello, ServerMessage};
 use futures::StreamExt;
 use tokio_stream::StreamMap;
 use tokio_stream::wrappers::WatchStream;
@@ -29,6 +31,9 @@ async fn run(mut ws: WebSocket, store: &Store, shutdown: &CancellationToken) -> 
     let mut peers: HashMap<DocId, Peer> = HashMap::new();
     // Yields a document's id when it's opened and after each change to it.
     let mut changes: StreamMap<DocId, WatchStream<()>> = StreamMap::new();
+    let hello = ServerMessage::Hello(Hello::new(store.id().clone()));
+    ws.send(Message::Binary(wire::encode(&hello).into()))
+        .await?;
 
     loop {
         let to_send = tokio::select! {

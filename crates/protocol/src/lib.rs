@@ -9,8 +9,8 @@ pub mod replica;
 pub mod schema;
 pub mod wire;
 
-pub use id::{DocId, SessionId};
-pub use replica::Replica;
+pub use id::{DocId, ServerId, SessionId};
+pub use replica::{Received, Replica};
 
 #[cfg(feature = "tokio")]
 pub mod connection;

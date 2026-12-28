@@ -4,6 +4,7 @@
 //! Its components are built with Leptos, whose fine-grained reactivity edits the DOM nodes a change touches and nothing else, so a streaming reply updates one text node per piece.
 
 mod client;
+mod copies;
 mod ui;
 
 #[cfg(target_arch = "wasm32")]
@@ -11,7 +12,8 @@ mod socket;
 #[cfg(target_arch = "wasm32")]
 mod storage;
 
-pub use client::{CLIENT, Client, Sources, Storage};
+pub use client::{CLIENT, Client, Sources};
+pub use copies::Storage;
 pub use ui::{App, SessionView};
 
 /// Mounts the UI on the page and connects it to the server it was loaded from.

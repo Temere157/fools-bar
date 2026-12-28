@@ -1,6 +1,8 @@
 //! A client's copies of the documents it has open, kept in sync with the server's.
 //!
 //! The replica does no I/O: the client feeds it the messages it receives and sends the ones it queues, so the TUI and the web UI share it over their different transports.
+//!
+//! It queues nothing on a connection until the server's hello shows it's the server the copies came from, so copies never reach a server they don't belong to, such as one whose state was wiped.
 
 use std::collections::BTreeMap;
 
@@ -8,14 +10,18 @@ use automerge::sync::{self, SyncDoc};
 use automerge::transaction::Transaction;
 use automerge::{Automerge, AutomergeError};
 
-use crate::DocId;
 use crate::schema::new_doc;
-use crate::wire::{ClientMessage, ServerMessage};
+use crate::wire::{ClientMessage, Hello, Incompatible, ServerMessage};
+use crate::{DocId, ServerId};
 
 #[derive(Default)]
 pub struct Replica {
     docs: BTreeMap<DocId, Doc>,
     outbox: Vec<ClientMessage>,
+    /// The server the copies came from, once one has greeted a connection or the client said whose copies it restored.
+    server: Option<ServerId>,
+    /// Whether the server has greeted the current connection, so the replica can send it the copies.
+    greeted: bool,
 }
 
 struct Doc {
@@ -23,6 +29,8 @@ struct Doc {
     sync: sync::State,
     /// Whether anything has come from the server for it since it was opened or the connection was last reset.
     heard_from_server: bool,
+    /// Whether anything has come from the server for it since it was opened, on any connection.
+    ever_heard_from_server: bool,
     /// Whether the copy is whole without anything from the server: restored from one saved earlier, or created here.
     whole: bool,
 }
@@ -33,11 +41,47 @@ pub enum ReceiveError {
     Decode(#[from] sync::ReadMessageError),
     #[error("couldn't apply sync message: {0}")]
     Apply(#[from] AutomergeError),
+    #[error(transparent)]
+    Incompatible(#[from] Incompatible),
+    #[error("the server sent sync before its hello")]
+    NotGreeted,
+    #[error("the server sent a second hello")]
+    GreetedTwice,
+}
+
+/// What a message from the server came to.
+#[derive(Debug)]
+pub enum Received {
+    /// Sync for a document, named if it's still open.
+    Sync(Option<DocId>),
+    /// The server greeted the connection, and is the one the copies came from or the first the replica has reached, so the copies are syncing with it.
+    Greeted,
+    /// The server greeted the connection, and isn't the one the copies came from.
+    ///
+    /// The replica has dropped the copies and opened nothing in their place, so the client chooses what to open from this server.
+    /// The copies it had loaded are handed back, so a client keeping them, such as the web UI, can set them aside.
+    OtherServer {
+        previous: ServerId,
+        copies: Vec<(DocId, Automerge)>,
+    },
 }
 
 impl Replica {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A replica whose copies will come from `server`, so ones it restores aren't sent to any other.
+    pub fn for_server(server: Option<ServerId>) -> Self {
+        Self {
+            server,
+            ..Self::default()
+        }
+    }
+
+    /// The server the copies came from, if the replica knows.
+    pub fn server(&self) -> Option<&ServerId> {
+        self.server.as_ref()
     }
 
     /// Starts syncing a document, doing nothing if it's already open.
@@ -94,16 +138,19 @@ impl Replica {
                 doc,
                 sync: sync::State::new(),
                 heard_from_server: false,
+                ever_heard_from_server: false,
                 whole,
             },
         );
-        self.outbox.push(ClientMessage::Open(id.clone()));
-        self.queue_sync(&id);
+        if self.greeted {
+            self.outbox.push(ClientMessage::Open(id.clone()));
+            self.queue_sync(&id);
+        }
     }
 
     /// Stops syncing a document and forgets the copy of it.
     pub fn close(&mut self, id: &DocId) {
-        if self.docs.remove(id).is_some() {
+        if self.docs.remove(id).is_some() && self.greeted {
             self.outbox.push(ClientMessage::Close(id.clone()));
         }
     }
@@ -137,31 +184,68 @@ impl Replica {
         result
     }
 
-    /// Applies a message from the server, returning the document it was for if it's open.
-    pub fn receive(&mut self, message: ServerMessage) -> Result<Option<DocId>, ReceiveError> {
-        let ServerMessage::Sync(id, bytes) = message;
-        let Some(doc) = self.docs.get_mut(&id) else {
-            // Sent before the server saw the close.
-            return Ok(None);
-        };
-        let message = sync::Message::decode(&bytes)?;
-        doc.doc.receive_sync_message(&mut doc.sync, message)?;
-        doc.heard_from_server = true;
-        self.queue_sync(&id);
-        Ok(Some(id))
+    /// Applies a message from the server.
+    ///
+    /// A server whose versions differ from this build's is refused, and the replica stays waiting for a hello, sending nothing.
+    pub fn receive(&mut self, message: ServerMessage) -> Result<Received, ReceiveError> {
+        match message {
+            ServerMessage::Hello(hello) => self.greet(hello),
+            ServerMessage::Sync(id, bytes) => {
+                if !self.greeted {
+                    return Err(ReceiveError::NotGreeted);
+                }
+                let Some(doc) = self.docs.get_mut(&id) else {
+                    // Sent before the server saw the close.
+                    return Ok(Received::Sync(None));
+                };
+                let message = sync::Message::decode(&bytes)?;
+                doc.doc.receive_sync_message(&mut doc.sync, message)?;
+                doc.heard_from_server = true;
+                doc.ever_heard_from_server = true;
+                self.queue_sync(&id);
+                Ok(Received::Sync(Some(id)))
+            }
+        }
     }
 
-    /// Starts sync over on a new connection, reopening every open document.
-    pub fn reset(&mut self) {
-        self.outbox.clear();
+    fn greet(&mut self, hello: Hello) -> Result<Received, ReceiveError> {
+        if self.greeted {
+            return Err(ReceiveError::GreetedTwice);
+        }
+        hello.check()?;
+        let received = match self.server.replace(hello.server.clone()) {
+            Some(previous) if previous != hello.server => {
+                let copies = std::mem::take(&mut self.docs)
+                    .into_iter()
+                    .filter(|(_, d)| d.whole || d.ever_heard_from_server)
+                    .map(|(id, d)| (id, d.doc))
+                    .collect();
+                Received::OtherServer { previous, copies }
+            }
+            _ => Received::Greeted,
+        };
+        self.greeted = true;
         let ids: Vec<DocId> = self.docs.keys().cloned().collect();
         for id in ids {
-            let doc = self.docs.get_mut(&id).expect("listed above");
-            doc.sync = sync::State::new();
-            doc.heard_from_server = false;
             self.outbox.push(ClientMessage::Open(id.clone()));
             self.queue_sync(&id);
         }
+        Ok(received)
+    }
+
+    /// Starts sync over on a new connection, waiting for the server's hello before reopening every open document.
+    pub fn reset(&mut self) {
+        self.outbox.clear();
+        self.greeted = false;
+        for doc in self.docs.values_mut() {
+            doc.sync = sync::State::new();
+            doc.heard_from_server = false;
+        }
+    }
+
+    /// Whether the server has greeted the current connection, and is the one the copies came from.
+    pub fn greeted(&self) -> bool {
+        self.greeted
     }
 
     /// The messages queued for the server since this was last called.
@@ -170,6 +254,9 @@ impl Replica {
     }
 
     fn queue_sync(&mut self, id: &DocId) {
+        if !self.greeted {
+            return;
+        }
         let doc = self.docs.get_mut(id).expect("document is open");
         if let Some(message) = doc.doc.generate_sync_message(&mut doc.sync) {
             self.outbox
