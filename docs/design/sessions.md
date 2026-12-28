@@ -76,9 +76,11 @@ The server records seeing the stop in the same change that finishes off what it 
 So it acts on any stop it hasn't yet seen, even one the user has written after, as a client that was offline can bring both at once, and a stop that arrived just before a crash is acted on at startup, from the document alone, as everything else is recovered.
 Finishing off looks at the whole session rather than just what comes before the stop, since a reply or result the server wrote as the stop arrived can be merged after it.
 
-Both clients take `/stop` as a [command](commands.md) making the same edit, and the web UI also shows a stop button beside the input while the session is running.
+Both clients take `/stop` as a [command](commands.md) making the same edit, the web UI also shows a stop button beside the input while the session is running, and the terminal client stops it on Ctrl+C.
 A server from before stops would take one for an empty message and answer it.
 The schema version isn't raised for that, as it's written into every document's first change, which has to be the same on every replica; the web UI is always its server's own, so only a terminal client newer than its server can send one.
+
+Ctrl+C in the terminal client quits only when there's nothing to stop, and only if pressed twice in quick succession, so a press meant to stop a session that has just finished doesn't quit too.
 
 ## Reasoning
 

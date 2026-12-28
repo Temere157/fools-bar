@@ -13,4 +13,4 @@ expression: harness.screen()
 "┌message─────────────────────────────────────────┐"
 "│▏                                               │"
 "└────────────────────────────────────────────────┘"
-"connected · enter send · tab unfold · esc back    "
+"connected · enter send · ctrl+c stop · esc back   "

@@ -291,7 +291,7 @@ pub fn SessionView(
         }
         draft.with(|text| {
             let end = caret.get().map_or(text.len(), |c| c.min(text.len()));
-            commands::help(text.get(..end).unwrap_or(text))
+            commands::help(text.get(..end).unwrap_or(text), commands::Client::Web)
         })
     });
     let candidates = move || match help.get() {
@@ -351,7 +351,7 @@ pub fn SessionView(
         if text.trim().is_empty() {
             return;
         }
-        match commands::parse(&text) {
+        match commands::parse(&text, commands::Client::Web) {
             Draft::Message(message) => client.post(&id, message),
             Draft::Command(invocation) => client.run(&id, &invocation),
             Draft::Invalid(why) => {

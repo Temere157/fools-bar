@@ -423,7 +423,7 @@ async fn shows_repositories_with_links_to_their_patches() {
         "/repository https://github.com/b/fools-bar",
         "/repository ssh://example.invalid/c",
     ] {
-        let Draft::Command(invocation) = commands::parse(command) else {
+        let Draft::Command(invocation) = commands::parse(command, commands::Client::Web) else {
             panic!("{command} isn't a command");
         };
         harness.client.run(&id, &invocation);
@@ -451,7 +451,7 @@ async fn shows_repositories_with_links_to_their_patches() {
 fn explains_commands_as_they_are_typed() {
     let owner = Owner::new();
     let render_help = |draft: &str, error: Option<&str>| {
-        let help = commands::help(draft);
+        let help = commands::help(draft, commands::Client::Web);
         let error = error.map(str::to_owned);
         render(&owner, move || {
             let pick = Callback::new(|_: &'static Command| {});
@@ -464,12 +464,15 @@ fn explains_commands_as_they_are_typed() {
         "command_usage",
         render_help("/repository https://example.com/a", None)
     );
-    let Draft::Invalid(why) = commands::parse("/repository ") else {
+    let Draft::Invalid(why) = commands::parse("/repository ", commands::Client::Web) else {
         panic!("/repository with no URL was taken");
     };
     insta::assert_snapshot!("command_error", render_help("/repository ", Some(&why)));
     assert_eq!(render_help("hello", None), render_help("//etc", None));
-    assert!(matches!(commands::help("/nope "), Some(Help::Error(_))));
+    assert!(matches!(
+        commands::help("/nope ", commands::Client::Web),
+        Some(Help::Error(_))
+    ));
 }
 
 #[tokio::test(start_paused = true)]
