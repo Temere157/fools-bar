@@ -31,8 +31,14 @@
   };
 
   nixConfig = {
-    extra-substituters = [ "https://lynk.cachix.org" ];
-    extra-trusted-public-keys = [ "lynk.cachix.org-1:V3B7U9dBI5tqI+ort0xxOpa7kfxQK+g1t3r7VxYLrh8=" ];
+    extra-substituters = [
+      "https://fools-bar.cachix.org"
+      "https://lynk.cachix.org"
+    ];
+    extra-trusted-public-keys = [
+      "fools-bar.cachix.org-1:I/8lZC7UNwMB8XOpAekkCt1TnZZ6AN1kLf7t28obGsw="
+      "lynk.cachix.org-1:V3B7U9dBI5tqI+ort0xxOpa7kfxQK+g1t3r7VxYLrh8="
+    ];
   };
 
   outputs =
