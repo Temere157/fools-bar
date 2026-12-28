@@ -5,6 +5,7 @@
 //! Under a reply that's no longer being written goes a dim line summing up its metadata.
 //! Agents are labelled by their template's display name, if it has one, from the catalogue the server keeps.
 //! A new session is given the agent picked from the catalogue below its title.
+//! A draft starting with `/` is a command, with the commands it could be, or the arguments of the one it is, listed above the input as it's typed.
 //!
 //! [`App`] holds what's on screen and the client's copies of the documents, and does no I/O, so tests drive it with keys and render it to text; [`run`] connects it to the terminal and the server.
 
@@ -12,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crossterm::event::{Event, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use fools_bar_protocol::commands::{self, Draft, Help};
 use fools_bar_protocol::connection::{self, Connection};
 use fools_bar_protocol::replica::ReceiveError;
 use fools_bar_protocol::schema::{
@@ -78,6 +80,12 @@ pub struct App {
     pub replica: Replica,
     screen: Screen,
     input: String,
+    /// The command picked in the list of those the draft could be, by its place.
+    command: usize,
+    /// Whether the help for the draft's command is hidden, until the draft changes.
+    help_hidden: bool,
+    /// Why the draft couldn't be sent, until it changes.
+    error: Option<String>,
     /// Whether replies' reasoning and tool calls are shown in full, rather than folded.
     unfold: bool,
     connected: bool,
@@ -94,6 +102,9 @@ impl App {
             replica,
             screen: Screen::Sessions { selected: 0 },
             input: String::new(),
+            command: 0,
+            help_hidden: false,
+            error: None,
             unfold: false,
             connected: false,
             quit: false,
@@ -211,38 +222,103 @@ impl App {
                 }
                 _ => edit(&mut self.input, key),
             },
-            Screen::Session { id } => match key.code {
-                KeyCode::Esc => {
-                    let doc = DocId::Session(id.clone());
-                    let selected = index.sessions.iter().position(|e| &e.id == id).unwrap_or(0);
-                    self.replica.close(&doc);
-                    self.input.clear();
-                    self.screen = Screen::Sessions { selected };
-                }
-                KeyCode::Tab => self.unfold = !self.unfold,
-                KeyCode::Enter if !self.input.trim().is_empty() => {
-                    let text = std::mem::take(&mut self.input);
-                    let now = (self.sources.now_ms)();
-                    if let Some((url, branch)) = schema::repository_command(&text) {
-                        self.replica.change(&DocId::Session(id.clone()), |tx| {
-                            schema::add_repository_at(tx, url, branch);
-                        });
-                        return;
+            Screen::Session { id } => {
+                let id = id.clone();
+                let help = self.help();
+                let names = match &help {
+                    Some(Help::Names(names)) => names.as_slice(),
+                    _ => &[],
+                };
+                match key.code {
+                    KeyCode::Esc if help.is_some() || self.error.is_some() => {
+                        self.help_hidden = true;
+                        self.error = None;
                     }
-                    self.replica.change(&DocId::Session(id.clone()), |tx| {
-                        let message = schema::new_message_id();
-                        schema::push_message(
-                            tx,
-                            &message,
-                            &Author::User,
-                            &text,
-                            MessageStatus::Complete,
-                            now,
-                        );
-                        schema::set_client(tx, &message, CLIENT, None);
-                    });
+                    KeyCode::Esc => {
+                        let doc = DocId::Session(id.clone());
+                        let selected = index.sessions.iter().position(|e| e.id == id).unwrap_or(0);
+                        self.replica.close(&doc);
+                        self.clear_input();
+                        self.screen = Screen::Sessions { selected };
+                    }
+                    KeyCode::Up if !names.is_empty() => {
+                        self.command = self.command.saturating_sub(1)
+                    }
+                    KeyCode::Down if !names.is_empty() => {
+                        self.command = (self.command + 1).min(names.len() - 1);
+                    }
+                    KeyCode::Tab if is_command(&self.input) => {
+                        if let Some(command) = names.get(self.command) {
+                            let completed = commands::complete(command);
+                            self.clear_input();
+                            self.input = completed;
+                        }
+                    }
+                    KeyCode::Tab => self.unfold = !self.unfold,
+                    KeyCode::Enter if !self.input.trim().is_empty() => {
+                        let completion = names.get(self.command).map(|c| commands::complete(c));
+                        self.send(&id, completion);
+                    }
+                    _ => {
+                        edit(&mut self.input, key);
+                        self.command = 0;
+                        self.help_hidden = false;
+                        self.error = None;
+                    }
                 }
-                _ => edit(&mut self.input, key),
+            }
+        }
+    }
+
+    fn clear_input(&mut self) {
+        self.input.clear();
+        self.command = 0;
+        self.help_hidden = false;
+        self.error = None;
+    }
+
+    /// What to show of the commands for the draft, if it's a command and the help isn't hidden; the cursor is always at the end of the draft.
+    fn help(&self) -> Option<Help> {
+        if self.help_hidden {
+            return None;
+        }
+        commands::help(&self.input)
+    }
+
+    /// Posts the draft, or runs it if it's a command; one still being named is completed to `completion` instead, and one that can't be run is kept, with why.
+    fn send(&mut self, id: &SessionId, completion: Option<String>) {
+        let doc = DocId::Session(id.clone());
+        match commands::parse(&self.input) {
+            Draft::Message(text) => {
+                let text = text.to_owned();
+                let now = (self.sources.now_ms)();
+                self.replica.change(&doc, |tx| {
+                    let message = schema::new_message_id();
+                    schema::push_message(
+                        tx,
+                        &message,
+                        &Author::User,
+                        &text,
+                        MessageStatus::Complete,
+                        now,
+                    );
+                    schema::set_client(tx, &message, CLIENT, None);
+                });
+                self.clear_input();
+            }
+            Draft::Command(invocation) => {
+                self.replica.change(&doc, |tx| invocation.run(tx));
+                self.clear_input();
+            }
+            Draft::Invalid(error) => match completion {
+                Some(completed) => {
+                    self.clear_input();
+                    self.input = completed;
+                }
+                None => {
+                    self.help_hidden = false;
+                    self.error = Some(error);
+                }
             },
         }
     }
@@ -253,8 +329,18 @@ impl App {
             Screen::NewSession { .. } => Some("title"),
             Screen::Session { .. } => Some("message"),
         };
-        let [main, input, status] = Layout::vertical([
+        let help = match &self.screen {
+            Screen::Session { .. } => self.help_lines(),
+            _ => Vec::new(),
+        };
+        let help_height = if help.is_empty() {
+            0
+        } else {
+            help.len() as u16 + 2
+        };
+        let [main, help_area, input, status] = Layout::vertical([
             Constraint::Fill(1),
+            Constraint::Length(help_height),
             Constraint::Length(if input_title.is_some() { 3 } else { 0 }),
             Constraint::Length(1),
         ])
@@ -263,7 +349,12 @@ impl App {
         let hints = match &self.screen {
             Screen::Sessions { .. } => "enter open · n new · q quit",
             Screen::NewSession { .. } => "enter create · ↑↓ agent · esc cancel",
-            Screen::Session { .. } => "enter send · tab unfold · esc back",
+            Screen::Session { .. } => match self.help() {
+                _ if self.error.is_some() => "esc hide",
+                Some(Help::Names(_)) => "tab complete · ↑↓ command · esc hide",
+                Some(_) => "enter run · esc hide",
+                None => "enter send · tab unfold · esc back",
+            },
         };
         let connection = if self.connected {
             Span::raw("connected")
@@ -274,6 +365,13 @@ impl App {
             Line::from(vec![connection, Span::raw(" · "), Span::raw(hints).dim()]),
             status,
         );
+
+        if !help.is_empty() {
+            frame.render_widget(
+                Paragraph::new(help).block(Block::bordered().title("command")),
+                help_area,
+            );
+        }
 
         if let Some(title) = input_title {
             frame.render_widget(
@@ -482,6 +580,58 @@ fn styled_span(span: styled::Span) -> Span<'static> {
         style
     };
     Span::styled(span.text, style)
+}
+
+impl App {
+    /// The lines that explain the draft's command, or why it can't be sent; none for a message.
+    fn help_lines(&self) -> Vec<Line<'static>> {
+        let mut lines = match self.help() {
+            None => Vec::new(),
+            Some(Help::Error(error)) => vec![Line::from(error).red()],
+            Some(Help::Names(names)) => names
+                .iter()
+                .enumerate()
+                .map(|(i, command)| {
+                    let marker = if i == self.command { "> " } else { "  " };
+                    let usage = Span::raw(format!("{marker}{}", command.usage()));
+                    let usage = if i == self.command {
+                        usage.bold()
+                    } else {
+                        usage
+                    };
+                    Line::from(vec![
+                        usage,
+                        Span::raw(format!("  {}", command.summary)).dim(),
+                    ])
+                })
+                .collect(),
+            Some(Help::Usage { command, argument }) => {
+                let mut usage = vec![Span::raw(format!("/{}", command.name))];
+                for (i, arg) in command.arguments.iter().enumerate() {
+                    usage.push(Span::raw(" "));
+                    let placeholder = Span::raw(arg.placeholder());
+                    usage.push(if i == argument {
+                        placeholder.bold().underlined()
+                    } else {
+                        placeholder.dim()
+                    });
+                }
+                let arg = &command.arguments[argument];
+                vec![
+                    Line::from(usage),
+                    Line::from(format!("{}: {}", arg.name, arg.description)).dim(),
+                ]
+            }
+        };
+        lines.extend(self.error.clone().map(|error| Line::from(error).red()));
+        lines
+    }
+}
+
+/// Whether the draft is a command rather than a message, even one that can't be run.
+fn is_command(input: &str) -> bool {
+    let input = input.trim_start();
+    input.starts_with('/') && !input.starts_with("//")
 }
 
 fn edit(input: &mut String, key: KeyEvent) {

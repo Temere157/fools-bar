@@ -8,6 +8,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::Duration;
 
+use fools_bar_protocol::commands::{self, Command, Draft, Help};
 use fools_bar_protocol::connection::Connection;
 use fools_bar_protocol::schema::{
     self, Author, Catalogue, Index, Instance, MessageStatus, Session, SessionStatus,
@@ -15,7 +16,7 @@ use fools_bar_protocol::schema::{
 use fools_bar_protocol::wire::{Hello, Incompatible, ServerMessage};
 use fools_bar_protocol::{DocId, Replica, ServerId, SessionId};
 use fools_bar_server::{Clock, Config, Echo, Listener, Providers, SandboxConfig};
-use fools_bar_web::{App, CLIENT, Client, SessionView, Sources, Storage};
+use fools_bar_web::{App, CLIENT, Client, CommandHelp, SessionView, Sources, Storage};
 use leptos::prelude::*;
 use tokio_util::sync::CancellationToken;
 
@@ -357,15 +358,16 @@ async fn shows_repositories_with_links_to_their_patches() {
     harness.flush().await;
     let doc = DocId::Session(id.clone());
     harness.pump_until(|r| r.loaded(&doc).then_some(())).await;
-    harness
-        .client
-        .add_repository(&id, "https://github.com/a/fools-bar.git", Some("dev"));
-    harness
-        .client
-        .add_repository(&id, "https://github.com/b/fools-bar", None);
-    harness
-        .client
-        .add_repository(&id, "ssh://example.invalid/c", None);
+    for command in [
+        "/repository https://github.com/a/fools-bar.git dev",
+        "/repository https://github.com/b/fools-bar",
+        "/repository ssh://example.invalid/c",
+    ] {
+        let Draft::Command(invocation) = commands::parse(command) else {
+            panic!("{command} isn't a command");
+        };
+        harness.client.run(&id, &invocation);
+    }
     // What became of each is written by the server, once a command clones them in.
     harness.client.update(|r| {
         r.change(&doc, |tx| {
@@ -383,6 +385,31 @@ async fn shows_repositories_with_links_to_their_patches() {
         harness.render(move || view! { <SessionView id=view_id/> }.into_any())
     );
     shutdown.cancel();
+}
+
+#[test]
+fn explains_commands_as_they_are_typed() {
+    let owner = Owner::new();
+    let render_help = |draft: &str, error: Option<&str>| {
+        let help = commands::help(draft);
+        let error = error.map(str::to_owned);
+        render(&owner, move || {
+            let pick = Callback::new(|_: &'static Command| {});
+            view! { <CommandHelp help=Signal::stored(help) picked=Signal::stored(0) error=Signal::stored(error) pick/> }
+                .into_any()
+        })
+    };
+    insta::assert_snapshot!("command_names", render_help("/", None));
+    insta::assert_snapshot!(
+        "command_usage",
+        render_help("/repository https://example.com/a", None)
+    );
+    let Draft::Invalid(why) = commands::parse("/repository ") else {
+        panic!("/repository with no URL was taken");
+    };
+    insta::assert_snapshot!("command_error", render_help("/repository ", Some(&why)));
+    assert_eq!(render_help("hello", None), render_help("//etc", None));
+    assert!(matches!(commands::help("/nope "), Some(Help::Error(_))));
 }
 
 #[tokio::test(start_paused = true)]
@@ -442,7 +469,7 @@ async fn shows_a_tool_call_with_its_result() {
     harness
         .pump_until(|r| r.loaded(&DocId::Session(id.clone())).then_some(()))
         .await;
-    harness.client.post(&id, "/call list_sessions");
+    harness.client.post(&id, "!call list_sessions");
     harness.flush().await;
     harness
         .pump_until(|r| {
@@ -755,7 +782,7 @@ async fn shows_a_shell_command_with_its_output() {
         .await;
     harness.client.post(
         &id,
-        r#"/call shell {"command": "printf 'one\\ntwo\\n'; exit 1"}"#,
+        r#"!call shell {"command": "printf 'one\\ntwo\\n'; exit 1"}"#,
     );
     harness.flush().await;
     harness

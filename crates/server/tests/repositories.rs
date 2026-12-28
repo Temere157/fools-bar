@@ -102,7 +102,7 @@ fn start_with(dir: &Path, commits: Commits) -> TestServer {
 /// Has the agent run `command` with `shell`, returning what it was handed of the result.
 async fn shell(client: &mut Client, session: &SessionId, command: &str) -> String {
     let before = client.session(session).messages.len();
-    let call = format!("/call shell {}", json!({ "command": command }));
+    let call = format!("!call shell {}", json!({ "command": command }));
     client.post(session, &format!("m{before}"), &call).await;
     let s: Session = client
         .wait_session(session, |s| {

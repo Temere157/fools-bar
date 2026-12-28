@@ -1,0 +1,358 @@
+//! The commands the user can type in place of a message, which both clients run and explain from the same definitions.
+//!
+//! A draft starting with `/` is a command, and is never posted: [`parse`] says what it does, or why it can't be run.
+//! A message that has to start with `/` is typed with `//`, and posted with one `/` removed.
+//! [`help`] says what to show while a draft is typed, from the same parsing, so the help and what running it does always agree.
+
+use automerge::transaction::Transaction;
+
+use crate::schema;
+
+/// A command the user can type, as `/` followed by its name and arguments.
+pub struct Command {
+    pub name: &'static str,
+    pub arguments: &'static [Argument],
+    /// What the command does, in one line.
+    pub summary: &'static str,
+    run: fn(&mut Transaction<'_>, &[&str]),
+}
+
+/// One of a command's arguments.
+pub struct Argument {
+    pub name: &'static str,
+    pub optional: bool,
+    pub kind: Kind,
+    /// What the argument is for, in one line.
+    pub description: &'static str,
+}
+
+/// How much of the draft an argument takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// A single word, ending at whitespace.
+    Word,
+    /// The rest of the line, for an argument that is prose; only ever the last argument.
+    Rest,
+}
+
+/// Every command, in the order they're listed.
+pub const COMMANDS: &[Command] = &[Command {
+    name: "repository",
+    arguments: &[
+        Argument {
+            name: "url",
+            optional: false,
+            kind: Kind::Word,
+            description: "where to clone the repository from",
+        },
+        Argument {
+            name: "branch",
+            optional: true,
+            kind: Kind::Word,
+            description: "the branch to start from, by default the repository's default branch",
+        },
+    ],
+    summary: "add a repository for the next command to clone into the sandbox",
+    run: |tx, args| schema::add_repository_at(tx, args[0], args.get(1).copied()),
+}];
+
+impl Command {
+    /// The command with this name, if there is one.
+    pub fn named(name: &str) -> Option<&'static Command> {
+        COMMANDS.iter().find(|c| c.name == name)
+    }
+
+    /// How the command is typed, such as `/repository <url> [branch]`.
+    pub fn usage(&self) -> String {
+        let mut usage = format!("/{}", self.name);
+        for argument in self.arguments {
+            usage.push(' ');
+            usage.push_str(&argument.placeholder());
+        }
+        usage
+    }
+
+    fn required(&self) -> usize {
+        self.arguments.iter().filter(|a| !a.optional).count()
+    }
+
+    fn takes_rest(&self) -> bool {
+        self.arguments.last().is_some_and(|a| a.kind == Kind::Rest)
+    }
+}
+
+impl Argument {
+    /// The argument as it's shown in a command's usage: `<name>`, or `[name]` if it's optional, with `…` after one taking the rest of the line.
+    pub fn placeholder(&self) -> String {
+        let rest = if self.kind == Kind::Rest { "…" } else { "" };
+        if self.optional {
+            format!("[{}{rest}]", self.name)
+        } else {
+            format!("<{}{rest}>", self.name)
+        }
+    }
+}
+
+/// What a draft is, once the user asks for it to be sent.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Draft<'a> {
+    /// A message to post, with any escaping `/` removed.
+    Message(&'a str),
+    /// A command to run.
+    Command(Invocation<'a>),
+    /// Something that looks like a command but can't be run, and why.
+    Invalid(String),
+}
+
+/// A command with the arguments it was typed with.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Invocation<'a> {
+    pub command: &'static Command,
+    pub arguments: Vec<&'a str>,
+}
+
+impl std::fmt::Debug for Command {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "/{}", self.name)
+    }
+}
+
+impl PartialEq for Command {
+    fn eq(&self, other: &Self) -> bool {
+        self.name == other.name
+    }
+}
+
+impl Eq for Command {}
+
+impl Invocation<'_> {
+    /// Makes the command's edit to the session's document.
+    pub fn run(&self, tx: &mut Transaction<'_>) {
+        (self.command.run)(tx, &self.arguments);
+    }
+}
+
+/// Says what a draft is: a message to post, a command to run, or a command that can't be.
+pub fn parse(text: &str) -> Draft<'_> {
+    let trimmed = text.trim_start();
+    if let Some(message) = trimmed.strip_prefix("//") {
+        return Draft::Message(&trimmed[trimmed.len() - message.len() - 1..]);
+    }
+    let Some(rest) = trimmed.strip_prefix('/') else {
+        return Draft::Message(text);
+    };
+    let (name, rest) = split_word(rest);
+    let Some(command) = Command::named(name) else {
+        return Draft::Invalid(unknown(name));
+    };
+    let arguments = split_arguments(command, rest);
+    if arguments.len() < command.required() {
+        let missing = &command.arguments[arguments.len()];
+        return Draft::Invalid(format!("/{} needs {}", command.name, missing.placeholder()));
+    }
+    if arguments.len() > command.arguments.len() {
+        return Draft::Invalid(too_many(command));
+    }
+    Draft::Command(Invocation { command, arguments })
+}
+
+/// What to show while a draft is being typed, given the text before the cursor; nothing for a draft that isn't a command.
+pub fn help(before_cursor: &str) -> Option<Help> {
+    let trimmed = before_cursor.trim_start();
+    if trimmed.starts_with("//") {
+        return None;
+    }
+    let rest = trimmed.strip_prefix('/')?;
+    let Some((name, rest)) = rest.split_once(char::is_whitespace) else {
+        let matching: Vec<_> = COMMANDS
+            .iter()
+            .filter(|c| c.name.starts_with(rest))
+            .collect();
+        return Some(if matching.is_empty() {
+            Help::Error(format!("no command starts with /{rest}"))
+        } else {
+            Help::Names(matching)
+        });
+    };
+    let Some(command) = Command::named(name) else {
+        return Some(Help::Error(unknown(name)));
+    };
+    // The cursor is in the last argument begun, or in a new one after whitespace.
+    let mut index = split_arguments(command, rest).len();
+    if !rest.is_empty() && !rest.ends_with(char::is_whitespace) {
+        index -= 1;
+    }
+    if command.takes_rest() {
+        index = index.min(command.arguments.len() - 1);
+    }
+    if index >= command.arguments.len() {
+        return Some(Help::Error(too_many(command)));
+    }
+    Some(Help::Usage {
+        command,
+        argument: index,
+    })
+}
+
+/// What to show of the commands while a draft is typed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Help {
+    /// The commands whose names start with what's typed of the name.
+    Names(Vec<&'static Command>),
+    /// The command whose arguments are being typed, and the argument the cursor is in, by its place.
+    Usage {
+        command: &'static Command,
+        argument: usize,
+    },
+    /// Why what's typed can't be a command.
+    Error(String),
+}
+
+/// The draft once the name of `command` is completed: the name after `/`, and a space to start its arguments.
+pub fn complete(command: &Command) -> String {
+    format!("/{} ", command.name)
+}
+
+fn too_many(command: &Command) -> String {
+    format!("too many arguments: {}", command.usage())
+}
+
+fn unknown(name: &str) -> String {
+    if name.is_empty() {
+        "type a command after /, or // to start a message with /".to_owned()
+    } else {
+        format!("no command /{name}; type // to start a message with /")
+    }
+}
+
+/// Splits off the word at the start of `text`, returning it and what follows.
+fn split_word(text: &str) -> (&str, &str) {
+    text.split_once(char::is_whitespace).unwrap_or((text, ""))
+}
+
+/// The arguments typed after a command's name, the last taking the rest of the line if it's of that kind.
+fn split_arguments<'a>(command: &Command, mut rest: &'a str) -> Vec<&'a str> {
+    let mut arguments = Vec::new();
+    loop {
+        rest = rest.trim_start();
+        if rest.is_empty() {
+            return arguments;
+        }
+        let kind = command.arguments.get(arguments.len()).map(|a| a.kind);
+        if kind == Some(Kind::Rest) {
+            arguments.push(rest.trim_end());
+            return arguments;
+        }
+        let (word, tail) = split_word(rest);
+        arguments.push(word);
+        rest = tail;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn repository() -> &'static Command {
+        Command::named("repository").unwrap()
+    }
+
+    #[test]
+    fn usage_is_built_from_the_arguments() {
+        assert_eq!(repository().usage(), "/repository <url> [branch]");
+    }
+
+    #[test]
+    fn plain_text_is_a_message() {
+        assert_eq!(parse("hello /there"), Draft::Message("hello /there"));
+    }
+
+    #[test]
+    fn a_double_slash_posts_one_slash() {
+        assert_eq!(parse("//etc/hosts"), Draft::Message("/etc/hosts"));
+        assert_eq!(parse("  //x"), Draft::Message("/x"));
+    }
+
+    #[test]
+    fn parses_a_command_and_its_arguments() {
+        assert_eq!(
+            parse("/repository https://example.com/a  dev "),
+            Draft::Command(Invocation {
+                command: repository(),
+                arguments: vec!["https://example.com/a", "dev"],
+            })
+        );
+        assert_eq!(
+            parse("/repository https://example.com/a"),
+            Draft::Command(Invocation {
+                command: repository(),
+                arguments: vec!["https://example.com/a"],
+            })
+        );
+    }
+
+    #[test]
+    fn refuses_what_isnt_a_command() {
+        assert_eq!(
+            parse("/repo x"),
+            Draft::Invalid("no command /repo; type // to start a message with /".to_owned())
+        );
+        assert_eq!(
+            parse("/"),
+            Draft::Invalid("type a command after /, or // to start a message with /".to_owned())
+        );
+        assert_eq!(
+            parse("/repository"),
+            Draft::Invalid("/repository needs <url>".to_owned())
+        );
+        assert_eq!(
+            parse("/repository a b c"),
+            Draft::Invalid("too many arguments: /repository <url> [branch]".to_owned())
+        );
+    }
+
+    #[test]
+    fn helps_with_the_name_then_each_argument() {
+        assert_eq!(help("hello"), None);
+        assert_eq!(help("//x"), None);
+        assert_eq!(help("/"), Some(Help::Names(COMMANDS.iter().collect())));
+        assert_eq!(help("/rep"), Some(Help::Names(vec![repository()])));
+        assert_eq!(
+            help("/x"),
+            Some(Help::Error("no command starts with /x".to_owned()))
+        );
+        let usage = |argument| {
+            Some(Help::Usage {
+                command: repository(),
+                argument,
+            })
+        };
+        assert_eq!(help("/repository "), usage(0));
+        assert_eq!(help("/repository http"), usage(0));
+        assert_eq!(help("/repository http "), usage(1));
+        assert_eq!(help("/repository http de"), usage(1));
+        assert_eq!(
+            help("/repository http dev "),
+            Some(Help::Error(
+                "too many arguments: /repository <url> [branch]".to_owned()
+            ))
+        );
+    }
+
+    #[test]
+    fn an_argument_can_take_the_rest_of_the_line() {
+        static REST: Command = Command {
+            name: "title",
+            arguments: &[Argument {
+                name: "title",
+                optional: false,
+                kind: Kind::Rest,
+                description: "",
+            }],
+            summary: "",
+            run: |_, _| {},
+        };
+        assert_eq!(REST.usage(), "/title <title…>");
+        assert_eq!(split_arguments(&REST, "  a b  c "), vec!["a b  c"]);
+    }
+}

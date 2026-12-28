@@ -1,8 +1,9 @@
 //! The components.
 
 use fools_bar_protocol::SessionId;
+use fools_bar_protocol::commands::{self, Command, Draft, Help};
 use fools_bar_protocol::schema::{
-    self, Author, DEFAULT_AGENT, MessageStatus, Metadata, Names, Session, SessionStatus,
+    Author, DEFAULT_AGENT, MessageStatus, Metadata, Names, Session, SessionStatus,
 };
 use fools_bar_tools::State;
 use fools_bar_tools::styled::Line;
@@ -208,16 +209,98 @@ pub fn SessionView(
 
     let id_for_links = id.clone();
     let draft = RwSignal::new(String::new());
+    // Where the cursor is in the draft, in bytes, or none for its end.
+    let caret = RwSignal::new(None::<usize>);
+    // The command picked in the list of those the draft could be, by its place.
+    let picked = RwSignal::new(0usize);
+    // Whether the help is hidden, until the draft changes.
+    let hidden = RwSignal::new(false);
+    // Why the draft couldn't be sent, until it changes.
+    let error = RwSignal::new(None::<String>);
+    let help = Memo::new(move |_| {
+        if hidden.get() {
+            return None;
+        }
+        draft.with(|text| {
+            let end = caret.get().map_or(text.len(), |c| c.min(text.len()));
+            commands::help(text.get(..end).unwrap_or(text))
+        })
+    });
+    let candidates = move || match help.get() {
+        Some(Help::Names(names)) => names,
+        _ => Vec::new(),
+    };
+    let input = NodeRef::<leptos::html::Input>::new();
+    let track_caret = move || {
+        let position = input
+            .get_untracked()
+            .and_then(|el| el.selection_start().ok().flatten());
+        caret.set(position.map(|p| draft.with_untracked(|text| byte_offset(text, p as usize))));
+    };
+    let complete = move |command: &'static Command| {
+        draft.set(commands::complete(command));
+        caret.set(None);
+        picked.set(0);
+        error.set(None);
+        if let Some(el) = input.get_untracked() {
+            let _ = el.focus();
+        }
+    };
+    let pick = Callback::new(complete);
+    let edited = move |_| {
+        track_caret();
+        picked.set(0);
+        hidden.set(false);
+        error.set(None);
+    };
+    let keydown = move |ev: leptos::ev::KeyboardEvent| {
+        let names = candidates();
+        match ev.key().as_str() {
+            "ArrowUp" if !names.is_empty() => {
+                ev.prevent_default();
+                picked.update(|p| *p = p.saturating_sub(1));
+            }
+            "ArrowDown" if !names.is_empty() => {
+                ev.prevent_default();
+                picked.update(|p| *p = (*p + 1).min(names.len() - 1));
+            }
+            "Tab" => {
+                if let Some(&command) = names.get(picked.get_untracked()) {
+                    ev.prevent_default();
+                    complete(command);
+                }
+            }
+            "Escape" => {
+                hidden.set(true);
+                error.set(None);
+            }
+            _ => {}
+        }
+    };
     let post = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
         let text = draft.get_untracked();
-        if let Some((url, branch)) = schema::repository_command(&text) {
-            client.add_repository(&id, url, branch);
-            draft.set(String::new());
-        } else if !text.trim().is_empty() {
-            client.post(&id, &text);
-            draft.set(String::new());
+        if text.trim().is_empty() {
+            return;
         }
+        match commands::parse(&text) {
+            Draft::Message(message) => client.post(&id, message),
+            Draft::Command(invocation) => client.run(&id, &invocation),
+            Draft::Invalid(why) => {
+                // Completing replaces the whole draft, so only a draft that is just a name is completed.
+                let only_name = !text.trim().contains(char::is_whitespace);
+                match candidates().get(picked.get_untracked()) {
+                    Some(&command) if only_name => complete(command),
+                    _ => {
+                        hidden.set(false);
+                        error.set(Some(why));
+                    }
+                }
+                return;
+            }
+        }
+        draft.set(String::new());
+        caret.set(None);
     };
 
     view! {
@@ -280,11 +363,108 @@ pub fn SessionView(
             // A message posted to a copy that isn't whole wouldn't show, nor be stored if the page closed before it was sent.
             <Show when=move || session.with(Option::is_some)>
                 <form class="post" on:submit=post.clone()>
-                    <input type="text" placeholder="Message" bind:value=draft/>
+                    <CommandHelp help=help picked error pick/>
+                    <input
+                        type="text"
+                        placeholder="Message"
+                        node_ref=input
+                        bind:value=draft
+                        role="combobox"
+                        aria-autocomplete="list"
+                        aria-controls="command-help"
+                        aria-expanded=move || if candidates().is_empty() { "false" } else { "true" }
+                        aria-activedescendant=move || {
+                            candidates().get(picked.get()).map(|c| format!("command-{}", c.name))
+                        }
+                        on:input=edited
+                        on:keydown=keydown
+                        on:keyup=move |_| track_caret()
+                        on:click=move |_| track_caret()
+                    />
                     <button type="submit">"Send"</button>
                 </form>
             </Show>
         </section>
+    }
+}
+
+/// The offset in bytes of the position `utf16` UTF-16 code units into `text`, as the browser counts a cursor's position.
+fn byte_offset(text: &str, utf16: usize) -> usize {
+    let mut units = 0;
+    for (offset, c) in text.char_indices() {
+        if units >= utf16 {
+            return offset;
+        }
+        units += c.len_utf16();
+    }
+    text.len()
+}
+
+/// What a draft's command is, while one is typed: the commands it could be, the argument being typed of the one it is, and why it can't be run.
+///
+/// Picking a command from the list, by tapping it, completes its name in the draft through `pick`.
+#[component]
+pub fn CommandHelp(
+    #[prop(into)] help: Signal<Option<Help>>,
+    #[prop(into)] picked: Signal<usize>,
+    #[prop(into)] error: Signal<Option<String>>,
+    pick: Callback<&'static Command>,
+) -> impl IntoView {
+    let body = move || match help.get() {
+        None => None,
+        Some(Help::Names(names)) => {
+            let items = names
+                .into_iter()
+                .enumerate()
+                .map(|(i, command)| {
+                    let selected = move || picked.get() == i;
+                    view! {
+                        <li
+                            id=format!("command-{}", command.name)
+                            role="option"
+                            aria-selected=move || if selected() { "true" } else { "false" }
+                            class:selected=selected
+                            // Keeps the input focused, so the keyboard stays up on a phone.
+                            on:mousedown=|ev| ev.prevent_default()
+                            on:click=move |_| pick.run(command)
+                        >
+                            <code>{command.usage()}</code>
+                            " "
+                            <span class="summary">{command.summary}</span>
+                        </li>
+                    }
+                })
+                .collect_view();
+            Some(view! { <ul id="command-help" role="listbox">{items}</ul> }.into_any())
+        }
+        Some(Help::Usage { command, argument }) => {
+            let arguments = command
+                .arguments
+                .iter()
+                .enumerate()
+                .map(|(i, arg)| {
+                    view! { " " <span class:current=i == argument>{arg.placeholder()}</span> }
+                })
+                .collect_view();
+            let current = &command.arguments[argument];
+            Some(
+                view! {
+                    <p class="usage"><code>{format!("/{}", command.name)}{arguments}</code></p>
+                    <p class="argument">{format!("{}: {}", current.name, current.description)}</p>
+                }
+                .into_any(),
+            )
+        }
+        Some(Help::Error(why)) => Some(view! { <p class="error">{why}</p> }.into_any()),
+    };
+    let shown = move || help.with(Option::is_some) || error.with(Option::is_some);
+    view! {
+        <Show when=shown>
+            <div class="command-help">
+                {body}
+                {move || error.get().map(|why| view! { <p class="error" role="alert">{why}</p> })}
+            </div>
+        </Show>
     }
 }
 
@@ -511,5 +691,18 @@ mod history {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn track(selected: RwSignal<Option<SessionId>>) -> Callback<()> {
         Callback::new(move |()| selected.set(None))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::byte_offset;
+
+    #[test]
+    fn counts_the_cursor_in_bytes() {
+        assert_eq!(byte_offset("/a ü b", 3), 3);
+        assert_eq!(byte_offset("/a ü b", 4), 5);
+        assert_eq!(byte_offset("😀x", 2), 4);
+        assert_eq!(byte_offset("ab", 9), 2);
     }
 }

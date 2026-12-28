@@ -6,6 +6,7 @@ use fools_bar_protocol::schema::{
 use std::collections::BTreeMap;
 
 use automerge::ChangeHash;
+use fools_bar_protocol::commands::Invocation;
 use fools_bar_protocol::replica::ReceiveError;
 use fools_bar_protocol::wire::{Incompatible, ServerMessage};
 use fools_bar_protocol::{DocId, Received, Replica, SessionId};
@@ -282,12 +283,10 @@ impl Client {
         id
     }
 
-    /// Adds the repository at `url` to the session, to start from `branch` or its default branch.
-    pub fn add_repository(&self, id: &SessionId, url: &str, branch: Option<&str>) {
+    /// Runs a command the user typed in the session.
+    pub fn run(&self, id: &SessionId, invocation: &Invocation<'_>) {
         self.update(|r| {
-            r.change(&DocId::Session(id.clone()), |tx| {
-                schema::add_repository_at(tx, url, branch);
-            });
+            r.change(&DocId::Session(id.clone()), |tx| invocation.run(tx));
         });
     }
 

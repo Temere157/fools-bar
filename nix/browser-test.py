@@ -11,6 +11,7 @@ import time
 from selenium import webdriver
 from selenium.webdriver.chrome.service import Service
 from selenium.webdriver.common.by import By
+from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support.ui import WebDriverWait
 
 ADDRESS = "127.0.0.1:18080"
@@ -67,6 +68,15 @@ try:
     find(".new-session input").send_keys("browser")
     find(".new-session button").click()
     wait.until(lambda _: text_of(".session h2") == "browser")
+
+    # A command's name is listed as it's typed, Tab completes it, and its arguments are explained.
+    find(".post input").send_keys("/rep")
+    wait.until(lambda _: (text_of(".command-help li.selected code") or "").startswith("/repository"))
+    find(".post input").send_keys(Keys.TAB)
+    wait.until(lambda _: find(".post input").get_attribute("value") == "/repository ")
+    wait.until(lambda _: text_of(".command-help .current") == "<url>")
+    find(".post input").send_keys(Keys.BACKSPACE * len("/repository "))
+    wait.until(lambda _: not driver.find_elements(By.CSS_SELECTOR, ".command-help"))
 
     find(".post input").send_keys("one two three four five six")
     find(".post button").click()

@@ -14,7 +14,7 @@ mod storage;
 
 pub use client::{CLIENT, Client, Sources};
 pub use copies::Storage;
-pub use ui::{App, SessionView};
+pub use ui::{App, CommandHelp, SessionView};
 
 /// Mounts the UI on the page and connects it to the server it was loaded from.
 #[cfg(target_arch = "wasm32")]
