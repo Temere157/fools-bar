@@ -179,7 +179,7 @@ These are left until the tools above work, but are why the design keeps room for
 - MCP servers as a source of tools, run inside the sandbox like any other program, with their tools given to templates under the server's prefix, such as `github__create_issue`.
   Their set of tools can change while they run, so the catalogue will need to follow it as it does the agents directory.
   They'd use the generic renderer, and MCP's annotation for an idempotent tool would mark them so.
-- Tools for sessions to talk, as [participants](participants.md#still-to-do) anticipates, built in since they write to other sessions' documents.
+- Tools for sessions to talk, as [messaging](messaging.md) plans, built in since they write to other sessions' documents.
 - The user approving calls before they run.
   The sandbox makes running calls unasked safe enough to begin with, but tools from MCP servers may act on services outside it.
   A tool, or a template's entry for it, would be marked as needing approval, its result would wait in the document marked as awaiting it, and clients would write the approval, as they write everything else the user decides.
