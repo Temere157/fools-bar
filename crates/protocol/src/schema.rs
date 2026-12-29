@@ -704,7 +704,7 @@ impl Export {
 
 /// Where the server serves the export `id` of `session` as a patch, relative to the server's root.
 pub fn export_patch_path(session: &SessionId, id: &str) -> String {
-    format!("sessions/{session}/exports/{id}.patch")
+    format!("api/sessions/{session}/exports/{id}.patch")
 }
 
 /// Records an export in the session, replacing any with the same id.
@@ -1475,7 +1475,7 @@ impl Repository {
 
     /// Where the server serves the patch of the branch checked out in the session's clone, relative to the server's root.
     pub fn patch_path(&self, session: &SessionId) -> String {
-        format!("sessions/{session}/repositories/{}.patch", self.name)
+        format!("api/sessions/{session}/repositories/{}.patch", self.name)
     }
 }
 
@@ -2294,7 +2294,7 @@ mod tests {
         assert_eq!(exports, [export("b", 1), export("a", 2)]);
         assert_eq!(
             exports[1].patch_path(&session),
-            format!("sessions/{session}/exports/a.patch")
+            format!("api/sessions/{session}/exports/a.patch")
         );
     }
 

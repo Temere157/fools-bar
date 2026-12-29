@@ -8,12 +8,16 @@ expression: "render(&owner, move ||\n{\n    view!\n    {\n        <App/><Session
 <h2>Sessions</h2>
 <ul class="sessions">
 <li class="">
+<a href="sessions/2Weux4NkYPA" title="Open session 2Weux4NkYPA">
 <span class="activity idle">
 </span>elsewhere<!>
+</a>
 </li>
 <li class="">
+<a href="sessions/1Ajszg3RAw2" title="Open session 1Ajszg3RAw2">
 <span class="activity idle">
 </span>trip<!>
+</a>
 </li>
 <!>
 </ul>

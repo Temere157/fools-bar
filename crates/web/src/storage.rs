@@ -1,6 +1,6 @@
 //! The browser's local storage, where the page keeps its copies of the documents.
 
-/// Local storage, under keys scoped to the page's path, so instances served under different paths of one origin keep apart.
+/// Local storage, under keys scoped to the UI's root, so instances served under different paths of one origin keep apart.
 pub struct LocalStorage {
     storage: web_sys::Storage,
     prefix: String,
@@ -11,12 +11,9 @@ impl LocalStorage {
     pub fn new() -> Option<Self> {
         let window = web_sys::window()?;
         let storage = window.local_storage().ok()??;
-        let path = window.location().pathname().ok()?;
-        // The page's directory, so it's the same whether the page is reached as itself or as the directory's index.
-        let dir = &path[..=path.rfind('/')?];
         Some(Self {
             storage,
-            prefix: format!("fools-bar:{dir}:"),
+            prefix: format!("fools-bar:{}:", root_path()?),
         })
     }
 }
@@ -70,13 +67,16 @@ pub fn set_details_shown(shown: bool) {
     }
 }
 
+/// The path of the UI's root, the same for the sessions and each session's page.
+fn root_path() -> Option<String> {
+    Some(crate::route::root()?.pathname())
+}
+
 /// The session storage key recording the server versions the page last reloaded for, so it reloads only once for them.
 ///
-/// It's scoped to the page's directory, as local storage is, so instances under different paths of one origin don't share it.
-fn reloaded_for_key(window: &web_sys::Window) -> Option<String> {
-    let path = window.location().pathname().ok()?;
-    let dir = &path[..=path.rfind('/')?];
-    Some(format!("fools-bar:{dir}:reloaded-for"))
+/// It's scoped to the UI's root, as local storage is, so instances under different paths of one origin don't share it.
+fn reloaded_for_key() -> Option<String> {
+    Some(format!("fools-bar:{}:reloaded-for", root_path()?))
 }
 
 /// Reloads the page for the server's bundle, unless it already reloaded for the same server versions.
@@ -86,10 +86,8 @@ pub fn reload(incompatible: &fools_bar_protocol::wire::Incompatible) -> bool {
     };
     let versions = format!("{}:{:?}", incompatible.protocol, incompatible.schema);
     // Without a way to remember having reloaded, reloading could go on forever.
-    let (Some(session), Some(key)) = (
-        window.session_storage().ok().flatten(),
-        reloaded_for_key(&window),
-    ) else {
+    let (Some(session), Some(key)) = (window.session_storage().ok().flatten(), reloaded_for_key())
+    else {
         return false;
     };
     if session.get_item(&key).ok().flatten().as_deref() == Some(versions.as_str()) {
@@ -103,10 +101,9 @@ pub fn talked_to_server() {
     let Some(window) = web_sys::window() else {
         return;
     };
-    if let (Some(session), Some(key)) = (
-        window.session_storage().ok().flatten(),
-        reloaded_for_key(&window),
-    ) {
+    if let (Some(session), Some(key)) =
+        (window.session_storage().ok().flatten(), reloaded_for_key())
+    {
         let _ = session.remove_item(&key);
     }
 }

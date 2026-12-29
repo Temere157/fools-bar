@@ -5,7 +5,16 @@
     <!-- Covering the whole screen lets the layout pad itself clear of a phone's notch and rounded corners. -->
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
     <title>fools-bar</title>
-    <!-- Paths are relative so the UI works behind a proxy that serves it under a path. -->
+    <!-- Paths are relative so the UI works behind a proxy that serves it under a path.
+         A session's page is this page again at `sessions/<id>` under the UI's root, so this makes them relative to the root rather than to wherever the page was opened, before anything below refers to one. -->
+    <script>
+      {
+        const base = document.createElement("base");
+        // The root is a directory, so it's the same whether the page was opened as itself or as the directory's index.
+        base.href = location.pathname.replace(/(^|\/)sessions\/[^/]+\/?$/, "$1").replace(/[^/]*$/, "");
+        document.head.append(base);
+      }
+    </script>
     <link rel="stylesheet" href="style.css">
     <!-- The small logo is drawn with less detail to stay legible at favicon sizes. -->
     <link rel="icon" href="logo-small.svg" type="image/svg+xml">

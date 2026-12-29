@@ -22,7 +22,7 @@ expression: "harness.render(move ||\n{\n    view!\n    { <SessionView id=view_id
 <h3>created by</h3>
 <ul class="links">
 <li>
-<span class="agent">default in</span> <a href="" title="Open session 1Ajszg3RAw2">lead</a>
+<span class="agent">default in</span> <a href="sessions/1Ajszg3RAw2" title="Open session 1Ajszg3RAw2">lead</a>
 </li>
 <!>
 </ul>
@@ -30,7 +30,7 @@ expression: "harness.render(move ||\n{\n    view!\n    { <SessionView id=view_id
 <ul class="links">
 <li>
 <!>
-<a href="" title="Open session 1fxWyhAfgj5">fork</a>
+<a href="sessions/1fxWyhAfgj5" title="Open session 1fxWyhAfgj5">fork</a>
 </li>
 <!>
 </ul>

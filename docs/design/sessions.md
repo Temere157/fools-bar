@@ -208,6 +208,7 @@ The server doesn't exit when idle.
 The terminal client connects to the user instance's socket if there is one, and otherwise to the system instance's.
 The web UI is reached through a reverse proxy, which forwards to the same socket and handles access control, as the [goals](goals.md) require.
 The server serves the web UI itself, and the page refers to everything by relative path, so a proxy can serve it under any path.
+Everything else the server serves, the sync WebSocket and the patches pulled out of sessions, is under one path, `api/`, so it can serve the UI's page at every other path, leaving the page free to give its views whatever paths suit them.
 
 ## The web UI
 
@@ -223,7 +224,9 @@ A model may have been led by something it read to write anything, so its Markdow
 Each change to a streaming reply renders its Markdown again whole, which is cheap at a reply's size, rather than editing only what changed.
 
 On a phone-sized screen it shows one pane at a time, the sessions until one is picked and then that session, since the two side by side leave neither room to read.
-Picking a session adds to the browser's history, so going back returns to the sessions, where it would otherwise leave the page or close the installed app.
+Each session has its own URL, the UI's root followed by `sessions/` and its id, and picking one adds it to the browser's history, so going back returns to what was shown before, where it would otherwise leave the page or close the installed app.
+Links to sessions are real links to those URLs, so the browser shows where they lead and can open them in a new tab, while a plain click shows the session in place.
+The page served at a session's URL is the same page, which first makes the UI's root the base of its relative paths, so its files and the server are found as from the root; the service worker likewise keeps one copy of the page for every path but the server's, so a session never opened at its own URL still opens there offline.
 A session's details, its agents, links and repositories, are in a sidebar down its right side rather than above its messages, so they don't push the conversation down as they grow.
 Its links are listed under a heading for each kind and direction, such as the session that created this one, naming each other session by its title alone.
 A button beside the title folds the sidebar away, and the page remembers which way it was left for every session, since whether it's wanted depends on the user and the screen more than on the session.
@@ -238,7 +241,7 @@ Until the server records receiving one of the user's messages, the message is sh
 Only documents the page holds whole are stored: one it opened but never heard from the server about would be stored empty, and taken for a whole one on the next visit.
 Local storage was chosen over IndexedDB for its synchronous API, which lets the page store its copies as it's being hidden or closed, when a phone may give it no later chance; its few megabytes are plenty for a person's sessions, and a copy that doesn't fit is skipped rather than evicting others of the same server.
 Its components are tested by rendering them to HTML in native tests, against a real server.
-A browser test also runs the built bundle in headless Chromium against the packaged server, and kills the server partway through a reply to check that the page reconnects and the reply finishes, then kills it again to check that the page reopens offline with the session it stored, and finally wipes its state before starting it again and pressing the button to try again, to check the page reconnects at once and doesn't bring the session back.
+A browser test also runs the built bundle in headless Chromium against the packaged server, and kills the server partway through a reply to check that the page reconnects and the reply finishes, reloads the page at the session's URL to check it opens there, then kills it again to check that the page reopens offline with the session it stored, and finally wipes its state before starting it again and pressing the button to try again, to check the page reconnects at once and doesn't bring the session back.
 
 ## Telling servers apart
 

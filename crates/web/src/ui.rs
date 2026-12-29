@@ -10,29 +10,41 @@ use fools_bar_tools::styled::Line;
 use leptos::prelude::*;
 
 use crate::markdown;
+use crate::route::{self, Route};
 use crate::{Client, Reconnect};
 
 #[component]
 pub fn App() -> impl IntoView {
-    let selected = RwSignal::new(None::<SessionId>);
-    let back = history::track(selected);
+    let route = Route::track();
+    let selected = route.selected();
     // A different server has none of the sessions this one had, so the picked one is gone.
     let client = expect_context::<Client>();
     Effect::watch(
         move || client.server_changes.get(),
-        move |_, _, _| back.run(()),
+        move |_, _, _| route.reset(),
         false,
     );
+    // Each entry in the browser's history is named for what it shows.
+    #[cfg(target_arch = "wasm32")]
+    Effect::new(move || {
+        let title = selected
+            .get()
+            .and_then(|id| client.index().get(&id).map(|e| e.title.clone()));
+        document().set_title(&match title {
+            Some(title) => format!("{title} · fools-bar"),
+            None => "fools-bar".to_owned(),
+        });
+    });
     view! {
         // On a narrow screen only one of the sessions and the session shows, so which depends on whether one is picked.
         <div class="app" class:picked=move || selected.with(Option::is_some)>
             <aside>
-                <Sessions selected/>
+                <Sessions route/>
                 <img class="logo" src="logo.svg" alt="fools-bar"/>
             </aside>
             <main>
                 {move || match selected.get() {
-                    Some(id) => view! { <SessionView id on_back=back on_open=Callback::new(move |id| selected.set(Some(id)))/> }.into_any(),
+                    Some(id) => view! { <SessionView id on_back=Callback::new(move |()| route.back()) on_open=Callback::new(move |id| route.open(id))/> }.into_any(),
                     None => view! { <p class="placeholder">"Pick a session or start one."</p> }.into_any(),
                 }}
             </main>
@@ -71,7 +83,8 @@ fn ConnectionStatus() -> impl IntoView {
 }
 
 #[component]
-fn Sessions(selected: RwSignal<Option<SessionId>>) -> impl IntoView {
+fn Sessions(route: Route) -> impl IntoView {
+    let selected = route.selected();
     let client = expect_context::<Client>();
     let index = Memo::new(move |_| client.index());
     let catalogue = Memo::new(move |_| client.catalogue());
@@ -87,7 +100,7 @@ fn Sessions(selected: RwSignal<Option<SessionId>>) -> impl IntoView {
         };
         let id = client.create_session(&text, &agent.get_untracked());
         title.set(String::new());
-        selected.set(Some(id));
+        route.open(id);
     };
     view! {
         <nav>
@@ -128,11 +141,13 @@ fn Sessions(selected: RwSignal<Option<SessionId>>) -> impl IntoView {
                                 class:selected=is_selected
                                 class:created=created
                                 style=created.then(|| format!("--depth: {depth}"))
-                                on:click=move |_| selected.set(Some(id.clone()))
                             >
-                                {move || status_marker(status(), unseen())}
-                                {move || entry.with(|e| e.as_ref().map(|e| e.title.clone()))}
-                                {move || links.with(|l| (!l.is_empty()).then(|| view! { " " <span class="links">{l.clone()}</span> }))}
+                                // A link like any other to a session, so it can be opened in a new tab too.
+                                {session_link(id.clone(), None, None, Some(Callback::new(move |id| route.open(id))), view! {
+                                    {move || status_marker(status(), unseen())}
+                                    {move || entry.with(|e| e.as_ref().map(|e| e.title.clone()))}
+                                    {move || links.with(|l| (!l.is_empty()).then(|| view! { " " <span class="links">{l.clone()}</span> }))}
+                                })}
                             </li>
                         }
                     }
@@ -194,21 +209,39 @@ fn status_marker(status: SessionStatus, unseen: bool) -> impl IntoView {
     view! { <span class=class title=label.clone() aria-label=label></span> }
 }
 
-/// A link to another session, named by its title after the agent there it names, if any, going there through `on_open` if there's somewhere to go.
-fn link_view(link: LinkLabel, on_open: Option<Callback<SessionId>>) -> impl IntoView {
-    let title = match on_open {
-        Some(open) => {
-            let session = link.session;
-            view! {
-                <a href="" title=format!("Open session {session}") on:click=move |ev| {
-                    ev.prevent_default();
-                    open.run(session.clone());
-                }>{link.title}</a>
-            }
-            .into_any()
+/// A link to another session, going there through `on_open` on a plain click if there's somewhere to go, and leaving any other to the browser, such as to open it in a new tab.
+///
+/// Its tooltip is `title`, or says which session it opens.
+fn session_link(
+    id: SessionId,
+    class: Option<String>,
+    title: Option<String>,
+    on_open: Option<Callback<SessionId>>,
+    children: impl IntoView + 'static,
+) -> impl IntoView {
+    let href = route::href(&id);
+    let title = title.unwrap_or_else(|| format!("Open session {id}"));
+    let click = move |ev: leptos::ev::MouseEvent| {
+        // A tool folds and unfolds on a click anywhere else in it.
+        ev.stop_propagation();
+        if let Some(open) = on_open
+            && route::plain_click(&ev)
+        {
+            ev.prevent_default();
+            open.run(id.clone());
         }
-        None => link.title.into_any(),
     };
+    match class {
+        Some(class) => {
+            view! { <a class=class href=href title=title on:click=click>{children}</a> }.into_any()
+        }
+        None => view! { <a href=href title=title on:click=click>{children}</a> }.into_any(),
+    }
+}
+
+/// A link to another session, named by its title after the agent there it names, if any.
+fn link_view(link: LinkLabel, on_open: Option<Callback<SessionId>>) -> impl IntoView {
+    let title = session_link(link.session, None, None, on_open, link.title);
     let agent = link
         .agent
         .map(|agent| view! { <span class="agent">{format!("{agent} in")}</span> " " });
@@ -744,15 +777,16 @@ fn MessageRow(
         Memo::new(move |_| author.with(|a| a.as_ref().and_then(|a| Some(a.session()?.0))));
     // The name of an agent in another session is marked as such, since this session's own agents may have the same names, and links to that session.
     let who = move || {
-        match (origin.get(), from_session.get(), on_open) {
-        (Some(title), Some(id), Some(on_open)) => view! {
-            <a class="who remote" href="" title=format!("Open {title}") on:click=move |ev| {
-                ev.prevent_default();
-                on_open.run(id.clone());
-            }>{speaker}<span class="mark" aria-hidden="true">"↗"</span></a>
-        }
+        match (origin.get(), from_session.get()) {
+        (Some(title), Some(id)) => session_link(
+            id,
+            Some("who remote".to_owned()),
+            Some(format!("Open {title}")),
+            on_open,
+            view! { {speaker}<span class="mark" aria-hidden="true">"↗"</span> },
+        )
         .into_any(),
-        (Some(_), _, _) => {
+        (Some(_), None) => {
             view! { <span class="who remote">{speaker}<span class="mark" aria-hidden="true">"↗"</span></span> }
                 .into_any()
         }
@@ -762,18 +796,13 @@ fn MessageRow(
     let source = move || {
         let title = origin.get()?;
         let id = from_session.get()?;
-        let title_view = match on_open {
-            Some(on_open) => view! {
-                <a class="title" href="" title=title.clone() on:click=move |ev| {
-                    ev.prevent_default();
-                    on_open.run(id.clone());
-                }>{title.clone()}</a>
-            }
-            .into_any(),
-            None => {
-                view! { <span class="title" title=title.clone()>{title.clone()}</span> }.into_any()
-            }
-        };
+        let title_view = session_link(
+            id,
+            Some("title".to_owned()),
+            Some(title.clone()),
+            on_open,
+            title,
+        );
         let to = recipient
             .get()
             .map(|r| view! { <span class="to">{format!("→ {r}")}</span> });
@@ -910,17 +939,9 @@ fn line_view(line: Line, on_open: Option<Callback<SessionId>>) -> impl IntoView 
                 }
                 .into_any();
             }
-            match (target, on_open) {
-                (Some(id), Some(open)) => view! {
-                    <a class=class href="" title=format!("Open session {id}") on:click=move |ev| {
-                        // The tool folds and unfolds on a click anywhere else in it.
-                        ev.prevent_default();
-                        ev.stop_propagation();
-                        open.run(id.clone());
-                    }>{span.text}</a>
-                }
-                .into_any(),
-                _ => view! { <span class=class>{span.text}</span> }.into_any(),
+            match target {
+                Some(id) => session_link(id, Some(class), None, on_open, span.text).into_any(),
+                None => view! { <span class=class>{span.text}</span> }.into_any(),
             }
         })
         .collect_view();
@@ -999,44 +1020,6 @@ mod details {
 
     #[cfg(not(target_arch = "wasm32"))]
     pub fn remember(_shown: bool) {}
-}
-
-/// Ties picking a session to the browser's history, so the back button or gesture goes back to the sessions instead of leaving the page, which in the installed app closes it.
-mod history {
-    use fools_bar_protocol::SessionId;
-    use leptos::prelude::*;
-
-    /// Returns what the session's own back button calls.
-    #[cfg(target_arch = "wasm32")]
-    pub fn track(selected: RwSignal<Option<SessionId>>) -> Callback<()> {
-        // Whether the entry for the picked session is on the history, so going back pops it rather than leaving.
-        let pushed = StoredValue::new(false);
-        Effect::new(move || {
-            if selected.with(Option::is_some) && !pushed.get_value() {
-                let _ = window()
-                    .history()
-                    .and_then(|h| h.push_state(&wasm_bindgen::JsValue::NULL, ""));
-                pushed.set_value(true);
-            }
-        });
-        let _ = window_event_listener(leptos::ev::popstate, move |_| {
-            pushed.set_value(false);
-            selected.set(None);
-        });
-        Callback::new(move |()| {
-            if pushed.get_value() {
-                let _ = window().history().and_then(|h| h.back());
-            } else {
-                selected.set(None);
-            }
-        })
-    }
-
-    /// Natively there's no history; going back just clears the pick.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn track(selected: RwSignal<Option<SessionId>>) -> Callback<()> {
-        Callback::new(move |()| selected.set(None))
-    }
 }
 
 #[cfg(test)]

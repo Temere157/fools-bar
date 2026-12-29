@@ -60,7 +60,7 @@ expression: "harness.render(move || view! { <SessionView id=view_id/> }.into_any
 <div class="tool-line">
 <span class="styled-success">sent</span>
 <span class="styled-muted"> to </span>
-<span class="styled-accent">worker</span>
+<a href="sessions/1LUkzM5qLs3" title="Open session 1LUkzM5qLs3" class="styled-accent">worker</a>
 <span class="styled-plain"> </span>
 <span class="styled-dim">1LUkzM5q</span>
 <!>

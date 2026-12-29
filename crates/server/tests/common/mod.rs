@@ -62,13 +62,29 @@ impl TestServer {
         agents: Option<PathBuf>,
         sandbox: Option<SandboxConfig>,
     ) -> Self {
+        Self::launch(dir, providers, agents, sandbox, None)
+    }
+
+    /// Starts a server as [`TestServer::start`] does with the echo provider, serving the web UI's files from `web_root`.
+    pub fn with_web_root(dir: &Path, web_root: PathBuf) -> Self {
+        let providers = Providers::single(echo(true), "test");
+        Self::launch(dir, providers, None, None, Some(web_root))
+    }
+
+    fn launch(
+        dir: &Path,
+        providers: Providers,
+        agents: Option<PathBuf>,
+        sandbox: Option<SandboxConfig>,
+        web_root: Option<PathBuf>,
+    ) -> Self {
         let socket = dir.join("server.sock");
         let _ = std::fs::remove_file(&socket);
         let listener = UnixListener::bind(&socket).unwrap();
         let shutdown = CancellationToken::new();
         let config = Config {
             state_dir: dir.join("state"),
-            web_root: None,
+            web_root,
             providers,
             agents_dir: agents,
             sandbox,

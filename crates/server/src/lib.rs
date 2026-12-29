@@ -20,15 +20,15 @@ use axum::Router;
 use axum::extract::{Path, State, WebSocketUpgrade};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{any, get};
 use fools_bar_protocol::DocId;
 use fools_bar_protocol::SessionId;
 use fools_bar_protocol::schema::{Index, Session};
-use fools_bar_protocol::wire::SYNC_PATH;
+use fools_bar_protocol::wire::{API_PATH, SYNC_PATH};
 use tokio::net::{TcpListener, UnixListener};
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
-use tower_http::services::ServeDir;
+use tower_http::services::{ServeDir, ServeFile};
 
 pub use provider::{
     ECHO_REASONING, Echo, ModelRef, OpenAi, Part, Piece, Provider, ProviderEntry, Providers,
@@ -39,7 +39,7 @@ pub use sandbox::{Commits, SandboxConfig};
 pub struct Config {
     /// Where the documents are kept.
     pub state_dir: PathBuf,
-    /// The web UI's files, served at `/`.
+    /// The web UI's files, served at `/`, with its page also served at every path that isn't one of them or under [`API_PATH`].
     pub web_root: Option<PathBuf>,
     pub providers: Providers,
     /// The directory of agent templates, or `None` for just the built-in `default`.
@@ -99,20 +99,30 @@ pub async fn run(
     ));
     let config = Arc::new(config);
 
+    // Everything but the web UI is under one path, so every other path can be one of the UI's pages.
     let mut router = Router::new()
         .route(SYNC_PATH, get(sync_socket))
-        .route("/health", get(|| async { "ok" }))
+        .route(&format!("{API_PATH}/health"), get(|| async { "ok" }))
         .route(
-            "/sessions/{session}/repositories/{file}",
+            &format!("{API_PATH}/sessions/{{session}}/repositories/{{file}}"),
             get(repository_patch),
         )
         .route(
-            "/sessions/{session}/repositories/{name}/{*branch}",
+            &format!("{API_PATH}/sessions/{{session}}/repositories/{{name}}/{{*branch}}"),
             get(branch_patch),
         )
-        .route("/sessions/{session}/exports/{file}", get(export_patch));
+        .route(
+            &format!("{API_PATH}/sessions/{{session}}/exports/{{file}}"),
+            get(export_patch),
+        )
+        .route(
+            &format!("{API_PATH}/{{*rest}}"),
+            any(|| async { StatusCode::NOT_FOUND }),
+        );
     if let Some(root) = web_root {
-        router = router.fallback_service(ServeDir::new(root));
+        // A path that isn't one of the UI's files is one of its pages, which the page itself tells apart.
+        let page = ServeFile::new(root.join("index.html"));
+        router = router.fallback_service(ServeDir::new(root).fallback(page));
     }
     let router = router.with_state(AppState {
         store: store.clone(),

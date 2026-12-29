@@ -192,7 +192,7 @@ async fn keeps_an_export_as_it_was_and_serves_it_as_a_patch() {
         details["commits"],
         json!([{ "id": tip, "subject": "second" }])
     );
-    let path = format!("sessions/{session}/exports/{id}.patch");
+    let path = format!("api/sessions/{session}/exports/{id}.patch");
     assert_eq!(details["patch"], path.as_str());
 
     // The session records it for clients.
@@ -230,7 +230,7 @@ async fn keeps_an_export_as_it_was_and_serves_it_as_a_patch() {
     .await;
     let (_, live) = http_get(
         &server.socket,
-        &format!("/sessions/{session}/repositories/project.patch"),
+        &format!("/api/sessions/{session}/repositories/project.patch"),
     )
     .await;
     assert!(String::from_utf8_lossy(&live).contains("rewritten"));
@@ -238,10 +238,10 @@ async fn keeps_an_export_as_it_was_and_serves_it_as_a_patch() {
     assert_eq!((status, again), (200, patch));
 
     for path in [
-        format!("/sessions/{session}/exports/missing.patch"),
-        format!("/sessions/{session}/exports/{id}"),
+        format!("/api/sessions/{session}/exports/missing.patch"),
+        format!("/api/sessions/{session}/exports/{id}"),
         format!(
-            "/sessions/{}/exports/{id}.patch",
+            "/api/sessions/{}/exports/{id}.patch",
             SessionId::from_bytes([9; 8])
         ),
     ] {
