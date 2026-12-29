@@ -1,6 +1,6 @@
 # Sessions
 
-How clients see and drive sessions, how the server keeps them, and how it runs.
+How clients see and drive sessions, how the server keeps them, and how the server itself runs.
 
 ## Documents are the interface
 
@@ -32,23 +32,23 @@ Since every client is Rust, `automerge-repo` compatibility gains nothing.
 ## Persistence
 
 The server saves a change to disk before sending any client a message that includes it, so a change a crash loses was never seen by a client and nothing can bring it back later.
-Each document is a file holding its saved state followed by the changes made since, each appended and synced as it's made.
+Each document is a file holding its saved state followed by the changes made since, each appended and synced as it is made.
 A crash can leave the last append torn, so loading drops a torn tail and rewrites the file whole.
 
 ## Running sessions
 
 The documents are the only record of what is left to do.
-A session needs a reply when someone else has written since its agent last did, as [participants](participants.md#which-messages-need-a-reply) describes, and one whose agent's last message is a reply still marked as streaming was cut off.
+A session needs a reply when someone else has written since its agent last did, as [participants](participants.md#which-messages-need-a-reply) describes, and a session whose agent's last message is a reply still marked as streaming was cut off.
 On startup, and whenever a session changes, the server looks at its document and carries on from there, so there is no queue to keep consistent with the documents.
 A shutdown stops replies where they are, exactly as a crash would, so both are recovered the same way.
 
 How a cut-off reply is recovered depends on the provider:
 
 - One that supports prefill, such as llama.cpp, is given the partial reply and continues it in place.
-  It's handed as the conversation's last message, the assistant's, which `llama-server` continues rather than answers.
+  It is handed as the conversation's last message, the assistant's, which `llama-server` continues rather than answers.
 - One that doesn't starts over: the partial reply is kept, marked interrupted, and a new reply follows it.
 - One that keeps generating on its own servers and lets a client reconnect to the stream, such as OpenAI's Responses API in background mode, would need its own state saved alongside the reply text, in the same commit so the two always agree.
-  The document leaves room for that state; it'll be added along with the first provider that needs it.
+  The document leaves room for that state; it will be added along with the first provider that needs it.
 
 A reply whose generation fails, because the model's server can't be reached, refuses the request or drops the connection partway, is left as a crash would leave it, still marked as streaming.
 The session's task waits, longer after each failure in a row, then recovers it the same way, so there is one path for everything that stops a reply early.
