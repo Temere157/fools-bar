@@ -4,7 +4,10 @@ mod common;
 
 use common::llama::{COMPLETION_ID, FINGERPRINT, FakeLlama, Step};
 use common::{Client, TestServer};
-use fools_bar_protocol::schema::{Author, MessageStatus, Metadata, Report, Role};
+use fools_bar_protocol::DocId;
+use fools_bar_protocol::schema::{
+    Author, Index, MessageStatus, Metadata, Report, Role, SessionStatus,
+};
 use fools_bar_server::{ModelRef, OpenAi, ProviderEntry, Providers};
 use serde_json::{Value, json};
 
@@ -223,6 +226,118 @@ async fn retries_a_failed_request() {
     let conversations = conversations(&llama);
     assert_eq!(conversations.len(), 2);
     assert_eq!(conversations[0], conversations[1]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn gives_up_on_a_reply_the_server_keeps_refusing() {
+    let llama = FakeLlama::start(
+        std::iter::repeat_with(|| Step::Status(500))
+            .take(6)
+            .chain([Step::Reply(&["hello"])]),
+    )
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let server = TestServer::start(dir.path(), provider(&llama, true));
+    let mut client = Client::connect(&server.socket).await;
+
+    let session = client.create_session(1, "first").await;
+    client.post(&session, "m1", "hi").await;
+    let given_up = client
+        .wait_session(&session, |s| {
+            let last = s.messages.last()?;
+            matches!(last.author, Author::System(_)).then(|| s.clone())
+        })
+        .await;
+    let [_, reply, notice] = &given_up.messages[..] else {
+        panic!("{:?}", given_up.messages);
+    };
+    assert_eq!(reply.status, Interrupted);
+    assert_eq!(notice.author, Author::System("failure".to_owned()));
+    assert!(notice.text.contains("scripted failure"), "{}", notice.text);
+    client
+        .wait_for(|r| {
+            let index = Index::read(r.doc(&DocId::Index)?).ok()?;
+            let entry = index.sessions.into_iter().find(|e| e.id == session)?;
+            (entry.status == SessionStatus::Idle).then_some(())
+        })
+        .await;
+    // Held until the user writes, however long it waits.
+    tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+    assert_eq!(llama.requests().len(), 6);
+
+    client.post(&session, "m2", "again").await;
+    let messages = client.wait_idle(&session).await;
+    server.stop().await;
+
+    assert_eq!(messages.len(), 5);
+    assert_eq!(messages[4].2, "hello");
+    // The reply given up on is left out, but the notice is handed over, so the model knows why it's answering twice.
+    let conversations = conversations(&llama);
+    assert_eq!(conversations.len(), 7);
+    let last = conversations[6].as_array().unwrap();
+    let [user] = &last[..] else {
+        panic!("{last:?}");
+    };
+    let content = user["content"].as_str().unwrap();
+    assert!(content.contains("source=\"failure\""), "{content}");
+    assert!(content.ends_with("again\n</message>"), "{content}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn keeps_retrying_a_server_that_fails_in_different_ways() {
+    let refusals = || std::iter::repeat_with(|| Step::Status(500)).take(5);
+    let llama = FakeLlama::start(
+        refusals()
+            .chain([Step::Status(503)])
+            .chain(refusals())
+            .chain([Step::Reply(&["hello"])]),
+    )
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let server = TestServer::start(dir.path(), provider(&llama, true));
+    let mut client = Client::connect(&server.socket).await;
+
+    let session = client.create_session(1, "first").await;
+    client.post(&session, "m1", "hi").await;
+    let messages = client.wait_idle(&session).await;
+    server.stop().await;
+
+    // A server that can't be reached, or is busy, may come back, so only refusals in a row count.
+    assert_eq!(
+        texts(&messages),
+        [(User, Complete, "hi"), (Assistant, Complete, "hello")]
+    );
+    assert_eq!(llama.requests().len(), 12);
+}
+
+#[tokio::test(start_paused = true)]
+async fn keeps_what_a_reply_given_up_on_had_written() {
+    let llama = FakeLlama::start(
+        [Step::Drop(&["Hel"])]
+            .into_iter()
+            .chain(std::iter::repeat_with(|| Step::Status(500)).take(6)),
+    )
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let server = TestServer::start(dir.path(), provider(&llama, true));
+    let mut client = Client::connect(&server.socket).await;
+
+    let session = client.create_session(1, "first").await;
+    client.post(&session, "m1", "hi").await;
+    let given_up = client
+        .wait_session(&session, |s| {
+            let last = s.messages.last()?;
+            matches!(last.author, Author::System(_)).then(|| s.clone())
+        })
+        .await;
+    server.stop().await;
+
+    // The user saw it, so it's kept as far as it got, as a stopped reply is.
+    let [_, reply, _] = &given_up.messages[..] else {
+        panic!("{:?}", given_up.messages);
+    };
+    assert_eq!(reply.status, Complete);
+    assert_eq!(reply.text, "Hel");
 }
 
 #[tokio::test(start_paused = true)]

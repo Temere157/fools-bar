@@ -310,3 +310,52 @@ async fn makes_calls_after_a_tag_the_model_copied() {
     assert!(s.messages[2].result.is_some());
     assert_eq!(s.messages[3].text, "one session");
 }
+
+#[tokio::test(start_paused = true)]
+async fn hands_back_a_call_cut_off_at_the_token_limit() {
+    let llama = FakeLlama::start([
+        Step::CutOffCall("list_sessions", &["{\"filter\": \"unfini"]),
+        Step::Reply(&["sorry"]),
+    ])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let entry = ProviderEntry {
+        provider: Box::new(OpenAi::new(&llama.url, None, true).unwrap()),
+        models: None,
+    };
+    let default = ModelRef {
+        provider: "llama".to_owned(),
+        model: "qwen".to_owned(),
+    };
+    let providers = Providers::new([("llama".to_owned(), entry)], default).unwrap();
+    let agents = agents(dir.path(), &["list_sessions"]);
+    let server = TestServer::with_agents(dir.path(), providers, Some(agents));
+    let mut client = Client::connect(&server.socket).await;
+
+    let session = client.create_session(1, "first").await;
+    client.post(&session, "m1", "what's running?").await;
+    let s = wait_for_messages(&mut client, &session, 4).await;
+    server.stop().await;
+
+    // The reply keeps what the model wrote, but isn't run on it.
+    assert_eq!(s.messages[1].calls[0].arguments, "{\"filter\": \"unfini");
+    let result = s.messages[2].result.as_ref().unwrap();
+    assert!(result.failed);
+    let error = result.details["error"].as_str().unwrap();
+    assert!(error.contains("token limit"), "{error}");
+    assert_eq!(s.messages[3].text, "sorry");
+
+    // The model is handed arguments that parse, which the API would otherwise refuse.
+    let requests = llama.requests();
+    assert_eq!(requests.len(), 2);
+    let messages = requests[1].body["messages"].as_array().unwrap();
+    let [_, _, assistant, tool] = &messages[..] else {
+        panic!("{messages:?}");
+    };
+    assert_eq!(
+        assistant["tool_calls"],
+        json!([{ "id": CALL_ID, "type": "function", "function": { "name": "list_sessions", "arguments": "{}" } }])
+    );
+    let content = tool["content"].as_str().unwrap();
+    assert!(content.contains("token limit"), "{content}");
+}
