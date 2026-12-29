@@ -648,25 +648,72 @@ fn MessageRow(
     let author = Memo::new(move |_| message.with(|m| m.as_ref().map(|m| m.author.clone())));
     // Agents write Markdown, while the user's and the server's text is shown as it was typed.
     let is_agent = move || author.with(|a| matches!(a, Some(Author::Agent(_))));
+    // An agent in another session is named alone, with its session and the message's recipient on a line of their own above the text, so a long title doesn't crowd the column of names.
+    let origin = Memo::new(move |_| {
+        author.with(|a| {
+            let a = a.as_ref()?;
+            names.with(|n| n.origin(a).map(str::to_owned))
+        })
+    });
     let speaker = move || {
         message.with(|m| {
             m.as_ref()
-                .map(|m| names.with(|n| n.speaker(m)))
+                .map(|m| {
+                    names.with(|n| {
+                        if n.origin(&m.author).is_some() {
+                            n.short_label(&m.author).to_owned()
+                        } else {
+                            n.speaker(m)
+                        }
+                    })
+                })
                 .unwrap_or_default()
         })
     };
-    // A message from an agent in another session links to that session.
+    let recipient = Memo::new(move |_| {
+        message.with(|m| {
+            m.as_ref()
+                .and_then(|m| names.with(|n| n.recipient(m).map(str::to_owned)))
+        })
+    });
     let from_session =
         Memo::new(move |_| author.with(|a| a.as_ref().and_then(|a| Some(a.session()?.0))));
-    let who = move || match (from_session.get(), on_open) {
-        (Some(id), Some(on_open)) => view! {
-            <a class="who" href="" title=format!("Open session {id}") on:click=move |ev| {
+    // The name of an agent in another session is marked as such, since this session's own agents may have the same names, and links to that session.
+    let who = move || {
+        match (origin.get(), from_session.get(), on_open) {
+        (Some(title), Some(id), Some(on_open)) => view! {
+            <a class="who remote" href="" title=format!("Open {title}") on:click=move |ev| {
                 ev.prevent_default();
                 on_open.run(id.clone());
-            }>{speaker}</a>
+            }>{speaker}<span class="mark" aria-hidden="true">"↗"</span></a>
         }
         .into_any(),
+        (Some(_), _, _) => {
+            view! { <span class="who remote">{speaker}<span class="mark" aria-hidden="true">"↗"</span></span> }
+                .into_any()
+        }
         _ => view! { <span class="who">{speaker}</span> }.into_any(),
+    }
+    };
+    let source = move || {
+        let title = origin.get()?;
+        let id = from_session.get()?;
+        let title_view = match on_open {
+            Some(on_open) => view! {
+                <a class="title" href="" title=title.clone() on:click=move |ev| {
+                    ev.prevent_default();
+                    on_open.run(id.clone());
+                }>{title.clone()}</a>
+            }
+            .into_any(),
+            None => {
+                view! { <span class="title" title=title.clone()>{title.clone()}</span> }.into_any()
+            }
+        };
+        let to = recipient
+            .get()
+            .map(|r| view! { <span class="to">{format!("→ {r}")}</span> });
+        Some(view! { <div class="source"><span class="from">"from"</span>{title_view}{to}</div> })
     };
     let status = Memo::new(move |_| message.with(|m| m.as_ref().map(|m| m.status)));
     let text = Memo::new(move |_| message.with(|m| m.as_ref().map(|m| m.text.clone())));
@@ -704,6 +751,7 @@ fn MessageRow(
         >
             {who}
             <div class="body">
+                {source}
                 // Folded by default, so a long chain of thought doesn't push the reply out of view.
                 <Show when=move || reasoning.with(|r| !r.is_empty())>
                     <details class="reasoning" class:thinking=thinking>

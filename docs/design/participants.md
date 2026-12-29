@@ -154,6 +154,8 @@ The role can be dropped once documents can be migrated.
 ## Showing it
 
 Clients label each message by its author, and by its recipient when it has one: the user's as "you", an agent's by its id, and the system's as "system", set apart from the conversation.
+A recipient goes unnamed when it's the session's only agent, since the message can only be for it.
+An agent in another session is named with the title of its session; the web UI puts that title, and the recipient, on a line above the message's text, so a long title doesn't crowd the column of names, and marks the name itself with an arrow, since this session's own agents may share it.
 The model that wrote a reply stays in the line under it.
 
 ## Still to do

@@ -452,9 +452,21 @@ async fn labels_each_message_by_who_wrote_it() {
             let notice = Author::System("scheduler".to_owned());
             schema::push_message(tx, "n", &notice, "a reminder", MessageStatus::Complete, 0);
             schema::set_recipient(tx, "n", &Author::Agent("other".to_owned()));
-            // An agent in another session is named with that session's title, and links to it.
+            // An agent in another session is named alone, over a line naming its session, which links to it.
+            // The session's only agent goes without saying as the recipient.
             let reviewer = Author::in_session(&builds, "reviewer");
             schema::push_message(tx, "r", &reviewer, "done", MessageStatus::Complete, 0);
+            schema::set_recipient(tx, "r", &Author::default_agent());
+            // Any other recipient is named on that line.
+            schema::push_message(
+                tx,
+                "q",
+                &reviewer,
+                "over to you",
+                MessageStatus::Complete,
+                0,
+            );
+            schema::set_recipient(tx, "q", &Author::Agent("other".to_owned()));
         })
     });
     harness.flush().await;
@@ -462,7 +474,7 @@ async fn labels_each_message_by_who_wrote_it() {
         .pump_until(|r| {
             let session = Session::read(r.doc(&doc)?).ok()?;
             let last = session.messages.last()?;
-            (session.messages.len() == 3 && last.status == MessageStatus::Complete).then_some(())
+            (session.messages.len() == 4 && last.status == MessageStatus::Complete).then_some(())
         })
         .await;
     harness.wait_idle(&id).await;
