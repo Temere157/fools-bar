@@ -92,6 +92,75 @@ pub struct CreateSession {
     pub repositories: Vec<String>,
 }
 
+/// The commits `export` took from a branch of the session's repository.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Export {
+    /// The export's id within its session.
+    pub id: String,
+    /// The session it was made in.
+    #[serde(default)]
+    pub session: String,
+    /// The name of the repository it was taken from.
+    #[serde(default)]
+    pub repository: String,
+    #[serde(default)]
+    pub branch: String,
+    /// The commit its commits follow.
+    #[serde(default)]
+    pub base: String,
+    /// The last of its commits.
+    #[serde(default)]
+    pub tip: String,
+    /// Its commits, oldest first.
+    #[serde(default)]
+    pub commits: Vec<Commit>,
+    /// What the agent said it holds.
+    #[serde(default)]
+    pub description: Option<String>,
+    /// Where the server serves it as a patch, relative to the server's root.
+    #[serde(default)]
+    pub patch: String,
+}
+
+/// The commits `import` brought into a repository of the session from another session's export.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Import {
+    /// The session the export was made in.
+    pub session: String,
+    #[serde(default)]
+    pub title: String,
+    /// The export's id in that session.
+    #[serde(default)]
+    pub export: String,
+    /// The name of this session's repository it was brought into.
+    #[serde(default)]
+    pub repository: String,
+    /// The ref it was fetched to in that repository, short of `refs/`.
+    #[serde(default)]
+    pub reference: String,
+    /// The commit its commits follow.
+    #[serde(default)]
+    pub base: String,
+    /// The last of its commits.
+    #[serde(default)]
+    pub tip: String,
+    /// Its commits, oldest first.
+    #[serde(default)]
+    pub commits: Vec<Commit>,
+    /// Where the server serves it as a patch, relative to the server's root.
+    #[serde(default)]
+    pub patch: String,
+}
+
+/// A commit, as a list of them shows it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Commit {
+    pub id: String,
+    /// The first line of its message.
+    #[serde(default)]
+    pub subject: String,
+}
+
 /// The details of a call that failed before or instead of its tool saying anything of its own.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Failure {

@@ -23,7 +23,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use fools_bar_protocol::DocId;
 use fools_bar_protocol::SessionId;
-use fools_bar_protocol::schema::Index;
+use fools_bar_protocol::schema::{Index, Session};
 use fools_bar_protocol::wire::SYNC_PATH;
 use tokio::net::{TcpListener, UnixListener};
 use tokio::task::JoinSet;
@@ -109,7 +109,8 @@ pub async fn run(
         .route(
             "/sessions/{session}/repositories/{name}/{*branch}",
             get(branch_patch),
-        );
+        )
+        .route("/sessions/{session}/exports/{file}", get(export_patch));
     if let Some(root) = web_root {
         router = router.fallback_service(ServeDir::new(root));
     }
@@ -212,6 +213,41 @@ async fn branch_patch(
     }
 }
 
+/// An export's commits as a patch, at `<id>.patch`, the same every time it's asked for.
+async fn export_patch(
+    State(state): State<AppState>,
+    Path((session, file)): Path<(String, String)>,
+) -> Response {
+    let Some(id) = file.strip_suffix(".patch") else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let Some(session) = known_session(&state, &session) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let export = state
+        .store
+        .get(&DocId::Session(session.clone()))
+        .and_then(|doc| Ok(doc.read(Session::read)?))
+        .ok()
+        .and_then(|s| s.exports.into_iter().find(|e| e.id == id));
+    let Some(export) = export else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    patch_response(state.repositories.export_patch(&session, &export).await)
+}
+
+/// The session `session` names, if the server has it.
+fn known_session(state: &AppState, session: &str) -> Option<SessionId> {
+    let session = SessionId::parse(session).ok()?;
+    // Asking the store for a session it doesn't have would create one.
+    let known = state
+        .store
+        .get(&DocId::Index)
+        .and_then(|index| Ok(index.read(Index::read)?))
+        .is_ok_and(|index| index.get(&session).is_some());
+    known.then_some(session)
+}
+
 /// Headers for a response holding text an agent wrote, served from the web UI's origin: browsers mustn't guess it's anything but text, nor run anything in it.
 const AGENTS_TEXT: [(header::HeaderName, &str); 2] = [
     (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
@@ -222,23 +258,20 @@ const AGENTS_TEXT: [(header::HeaderName, &str); 2] = [
 ///
 /// Opening the patch is what pulls the branch out, so it's always the sandbox's latest.
 async fn patch(state: &AppState, session: &str, name: &str, branch: Option<&str>) -> Response {
-    let Ok(session) = SessionId::parse(session) else {
+    let Some(session) = known_session(state, session) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    // Asking the store for a session it doesn't have would create one.
-    let known = state
-        .store
-        .get(&DocId::Index)
-        .and_then(|index| Ok(index.read(Index::read)?))
-        .is_ok_and(|index| index.get(&session).is_some());
-    if !known {
-        return StatusCode::NOT_FOUND.into_response();
-    }
-    match state
-        .repositories
-        .patch(&state.store, &state.sandboxes, &session, name, branch)
-        .await
-    {
+    patch_response(
+        state
+            .repositories
+            .patch(&state.store, &state.sandboxes, &session, name, branch)
+            .await,
+    )
+}
+
+/// A patch, or why it couldn't be made, as text served beside the web UI.
+fn patch_response(patch: anyhow::Result<Vec<u8>>) -> Response {
+    match patch {
         Ok(patch) => (
             [(header::CONTENT_TYPE, "text/x-patch; charset=utf-8")],
             AGENTS_TEXT,

@@ -777,7 +777,7 @@ fn ToolCallView(
     }
 }
 
-/// A line a renderer drew, its spans that link to a session going there through `on_open`, if there's somewhere to go.
+/// A line a renderer drew, its spans that link to a session going there through `on_open`, if there's somewhere to go, and those that link to a page the server serves opening it beside the session.
 fn line_view(line: Line, on_open: Option<Callback<SessionId>>) -> impl IntoView {
     let spans = line
         .into_iter()
@@ -791,6 +791,13 @@ fn line_view(line: Line, on_open: Option<Callback<SessionId>>) -> impl IntoView 
                 .session
                 .as_deref()
                 .and_then(|s| SessionId::parse(s).ok());
+            if let Some(href) = span.href {
+                // Opens beside the session, as a repository's patch does; the tool folds and unfolds on a click anywhere else in it.
+                return view! {
+                    <a class=class href=href target="_blank" rel="noopener" on:click=|ev| ev.stop_propagation()>{span.text}</a>
+                }
+                .into_any();
+            }
             match (target, on_open) {
                 (Some(id), Some(open)) => view! {
                     <a class=class href="" title=format!("Open session {id}") on:click=move |ev| {

@@ -88,7 +88,7 @@ Putting the repositories in the system prompt was too, since they change during 
 ### Passing them on
 
 An agent handing a task to a session it creates usually wants that session working on the same code, so `create_session` can be asked to give the new session every repository of the caller's, from the same URL and branch and under the same names, beside any it's given by URL.
-They're added as new repositories of the new session, cloned from the mirror by its own first command, so they start from their branch as it is then, not from the caller's base or its commits, which reach another session only through the patches [messaging](messaging.md#still-to-do) plans to use.
+They're added as new repositories of the new session, cloned from the mirror by its own first command, so they start from their branch as it is then, not from the caller's base or its commits, which reach another session only as [exports](#exports).
 A repository the caller couldn't clone is left out, since it would only fail again.
 Inheriting gives the agent nothing it couldn't name by URL already, and each session's approvals, once they exist, stay its own, so a private repository the caller was approved to fetch waits for approval again in the new session.
 
@@ -121,7 +121,7 @@ Only a pack of objects and a list of refs cross the boundary, and git checks the
 The server's git runs in the mirror, with the server's configuration, so no hook, filter, attribute or setting the agent wrote runs on the host.
 Running git on the host in the workspace, or reading the workspace's repository from the host, was turned down for that reason: a repository's configuration can name programs to run, and its files can be symbolic links to anywhere.
 
-Commits are pulled out when asked for: for now by the user opening a branch's patch, below, and later also by a tool an agent calls when it has work to hand over.
+Commits are pulled out when asked for: by the user opening a branch's patch, and by an agent [exporting](#exports) a branch when it has work to hand over.
 Pulling after every command was turned down: most commands don't commit, and an agent's half-finished history isn't worth keeping.
 
 Sessions working on the same repository share its mirror's objects, so a sandbox that knows a commit's id could check whether another session's commit is there, or pull it out as its own; with ids that can't be guessed, that's accepted rather than keeping a mirror for each session.
@@ -137,6 +137,28 @@ Opening it pulls the branch out of the sandbox first, so it's always the sandbox
 The user can read it in a browser or a client, or apply it to their own checkout with `git am`, and it needs no credential and no write access anywhere.
 It's made by the server's git in the mirror, from objects it has already checked, with its own configuration, so nothing the agent wrote, such as an attribute naming a diff driver, runs on the host.
 It stays available as a view of any branch once pushing exists.
+
+### Exports
+
+A branch's patch is always the sandbox's latest, which is what the user wants while watching the work, but not what anyone wants once the work is handed over: a link in a message would show whatever the agent did after sending it.
+So an agent hands work on by exporting a branch, with a tool, which pulls it out and keeps its commits after the session's base under refs of the export's own in the mirror, the base beside the tip, so neither the branch moving nor the session's base moving later changes what it holds.
+The session records each export, with the repository and branch it came from, its commits and a line from the agent saying what they do, and the server serves it as a patch of its own, which is the same every time it's opened.
+Clients link that patch from the export's call, so the user can read or apply exactly what was handed over.
+
+An export is named from the call that made it, like a message `send_message` posts, and its refs are only ever created, never moved, so a call run again after a crash, or an id a provider gives twice, finds the export it first made and keeps what that held.
+A branch with nothing after the base isn't exported, since there'd be nothing to hand over.
+
+An agent in another session brings an export in with another tool, naming the session and the export, as it names a session to message.
+The server writes a bundle from the mirror of everything the export's tip needs that the importing session's base doesn't have, which a sandboxed `git fetch` reads into a ref under `refs/imports`, named for the session and the export, so exports from different sessions never share one.
+So the commits keep their ids, the importing session needn't have started from the export's base, and an export of its own built on them later doesn't carry them twice.
+Bringing them onto a branch is left to the agent, by cherry-picking or merging, as it is for newer commits from upstream; the tool's result says how.
+Running it again fetches the same commits to the same ref, so it's idempotent too.
+
+Applying the patch with `git am` was turned down for importing: it gives the commits new ids, and fails where a fetch can't, when the importing session's files have moved on.
+
+An export can only be brought into a session with a repository cloned from the same URL, so the commits come from the mirror that session already reads from, and a private repository's commits only reach a session approved to fetch it.
+A fork shares its upstream's mirror, as [pushing](#pushing) plans, so once forks are added the same way an export will cross between a fork and its upstream.
+Any agent with the tool can bring in any session's export, as [messaging](messaging.md#which-sessions-can-be-reached) lets any agent reach any session; its commits are a peer's work, and bringing them in changes none of the session's branches or files.
 
 ### Pushing
 
@@ -193,7 +215,7 @@ Everything above goes through the sandbox's one interface, running a command, bu
 ## What repositories need from tools
 
 - A tool for an agent to add a repository to its session by URL, which runs in the server.
-- A tool for an agent to pull its commits out, which runs in the server and uses the sandbox, unlike the shell and file tools that run in it.
+- Tools for an agent to export its commits and import another session's, which run in the server and use the sandbox, unlike the shell and file tools that run in it.
 - A tool, or a client action, to bring newer commits in.
 - A tool for an agent to ask for a push.
 - Approvals, which fetching a private repository, fetching from a host outside the list, pushing, and evaluating a devshell an agent added or changed all wait on.
@@ -203,7 +225,7 @@ Everything above goes through the sandbox's one interface, running a command, bu
 
 Each step comes after the [sandbox](sandboxes.md) itself, and lands with its feature tests:
 
-A first cut, working with public repositories and needing no credentials, is built: repositories added by URL from a client, cloned in by the next command, and each branch pulled out as a patch.
+A first cut, working with public repositories and needing no credentials, is built: repositories added by URL from a client, cloned in by the next command, each branch pulled out as a patch, and branches exported by agents and imported into other sessions.
 What's left:
 
 1. Credentials in the configuration, private repositories the user adds from a client, and pushing pulled commits to a fork or to the upstream under the agents' prefix, started by the user.
@@ -217,6 +239,7 @@ The external repository in a test is a local bare repository reached by a `file:
 Pulling commits out is tested the way a hostile agent would try it: a sandboxed command writes hooks, a git configuration naming programs, attributes with filters and symbolic links out of the workspace, commits, and is pulled out, and the test checks nothing ran on the host and nothing outside the session's refs changed.
 Adding a repository is tested against a local server that refuses anonymous fetches, checking a private repository waits for approval and an agent can't reach a host outside the list.
 A pulled branch's `.patch` is checked to apply with `git am` onto the base and give the same tree.
+An export's patch is checked to stay the same after the branch is rewritten, and an import to bring the commits, with their ids, into sessions that started from the export's base, from a newer one, and from one that already has them.
 A bundle that's too big, or holds a corrupt object, is turned away whole, and any refs in it but the branch asked for are left out.
 Devshells are tested with a small flake whose devshell puts a marker on the path, checking it's there for commands in the repository and not outside it, and that a commit changing the flake doesn't change it.
 

@@ -4,10 +4,10 @@ use fools_bar_protocol::schema::{MessageStatus, ToolCall, ToolResult};
 use serde_json::Value as Json;
 
 use crate::details::{
-    CreateSession, Failure, ListSessions, ReadMessage, ReadSession, SendMessage, Shell,
-    strip_escapes,
+    Commit, CreateSession, Export, Failure, Import, ListSessions, ReadMessage, ReadSession,
+    SendMessage, Shell, strip_escapes,
 };
-use crate::styled::{Line, Span, Style, bold, link, span};
+use crate::styled::{Line, Span, Style, bold, link, page, span};
 
 /// Where a call has got to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,6 +52,8 @@ trait Renderer: Sync {
 fn renderer(tool: &str) -> Option<&'static dyn Renderer> {
     match tool {
         "create_session" => Some(&CreateSessionRenderer),
+        "export" => Some(&ExportRenderer),
+        "import" => Some(&ImportRenderer),
         "list_sessions" => Some(&ListSessionsRenderer),
         "read_session" => Some(&ReadSessionRenderer),
         "send_message" => Some(&SendMessageRenderer),
@@ -462,6 +464,119 @@ impl Renderer for ShellRenderer {
     }
 }
 
+/// How many commits there are, as a summary says it.
+fn commit_count(commits: &[Commit]) -> String {
+    match commits.len() {
+        1 => "1 commit".to_owned(),
+        n => format!("{n} commits"),
+    }
+}
+
+/// Each commit on a line of its own, by the start of its id and its subject.
+fn commit_lines(commits: &[Commit]) -> impl Iterator<Item = Line> + '_ {
+    commits.iter().map(|commit| {
+        vec![
+            span(Style::Dim, format!("{} ", short_commit(&commit.id))),
+            span(Style::Plain, commit.subject.clone()),
+        ]
+    })
+}
+
+/// The start of a commit's id, as git abbreviates them.
+fn short_commit(id: &str) -> &str {
+    id.get(..12).unwrap_or(id)
+}
+
+struct ExportRenderer;
+
+impl Renderer for ExportRenderer {
+    fn call(&self, arguments: Option<&Json>, _expanded: bool) -> Vec<Line> {
+        let mut line = vec![bold(Style::Title, "export")];
+        let repository = arguments.and_then(|a| a.get("repository")?.as_str());
+        let branch = arguments.and_then(|a| a.get("branch")?.as_str());
+        let what = match (repository, branch) {
+            (Some(repository), Some(branch)) => Some(format!("{repository} {branch}")),
+            (repository, branch) => repository.or(branch).map(str::to_owned),
+        };
+        if let Some(what) = what {
+            line.push(span(Style::Plain, " "));
+            line.push(span(Style::Accent, what));
+        }
+        vec![line]
+    }
+
+    fn result(&self, details: &Json, state: State, expanded: bool) -> Option<Vec<Line>> {
+        if state == State::Running && details.is_null() {
+            return Some(vec![vec![span(Style::Warning, "⋮ exporting…")]]);
+        }
+        let details: Export = serde_json::from_value(details.clone()).ok()?;
+        let mut summary = vec![
+            span(Style::Success, "exported "),
+            span(Style::Plain, commit_count(&details.commits)),
+            span(
+                Style::Muted,
+                format!(" of {} {} as ", details.repository, details.branch),
+            ),
+            span(Style::Accent, details.id.clone()),
+        ];
+        if !details.patch.is_empty() {
+            summary.push(span(Style::Muted, " · "));
+            summary.push(page(Style::Accent, "patch", details.patch.clone()));
+        }
+        let mut lines = vec![summary];
+        if let Some(description) = &details.description {
+            lines.push(vec![span(Style::Dim, first_line(description))]);
+        }
+        if expanded {
+            lines.extend(commit_lines(&details.commits));
+        }
+        Some(lines)
+    }
+}
+
+struct ImportRenderer;
+
+impl Renderer for ImportRenderer {
+    fn call(&self, arguments: Option<&Json>, _expanded: bool) -> Vec<Line> {
+        let mut line = vec![bold(Style::Title, "import")];
+        if let Some(export) = arguments.and_then(|a| a.get("export")?.as_str()) {
+            line.push(span(Style::Plain, " "));
+            line.push(span(Style::Accent, export.to_owned()));
+        }
+        if let Some(session) = session_argument(arguments) {
+            line.push(span(Style::Muted, " from "));
+            line.push(span(Style::Accent, session));
+        }
+        vec![line]
+    }
+
+    fn result(&self, details: &Json, state: State, expanded: bool) -> Option<Vec<Line>> {
+        if state == State::Running && details.is_null() {
+            return Some(vec![vec![span(Style::Warning, "⋮ importing…")]]);
+        }
+        let details: Import = serde_json::from_value(details.clone()).ok()?;
+        let mut summary = vec![
+            span(Style::Success, "imported "),
+            span(Style::Plain, commit_count(&details.commits)),
+            span(Style::Muted, " from "),
+        ];
+        summary.extend(session_spans(&details.title, &details.session));
+        summary.push(span(
+            Style::Muted,
+            format!(" into {} as {}", details.repository, details.reference),
+        ));
+        if !details.patch.is_empty() {
+            summary.push(span(Style::Muted, " · "));
+            summary.push(page(Style::Accent, "patch", details.patch.clone()));
+        }
+        let mut lines = vec![summary];
+        if expanded {
+            lines.extend(commit_lines(&details.commits));
+        }
+        Some(lines)
+    }
+}
+
 /// The start of a session's id, enough to tell sessions apart at a glance.
 fn short_id(id: &str) -> &str {
     id.get(..8).unwrap_or(id)
@@ -654,6 +769,79 @@ mod tests {
         assert_eq!(
             text(&render(&call, Some(&result), State::Complete, true))[2],
             "https://example.com/a.git"
+        );
+    }
+
+    #[test]
+    fn renders_exports_linking_their_patch() {
+        let result = ToolResult {
+            call: "c1".to_owned(),
+            tool: "export".to_owned(),
+            details: json!({
+                "id": "0123abcd",
+                "session": "s",
+                "repository": "project",
+                "branch": "dev",
+                "base": "aaaa",
+                "tip": "bbbb",
+                "commits": [{ "id": "0123456789abcdef", "subject": "second" }],
+                "description": "the fix",
+                "patch": "sessions/s/exports/0123abcd.patch",
+            }),
+            failed: false,
+        };
+        let call = call("export", r#"{"repository": "project"}"#);
+        let lines = render(&call, Some(&result), State::Complete, false);
+        assert_eq!(
+            text(&lines),
+            [
+                "export project",
+                "exported 1 commit of project dev as 0123abcd · patch",
+                "the fix",
+            ]
+        );
+        let patch = lines[1].last().unwrap();
+        assert_eq!(
+            patch.href.as_deref(),
+            Some("sessions/s/exports/0123abcd.patch")
+        );
+        assert_eq!(
+            text(&render(&call, Some(&result), State::Complete, true))[3],
+            "0123456789ab second"
+        );
+    }
+
+    #[test]
+    fn renders_imports() {
+        let result = ToolResult {
+            call: "c1".to_owned(),
+            tool: "import".to_owned(),
+            details: json!({
+                "session": "0123456789abcdef",
+                "title": "fixing",
+                "export": "0123abcd",
+                "repository": "project",
+                "reference": "imports/0123abcd",
+                "commits": [
+                    { "id": "0123456789abcdef", "subject": "one" },
+                    { "id": "fedcba9876543210", "subject": "two" },
+                ],
+                "patch": "sessions/0123456789abcdef/exports/0123abcd.patch",
+            }),
+            failed: false,
+        };
+        let call = call(
+            "import",
+            r#"{"session": "0123456789abcdef", "export": "0123abcd"}"#,
+        );
+        assert_eq!(
+            text(&render(&call, Some(&result), State::Complete, true)),
+            [
+                "import 0123abcd from 01234567",
+                "imported 2 commits from fixing 01234567 into project as imports/0123abcd · patch",
+                "0123456789ab one",
+                "fedcba987654 two",
+            ]
         );
     }
 
