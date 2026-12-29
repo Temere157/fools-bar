@@ -57,6 +57,8 @@ struct Inner {
     retry: Rc<dyn Fn()>,
     /// The heads of each document when it was last stored, so unchanged ones aren't stored again.
     stored: BTreeMap<DocId, Vec<ChangeHash>>,
+    /// Whether the page is shown, so what's on it is being seen.
+    visible: bool,
 }
 
 impl Inner {
@@ -75,6 +77,39 @@ impl Inner {
             }
             None => self.replica.open(id),
         }
+    }
+
+    /// Records that the user has seen the new messages of the sessions open on the page, if it's shown.
+    ///
+    /// Only a session on screen is open, so an open one is one the user is looking at.
+    fn mark_seen(&mut self) {
+        if !self.visible {
+            return;
+        }
+        let Some(index) = self
+            .replica
+            .doc(&DocId::Index)
+            .and_then(|d| Index::read(d).ok())
+        else {
+            return;
+        };
+        let unseen: Vec<_> = self
+            .replica
+            .open_docs()
+            .filter_map(|doc| match doc {
+                DocId::Session(id) => index.get(id).filter(|e| e.unseen()),
+                _ => None,
+            })
+            .map(|e| (e.id.clone(), e.posted))
+            .collect();
+        if unseen.is_empty() {
+            return;
+        }
+        self.replica.change(&DocId::Index, |tx| {
+            for (id, posted) in &unseen {
+                schema::mark_seen(tx, id, *posted);
+            }
+        });
     }
 
     /// Stores the open documents that changed since they were last stored.
@@ -136,6 +171,7 @@ impl Client {
             flush: Box::new(|_| {}),
             retry: Rc::new(|| {}),
             stored: BTreeMap::new(),
+            visible: true,
         };
         inner.open(DocId::Index);
         inner.open(DocId::Agents);
@@ -221,6 +257,7 @@ impl Client {
                     inner.open(DocId::Agents);
                 }
             }
+            inner.mark_seen();
             Ok::<_, ReceiveError>(received)
         });
         match result {
@@ -272,7 +309,18 @@ impl Client {
     }
 
     pub fn open(&self, id: &SessionId) {
-        self.update_inner(|inner| inner.open(DocId::Session(id.clone())));
+        self.update_inner(|inner| {
+            inner.open(DocId::Session(id.clone()));
+            inner.mark_seen();
+        });
+    }
+
+    /// Sets whether the page is shown, marking the sessions on it seen when it comes back.
+    pub fn set_visible(&self, visible: bool) {
+        self.update_inner(|inner| {
+            inner.visible = visible;
+            inner.mark_seen();
+        });
     }
 
     /// Closes a session, storing it first so it can be read again while the server can't be reached.

@@ -187,6 +187,8 @@ impl SessionTask {
             if self.notice_repositories(&doc)? {
                 session = doc.read(Session::read)?;
             }
+            self.index
+                .change(|tx| schema::set_session_posted(tx, &self.id, session.posted()))?;
             let mut pending = session.pending(&author);
             if pending == Some(Pending::Reply) && gave_up(&session) {
                 pending = None;
@@ -223,7 +225,6 @@ impl SessionTask {
             };
             if let (Some(Pending::Reply | Pending::Unfinished(_)), Some(agent)) = (&pending, &agent)
             {
-                self.set_status(SessionStatus::Running)?;
                 match self.hold_slot(&doc, agent, &mut slot).await? {
                     Holding::Ready => {}
                     Holding::Again => continue,
@@ -246,13 +247,13 @@ impl SessionTask {
                     self.run_calls(&doc, &agent, &reply, &mut slot).await?
                 }
                 (Some(Pending::Reply), Some(agent)) => {
-                    self.set_status(SessionStatus::Running)?;
+                    self.set_status(SessionStatus::Streaming)?;
                     let conversation = conversation(&session, &agent, None);
                     self.reply(&doc, &agent, &conversation).await?
                 }
                 // Every reply this task starts is finished before it looks again, so one still streaming was left by an earlier run of the server.
                 (Some(Pending::Unfinished(reply)), Some(agent)) => {
-                    self.set_status(SessionStatus::Running)?;
+                    self.set_status(SessionStatus::Streaming)?;
                     let conversation = conversation(&session, &agent, Some(&reply));
                     let message = session.messages.iter().find(|m| m.id == reply);
                     let partial = message.map(|m| m.text.clone()).unwrap_or_default();
@@ -315,6 +316,7 @@ impl SessionTask {
                     }
                     // Another session may as well use the slot while this one waits.
                     slot = None;
+                    self.set_status(SessionStatus::Running)?;
                     failures += 1;
                     let delay = backoff(failures);
                     tracing::info!("session {}: resuming in {delay:?}", self.id);
@@ -409,12 +411,6 @@ impl SessionTask {
             }
             *slot = None;
         }
-        if slots.free() == 0 {
-            tracing::info!(
-                "session {}: waiting for a slot of provider {provider}",
-                self.id
-            );
-        }
         let mut changed = doc.subscribe();
         // A stop written since the session was last looked at, before subscribing, wouldn't show as a change.
         if doc.read(schema::unhandled_stop) {
@@ -422,6 +418,20 @@ impl SessionTask {
         }
         let acquire = slots.acquire(requeued);
         tokio::pin!(acquire);
+        // Shown as queued only if it has to wait, which polling once tells.
+        if let std::task::Poll::Ready(held) = futures::poll!(acquire.as_mut()) {
+            *slot = Some(Held {
+                provider: provider.clone(),
+                slot: held,
+                used: false,
+            });
+            return Ok(Holding::Again);
+        }
+        self.set_status(SessionStatus::Queued)?;
+        tracing::info!(
+            "session {}: waiting for a slot of provider {provider}",
+            self.id
+        );
         loop {
             tokio::select! {
                 () = self.shutdown.cancelled() => return Ok(Holding::Shutdown),

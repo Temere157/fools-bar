@@ -7,13 +7,21 @@ expression: "harness.render(|| view! { <App/> }.into_any())"
 <nav>
 <h2>Sessions</h2>
 <ul class="sessions">
-<li class="">lead<!>
+<li class="">
+<span class="activity idle">
+</span>lead<!>
 </li>
-<li class="created" style="--depth: 1;">helper<!>
+<li class="created" style="--depth: 1;">
+<span class="activity idle">
+</span>helper<!>
 </li>
-<li class="">elsewhere<!> <span class="links">created by default in session 2Weux4NkYPA</span>
+<li class="">
+<span class="activity idle">
+</span>elsewhere<!> <span class="links">created by default in session 2Weux4NkYPA</span>
 </li>
-<li class="">fork<!> <span class="links">forked-from helper</span>
+<li class="">
+<span class="activity idle">
+</span>fork<!> <span class="links">forked-from helper</span>
 </li>
 <!>
 </ul>

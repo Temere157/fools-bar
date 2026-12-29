@@ -1,6 +1,7 @@
 //! The terminal client: a list of sessions, and a view of one where you post messages and watch the replies arrive.
 //!
 //! The sessions list shows the sessions an agent created under the session that created it, with any other links dim beside a session; a session's view starts with all its links, both ways.
+//! Each session's line starts with a dot showing what the server is doing with it, filled while it has messages the user hasn't seen, until it's opened.
 //!
 //! A reasoning model's thinking is shown folded to one line above its reply, and tab unfolds all of it in every reply, as there is no per-message cursor to unfold just one.
 //! A reply's tool calls follow its text, each with its result, rendered by the tools crate's renderers, folded to a summary and unfolded by tab with the thinking.
@@ -37,6 +38,23 @@ use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, List, ListItem, ListState, Paragraph, Wrap};
 use ratatui::{DefaultTerminal, Frame};
+
+/// The dot a session's line in the list starts with, showing what the server is doing with it and whether it has messages the user hasn't seen.
+///
+/// As in the web UI, it's filled while there's something new and hollow otherwise, and its colour says what the server is doing: blue when idle, dim while queued, yellow while running, and green and blinking while writing a reply.
+/// An idle session with nothing new has none.
+fn status_marker(status: SessionStatus, unseen: bool) -> Span<'static> {
+    let dot = if unseen { "● " } else { "○ " };
+    match status {
+        SessionStatus::Idle if !unseen => Span::raw("  "),
+        SessionStatus::Idle => Span::raw(dot).fg(Color::Blue),
+        SessionStatus::Queued => Span::raw(dot).dim(),
+        SessionStatus::Running => Span::raw(dot).fg(Color::Yellow),
+        SessionStatus::Streaming => Span::raw(dot)
+            .fg(Color::Green)
+            .add_modifier(Modifier::SLOW_BLINK),
+    }
+}
 
 /// The sockets to try for an instance, in order: the user's service, then the system's.
 pub fn socket_candidates(instance: &str, runtime_dir: Option<&Path>) -> Vec<PathBuf> {
@@ -156,7 +174,21 @@ impl App {
             self.input.clear();
             self.screen = Screen::Sessions { selected: 0 };
         }
+        self.mark_seen();
         Ok(())
+    }
+
+    /// Records that the user has seen the session on screen's new messages, if it has any.
+    fn mark_seen(&mut self) {
+        let Screen::Session { id } = &self.screen else {
+            return;
+        };
+        let Some(entry) = self.index().get(id).filter(|e| e.unseen()).cloned() else {
+            return;
+        };
+        self.replica.change(&DocId::Index, |tx| {
+            schema::mark_seen(tx, &entry.id, entry.posted);
+        });
     }
 
     fn index(&self) -> Index {
@@ -179,6 +211,7 @@ impl App {
         self.replica.open(DocId::Session(id.clone()));
         self.input.clear();
         self.screen = Screen::Session { id };
+        self.mark_seen();
     }
 
     pub fn key(&mut self, key: KeyEvent) {
@@ -323,10 +356,7 @@ impl App {
         let Screen::Session { id } = &self.screen else {
             return None;
         };
-        let running = self
-            .index()
-            .get(id)
-            .is_some_and(|e| e.status == SessionStatus::Running);
+        let running = self.index().get(id).is_some_and(|e| e.status.working());
         let stopped = self
             .replica
             .doc(&DocId::Session(id.clone()))
@@ -494,15 +524,14 @@ impl App {
                     .tree()
                     .into_iter()
                     .map(|TreeEntry { entry, depth }| {
-                        let marker = match entry.status {
-                            SessionStatus::Running => "● ",
-                            SessionStatus::Idle => "  ",
-                        };
                         let nesting = match depth {
                             0 => String::new(),
                             depth => format!("{}└ ", "  ".repeat(depth - 1)),
                         };
-                        let mut line = vec![Span::raw(format!("{marker}{nesting}{}", entry.title))];
+                        let mut line = vec![
+                            status_marker(entry.status, entry.unseen()),
+                            Span::raw(format!("{nesting}{}", entry.title)),
+                        ];
                         let others = other_links(&index, entry, depth);
                         if !others.is_empty() {
                             line.push(Span::raw(format!("  {others}")).dim());

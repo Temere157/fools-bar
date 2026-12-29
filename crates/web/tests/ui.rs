@@ -267,6 +267,58 @@ async fn shows_a_session_as_its_reply_streams_in() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn marks_sessions_streaming_and_with_new_messages() {
+    let dir = tempfile::tempdir().unwrap();
+    let shutdown = start_server(dir.path(), false);
+    let mut harness = Harness::connect(dir.path()).await;
+
+    let id = harness.client.create_session("greeting", "default");
+    harness.client.open(&id);
+    harness.flush().await;
+    harness
+        .pump_until(|r| r.loaded(&DocId::Session(id.clone())).then_some(()))
+        .await;
+    harness.client.post(&id, "hello brave new world");
+    harness.flush().await;
+    harness
+        .pump_until(|r| {
+            let index = Index::read(r.doc(&DocId::Index)?).ok()?;
+            (reply(r, &id)?.1 == MessageStatus::Streaming
+                && index.get(&id)?.status == SessionStatus::Streaming)
+                .then_some(())
+        })
+        .await;
+    // Left while the reply streams, so it finishes unseen.
+    harness.client.close(&id);
+    insta::assert_snapshot!(
+        "sessions_streaming",
+        harness.render(|| view! { <App/> }.into_any())
+    );
+
+    harness.wait_idle(&id).await;
+    insta::assert_snapshot!(
+        "sessions_unseen",
+        harness.render(|| view! { <App/> }.into_any())
+    );
+
+    // Opened while the page is hidden, it's not seen until the page shows.
+    let unseen = |client: &Client| client.index().get(&id).is_some_and(|e| e.unseen());
+    harness.client.set_visible(false);
+    harness.client.open(&id);
+    harness.flush().await;
+    assert!(unseen(&harness.client));
+    harness.client.set_visible(true);
+    harness.flush().await;
+    assert!(!unseen(&harness.client));
+    harness.client.close(&id);
+    insta::assert_snapshot!(
+        "sessions_seen",
+        harness.render(|| view! { <App/> }.into_any())
+    );
+    shutdown.cancel();
+}
+
+#[tokio::test(start_paused = true)]
 async fn stops_a_session_from_its_button() {
     let dir = tempfile::tempdir().unwrap();
     let shutdown = start_server(dir.path(), false);

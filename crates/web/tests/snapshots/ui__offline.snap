@@ -7,9 +7,13 @@ expression: "render(&owner, move ||\n{\n    view!\n    {\n        <App/><Session
 <nav>
 <h2>Sessions</h2>
 <ul class="sessions">
-<li class="">elsewhere<!>
+<li class="">
+<span class="activity idle">
+</span>elsewhere<!>
 </li>
-<li class="">trip<!>
+<li class="">
+<span class="activity idle">
+</span>trip<!>
 </li>
 <!>
 </ul>

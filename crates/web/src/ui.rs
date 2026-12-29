@@ -106,9 +106,8 @@ fn Sessions(selected: RwSignal<Option<SessionId>>) -> impl IntoView {
                             let id = id.clone();
                             move || selected.with(|s| s.as_ref() == Some(&id))
                         };
-                        let running = move || {
-                            entry.with(|e| e.as_ref().is_some_and(|e| e.status == SessionStatus::Running))
-                        };
+                        let status = move || entry.with(|e| e.as_ref().map_or(SessionStatus::Idle, |e| e.status));
+                        let unseen = move || entry.with(|e| e.as_ref().is_some_and(|e| e.unseen()));
                         let created = depth > 0;
                         // Links its place in the list doesn't already show.
                         let links = Memo::new({
@@ -127,11 +126,11 @@ fn Sessions(selected: RwSignal<Option<SessionId>>) -> impl IntoView {
                         view! {
                             <li
                                 class:selected=is_selected
-                                class:running=running
                                 class:created=created
                                 style=created.then(|| format!("--depth: {depth}"))
                                 on:click=move |_| selected.set(Some(id.clone()))
                             >
+                                {move || status_marker(status(), unseen())}
                                 {move || entry.with(|e| e.as_ref().map(|e| e.title.clone()))}
                                 {move || links.with(|l| (!l.is_empty()).then(|| view! { " " <span class="links">{l.clone()}</span> }))}
                             </li>
@@ -169,6 +168,30 @@ fn Sessions(selected: RwSignal<Option<SessionId>>) -> impl IntoView {
             </form>
         </nav>
     }
+}
+
+/// The dot a session's line in the list starts with, showing what the server is doing with it and whether it has messages the user hasn't seen.
+///
+/// It's filled while there's something new and hollow otherwise, and its colour and animation say what the server is doing, so an idle session with nothing new has none; it says all of that when hovered.
+fn status_marker(status: SessionStatus, unseen: bool) -> impl IntoView {
+    let doing = match status {
+        SessionStatus::Idle => None,
+        SessionStatus::Queued => Some("Waiting for a model"),
+        SessionStatus::Running => Some("Running"),
+        SessionStatus::Streaming => Some("Writing a reply"),
+    };
+    let label = match (doing, unseen) {
+        (None, false) => None,
+        (None, true) => Some("New messages".to_owned()),
+        (Some(doing), false) => Some(doing.to_owned()),
+        (Some(doing), true) => Some(format!("{doing}, with new messages")),
+    };
+    let class = if unseen {
+        format!("activity {status} new")
+    } else {
+        format!("activity {status}")
+    };
+    view! { <span class=class title=label.clone() aria-label=label></span> }
 }
 
 /// A link to another session, going there through `on_open` if there's somewhere to go.
@@ -263,10 +286,7 @@ pub fn SessionView(
     let running = Memo::new({
         let id = id.clone();
         move |_| {
-            let running = client
-                .index()
-                .get(&id)
-                .is_some_and(|e| e.status == SessionStatus::Running);
+            let running = client.index().get(&id).is_some_and(|e| e.status.working());
             running && !session.with(|s| s.as_ref().is_some_and(Session::stopped))
         }
     });
