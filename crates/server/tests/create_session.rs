@@ -191,3 +191,94 @@ async fn refuses_unknown_templates() {
     );
     assert_eq!(client.index().sessions.len(), 1);
 }
+
+#[tokio::test(start_paused = true)]
+async fn passes_its_repositories_on_to_the_sessions_it_creates() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = TestServer::with_agents(
+        dir.path(),
+        Providers::single(echo(true), "test"),
+        Some(agents(dir.path())),
+    );
+    let mut client = Client::connect(&server.socket).await;
+
+    let creator = client.create_session(1, "lead").await;
+    client
+        .add_repository(&creator, "https://example.com/a.git", Some("dev"))
+        .await;
+    client
+        .add_repository(&creator, "https://example.org/a.git", None)
+        .await;
+    // One that couldn't be cloned is left out.
+    client
+        .add_repository(&creator, "ssh://example.invalid/c.git", None)
+        .await;
+    client
+        .replica
+        .change(&DocId::Session(creator.clone()), |tx| {
+            schema::set_repository_cloned(tx, "c", Err("refused"));
+        });
+    client.flush().await;
+    client
+        .wait_session(&creator, |s| {
+            s.repositories
+                .iter()
+                .all(|r| !r.needs_notice())
+                .then_some(())
+        })
+        .await;
+    // Inherited, they keep their names and branches, and one given again isn't added twice.
+    client
+        .post(
+            &creator,
+            "m1",
+            r#"!call create_session {"title": "helping", "message": "please help", "inherit_repositories": true, "repositories": [{"url": "https://example.com/a.git", "branch": "dev"}, {"url": "https://example.net/b.git"}]}"#,
+        )
+        .await;
+    let s = client
+        .wait_session(&creator, |s| {
+            let last = s.messages.last()?;
+            (last.author == Author::Agent("default".to_owned())
+                && last.status == MessageStatus::Complete
+                && last.calls.is_empty())
+            .then(|| s.clone())
+        })
+        .await;
+    let created = wait_for_created(&mut client, &creator).await;
+    client.open(&created).await;
+    let new = wait_for_messages(&mut client, &created, 5).await;
+    server.stop().await;
+
+    let result = s.messages.iter().find_map(|m| m.result.as_ref()).unwrap();
+    assert!(!result.failed, "{result:?}");
+    assert_eq!(
+        result.details["repositories"],
+        serde_json::json!([
+            "https://example.com/a.git",
+            "https://example.org/a.git",
+            "https://example.net/b.git",
+        ])
+    );
+    let repositories: Vec<_> = new
+        .repositories
+        .iter()
+        .map(|r| (r.name.as_str(), r.url.as_str(), r.branch.as_deref()))
+        .collect();
+    assert_eq!(
+        repositories,
+        [
+            ("a", "https://example.com/a.git", Some("dev")),
+            ("a-2", "https://example.org/a.git", None),
+            ("b", "https://example.net/b.git", None),
+        ]
+    );
+    let notices: Vec<_> = new.messages[1..4].iter().map(|m| m.text.as_str()).collect();
+    assert_eq!(
+        notices,
+        [
+            "The repository a was added to this session, from https://example.com/a.git, branch dev. It will be cloned into /workspace/a before the next command runs.",
+            "The repository a-2 was added to this session, from https://example.org/a.git, its default branch. It will be cloned into /workspace/a-2 before the next command runs.",
+            "The repository b was added to this session, from https://example.net/b.git, its default branch. It will be cloned into /workspace/b before the next command runs.",
+        ]
+    );
+}

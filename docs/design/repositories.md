@@ -85,6 +85,13 @@ Sessions from before the notices record nothing told, so each is told once how e
 A tool listing the session's repositories was turned down: the notices already put everything in the conversation where the agent will see it, without it having to think to ask, and a tool would only repeat them.
 Putting the repositories in the system prompt was too, since they change during a session, which would change the prompt and lose the provider's cache.
 
+### Passing them on
+
+An agent handing a task to a session it creates usually wants that session working on the same code, so `create_session` can be asked to give the new session every repository of the caller's, from the same URL and branch and under the same names, beside any it's given by URL.
+They're added as new repositories of the new session, cloned from the mirror by its own first command, so they start from their branch as it is then, not from the caller's base or its commits, which reach another session only through the patches [messaging](messaging.md#still-to-do) plans to use.
+A repository the caller couldn't clone is left out, since it would only fail again.
+Inheriting gives the agent nothing it couldn't name by URL already, and each session's approvals, once they exist, stay its own, so a private repository the caller was approved to fetch waits for approval again in the new session.
+
 ### Cloning in
 
 The server writes a [git bundle](https://git-scm.com/docs/git-bundle) of the starting branch from the mirror, hands it to a sandboxed git on its standard input to clone from, and records the commit it cloned as the session's base for that repository.
