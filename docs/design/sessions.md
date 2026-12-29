@@ -72,6 +72,10 @@ So a provider can be configured with how many slots it has, and the server only 
 A session keeps the slot it's given for as long as it runs: through its tool calls and the replies after them, so its next request finds its conversation still cached.
 It gives the slot up once it goes idle, is stopped, or fails and waits to retry.
 A session with a long run of work would otherwise keep every other session waiting until it finished, so once it has held a slot for a while, five minutes by default, and another session is waiting, it gives the slot up at the next chance, before its next reply or while a tool runs, and waits for one again behind that session.
+A session waiting to answer a message from the session holding a slot makes it give the slot up sooner, though: once the holder has been running a tool for a few seconds, however briefly it has held the slot.
+The holder has probably sent that message and wants the answer, and an agent may wait for it with a tool call, such as sleeping in `shell`, rather than by ending its reply as [messaging](messaging.md#answers-come-back-as-messages) intends; keeping the slot through that call would leave the only slot that could produce the answer held by the session waiting for it.
+The few seconds let the holder keep its slot through what it's likely to do after sending a message without waiting for the answer: say what it sent, or carry on with commands that are soon done, starting with the call that sent the message.
+The slot given up goes to the next session in the queue, which is the one waiting to answer only if none queued ahead of it.
 A session that has just given its slot up doesn't count as waiting until it has waited that long too, or giving one slot to a newcomer would make the next holder give its slot to the session that gave way, and so on through every slot, evicting every cache for one new session.
 A session given a slot always starts a reply in it before giving it up, so sessions can't keep handing a slot back and forth without either replying.
 A session waiting for a slot is shown as queued, and the user stopping it takes it out of the queue.

@@ -6,9 +6,10 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use common::{Client, TestServer, echo};
-use fools_bar_protocol::schema::{Index, MessageStatus, Session, SessionStatus};
+use fools_bar_protocol::schema::{Author, Index, MessageStatus, Session, SessionStatus};
 use fools_bar_protocol::{DocId, SessionId};
-use fools_bar_server::{ModelRef, ProviderEntry, Providers, Slots};
+use fools_bar_server::{Echo, ModelRef, ProviderEntry, Providers, Slots};
+use serde_json::json;
 
 /// An agents directory in `dir` whose `default` template can list sessions, so a reply can make a call and reply again to its result.
 fn agents(dir: &Path) -> PathBuf {
@@ -24,8 +25,12 @@ fn agents(dir: &Path) -> PathBuf {
 
 /// The echo provider with a single slot, given up after `share_after` to a session waiting.
 fn one_slot(share_after: Duration) -> Providers {
+    one_slot_of(echo(true), share_after)
+}
+
+fn one_slot_of(echo: Echo, share_after: Duration) -> Providers {
     let entry = ProviderEntry {
-        provider: Box::new(echo(true)),
+        provider: Box::new(echo),
         models: Some(vec!["test".to_owned()]),
         slots: Some(Slots::new(1, share_after)),
     };
@@ -190,4 +195,106 @@ async fn messages_written_while_waiting_for_a_slot_get_one_reply() {
 
     let texts: Vec<_> = messages.iter().map(|(_, _, t)| t.as_str()).collect();
     assert_eq!(texts, ["first", "second", "third", "third"]);
+}
+
+#[tokio::test]
+async fn gives_a_slot_up_while_a_tool_runs_to_a_session_waiting_to_answer_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let agents = dir.path().join("agents");
+    std::fs::create_dir_all(&agents).unwrap();
+    std::fs::write(agents.join("default.md"), "---\ntools:\n  - shell\n---\n").unwrap();
+    // Answering at once, since the command runs on the real clock.
+    let echo = Echo {
+        delay: Duration::ZERO,
+        word_delay: Duration::ZERO,
+        continues: true,
+        reasons: false,
+    };
+    let providers = one_slot_of(echo, Duration::from_secs(3600));
+    let server = TestServer::with_agents(dir.path(), providers, Some(agents));
+    let mut client = Client::connect(&server.socket).await;
+    let a = client.create_session(1, "a").await;
+    let b = client.create_session(2, "b").await;
+
+    // Session a waits for an answer the way some agents do, by sleeping, holding the only slot.
+    let call = format!("!call shell {}", json!({ "command": "sleep 600" }));
+    client.post(&a, "m1", &call).await;
+    client
+        .wait_session(&a, |s| (s.messages.len() == 3).then_some(()))
+        .await;
+    // Session b is already waiting for the slot, for the user, when the message from a arrives, as a's `send_message` would write it.
+    client.post(&b, "m2", "first").await;
+    client
+        .wait_for(|r| {
+            let index = Index::read(r.doc(&DocId::Index)?).ok()?;
+            (index.get(&b)?.status == SessionStatus::Queued).then_some(())
+        })
+        .await;
+    client
+        .post_all(&b, &[("m3", Author::in_session(&a, "default"), None, "hi")])
+        .await;
+    let answered = tokio::time::timeout(
+        Duration::from_secs(60),
+        client.wait_session(&b, |s| finished(s, 3).then_some(())),
+    )
+    .await;
+    // Session a's sleep is still running, without its slot.
+    let a_finished = finished(&client.session(&a), 3);
+    client.stop(&a, "s1").await;
+    server.stop().await;
+
+    assert!(answered.is_ok(), "{:?}", client.session(&b).messages);
+    assert!(!a_finished);
+}
+
+#[tokio::test(start_paused = true)]
+async fn keeps_a_slot_to_reply_after_sending_a_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let agents = dir.path().join("agents");
+    std::fs::create_dir_all(&agents).unwrap();
+    std::fs::write(
+        agents.join("default.md"),
+        "---\ntools:\n  - send_message\n---\n",
+    )
+    .unwrap();
+    let providers = one_slot(Duration::from_secs(3600));
+    let server = TestServer::with_agents(dir.path(), providers, Some(agents));
+    let mut client = Client::connect(&server.socket).await;
+    let a = client.create_session(1, "a").await;
+    let b = client.create_session(2, "b").await;
+
+    let call = json!({ "session": b.as_str(), "text": "hi" });
+    client
+        .post(&a, "m1", &format!("!call send_message {call}"))
+        .await;
+    // Session b is already waiting for the slot to answer an earlier message from a when the call is made.
+    client
+        .wait_session(&a, |s| (s.messages.len() > 1).then_some(()))
+        .await;
+    client
+        .post_all(
+            &b,
+            &[("m0", Author::in_session(&a, "default"), None, "earlier")],
+        )
+        .await;
+    client
+        .wait_for(|r| {
+            let index = Index::read(r.doc(&DocId::Index)?).ok()?;
+            (index.get(&b)?.status == SessionStatus::Queued).then_some(())
+        })
+        .await;
+    // Whether session a had finished its reply after the call when b's answer started.
+    let mut a_when_b_answered = None;
+    client
+        .wait_for(|r| {
+            let (a, b) = (read(r, &a)?, read(r, &b)?);
+            if b.messages.len() > 2 && a_when_b_answered.is_none() {
+                a_when_b_answered = Some(finished(&a, 4));
+            }
+            (finished(&a, 4) && finished(&b, 3)).then_some(())
+        })
+        .await;
+    server.stop().await;
+
+    assert_eq!(a_when_b_answered, Some(true));
 }
