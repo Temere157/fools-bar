@@ -18,16 +18,36 @@ pub enum Error {
     BaseUrl(String),
     #[error(transparent)]
     Http(#[from] reqwest::Error),
-    #[error("the server answered {status}: {body}")]
+    #[error("the server answered {status}: {}", Abridged(.body))]
     Status { status: u16, body: String },
-    #[error("reading the event stream: {0}")]
+    #[error("reading the event stream: {}", Abridged(.0))]
     Stream(String),
     #[error("parsing an event: {0}")]
     Json(#[from] serde_json::Error),
-    #[error("the server reported an error: {0}")]
+    #[error("the server reported an error: {}", Abridged(.0))]
     Api(String),
     #[error("the event stream ended before the reply finished")]
     Truncated,
+}
+
+/// How many bytes of what a server said an error shows.
+///
+/// A failed request's body can be a whole page, or the request echoed back with its conversation, which would flood the log each time a reply fails.
+const SHOWN: usize = 500;
+
+/// Text from a server, cut to its first [`SHOWN`] bytes when shown.
+struct Abridged<'a>(&'a str);
+
+impl std::fmt::Display for Abridged<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.0.len() <= SHOWN {
+            return f.write_str(self.0);
+        }
+        let end = self.0.floor_char_boundary(SHOWN);
+        let rest = self.0.len() - end;
+        let unit = if rest == 1 { "byte" } else { "bytes" };
+        write!(f, "{}… ({rest} more {unit})", &self.0[..end])
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -407,4 +427,40 @@ struct ToolCallDelta {
 struct FunctionDelta {
     name: Option<String>,
     arguments: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shows_a_short_body_whole() {
+        let error = Error::Status {
+            status: 500,
+            body: "out of memory".to_owned(),
+        };
+        assert_eq!(error.to_string(), "the server answered 500: out of memory");
+    }
+
+    #[test]
+    fn cuts_a_long_body_short() {
+        // A two-byte character straddling the cut is left out whole.
+        let body = format!("{}é{}", "a".repeat(SHOWN - 1), "b".repeat(1000));
+        let error = Error::Status { status: 400, body };
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "the server answered 400: {}… (1002 more bytes)",
+                "a".repeat(SHOWN - 1)
+            )
+        );
+        let error = Error::Api("c".repeat(SHOWN + 1));
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "the server reported an error: {}… (1 more byte)",
+                "c".repeat(SHOWN)
+            )
+        );
+    }
 }
