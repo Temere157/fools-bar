@@ -57,6 +57,31 @@ A cut-off reply with no text yet is started over in place, since there is nothin
 Besides the providers for models, an echo provider replies with the user's message word by word, for trying the clients out without a model.
 It can be set to either continue or start over, so both paths are tested, and to reason before replying, so clients can be tried with reasoning.
 
+## Stopping
+
+The user can stop a session, cutting off whatever its agent is doing: the reply being written, the tool running, or a failed reply waiting to be retried.
+A stopped session then does nothing until the user writes again, not even answering messages from other sessions, since the user stopping it is a sign they want to look before anything carries on.
+
+Like everything else a client does, stopping is an edit to the session's document: the client appends a message of the user's with no text, marked as a stop.
+The session is stopped while the user's last message is a stop, so posting anything after it ends the stop, and nothing needs clearing.
+A stop is a message rather than a field of the session so it has a place in the conversation: clients show it where it happened, and the agent is handed it, as a notice from the server, when it next replies, so it knows its work was cut off on purpose.
+
+The server drops the reply or tool it's running as soon as it sees the stop, which cancels the request to the model and kills a command running in the sandbox, and then finishes off what it cut off:
+
+- A reply is kept as far as it got, since the user saw it, and is handed to the model as its own message from then on.
+  Its tool calls are dropped, as none had run and their arguments may be unfinished, and one with no text yet is marked interrupted, which leaves it out of the conversation.
+- A tool cut off, and every call of a finished reply that hadn't run, is answered with a failure saying the user stopped it, so every call has its result, as APIs expect.
+
+The server records seeing the stop in the same change that finishes off what it cut off, which marks the stop as acted on.
+So it acts on any stop it hasn't yet seen, even one the user has written after, as a client that was offline can bring both at once, and a stop that arrived just before a crash is acted on at startup, from the document alone, as everything else is recovered.
+Finishing off looks at the whole session rather than just what comes before the stop, since a reply or result the server wrote as the stop arrived can be merged after it.
+
+Both clients take `/stop` as a [command](commands.md) making the same edit, the web UI also shows a stop button beside the input while the session is running, and the terminal client stops it on Ctrl+C.
+A server from before stops would take one for an empty message and answer it.
+The schema version isn't raised for that, as it's written into every document's first change, which has to be the same on every replica; the web UI is always its server's own, so only a terminal client newer than its server can send one.
+
+Ctrl+C in the terminal client quits only when there's nothing to stop, and only if pressed twice in quick succession, so a press meant to stop a session that has just finished doesn't quit too.
+
 ## Reasoning
 
 A reasoning model thinks before it writes its reply, and the reply records that thinking alongside its text rather than in it.

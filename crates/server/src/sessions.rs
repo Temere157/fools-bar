@@ -8,6 +8,10 @@
 //!
 //! A reply that makes tool calls is followed by their results, each run in turn once the reply is finished, and the agent replies again once they all are.
 //! A result's message is written, marked streaming, before its tool runs, so a crash partway through leaves a sign: the call is run again if its tool is idempotent, and its result marked interrupted otherwise.
+//!
+//! The user stopping the session is a message too, and while it's the user's last, the session is held.
+//! The task drops whatever reply or tool it's running as soon as it sees the stop, and then finishes off what was cut off, so nothing is left to carry on once the user writes again.
+//! Recording seeing the stop, in the same change as finishing off, marks it acted on, so a stop that arrived just before a crash is acted on at startup, and one the user has already written after is still acted on.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -111,6 +115,8 @@ enum Ended {
     Shutdown,
     /// The provider failed; the reply is left streaming, to be resumed like one a crash cut off.
     Failed,
+    /// The user stopped the session; what was cut off is left streaming, for [`SessionTask::finish_stopped`] to finish off.
+    Stopped,
 }
 
 /// How long to wait before resuming a reply after `failures` failures in a row.
@@ -135,6 +141,11 @@ impl SessionTask {
             let mut session = doc.read(Session::read)?;
             let instance = self.instance(&session);
             let author = instance.author();
+            // Before stamping, which would mark the stop seen.
+            if doc.read(schema::unhandled_stop) {
+                self.finish_stopped(&doc)?;
+                session = doc.read(Session::read)?;
+            }
             // Read again once stamped, so the reply is handed the times the messages will keep.
             if self.stamp_received(&doc, &author)? {
                 session = doc.read(Session::read)?;
@@ -229,15 +240,26 @@ impl SessionTask {
                 }
             };
             match ended {
-                Ended::Complete => failures = 0,
+                Ended::Complete | Ended::Stopped => failures = 0,
                 Ended::Shutdown => return Ok(()),
                 Ended::Failed => {
                     failures += 1;
                     let delay = backoff(failures);
                     tracing::info!("session {}: resuming in {delay:?}", self.id);
-                    tokio::select! {
-                        () = self.shutdown.cancelled() => return Ok(()),
-                        () = tokio::time::sleep(delay) => {}
+                    let sleep = tokio::time::sleep(delay);
+                    tokio::pin!(sleep);
+                    // A stop needn't wait for the retry, including one that came with the failure.
+                    let mut changed = doc.subscribe();
+                    while !doc.read(schema::unhandled_stop) {
+                        tokio::select! {
+                            () = self.shutdown.cancelled() => return Ok(()),
+                            () = &mut sleep => break,
+                            result = changed.changed() => {
+                                if result.is_err() {
+                                    break;
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -301,7 +323,7 @@ impl SessionTask {
 
     /// Generates the rest of a reply that already holds `prefill`, appending as it goes.
     ///
-    /// On shutdown the reply is left marked streaming, for the next run of the server to pick up, and on failure for this one to.
+    /// On shutdown the reply is left marked streaming, for the next run of the server to pick up, on failure for this one to, and on the user stopping the session for it to finish off.
     async fn stream(
         &self,
         doc: &Entry,
@@ -329,6 +351,9 @@ impl SessionTask {
                 () = self.shutdown.cancelled() => return Ok(Ended::Shutdown),
                 result = changed.changed() => {
                     if result.is_ok() {
+                        if doc.read(schema::unhandled_stop) {
+                            return Ok(Ended::Stopped);
+                        }
                         self.stamp_received(doc, &agent.author)?;
                     }
                     continue;
@@ -406,8 +431,12 @@ impl SessionTask {
             .find(|m| m.id == reply)
             .map(|m| m.calls.clone())
             .unwrap_or_default();
+        let mut changed = doc.subscribe();
         for call in &calls {
             let session = doc.read(Session::read)?;
+            if doc.read(schema::unhandled_stop) {
+                return Ok(Ended::Stopped);
+            }
             let tool = self.tool(agent, call);
             let result = match session.result(&call.id) {
                 Some(result) if result.status != MessageStatus::Streaming => continue,
@@ -450,9 +479,19 @@ impl SessionTask {
                         call: &call.id,
                         clock: &*self.config.clock,
                     };
-                    tokio::select! {
-                        () = self.shutdown.cancelled() => return Ok(Ended::Shutdown),
-                        outcome = tool.run(cx, arguments) => outcome,
+                    // Dropping the tool's future stops it, killing any command it runs.
+                    let run = tool.run(cx, arguments);
+                    tokio::pin!(run);
+                    loop {
+                        tokio::select! {
+                            () = self.shutdown.cancelled() => return Ok(Ended::Shutdown),
+                            outcome = &mut run => break outcome,
+                            result = changed.changed() => {
+                                if result.is_ok() && doc.read(schema::unhandled_stop) {
+                                    return Ok(Ended::Stopped);
+                                }
+                            }
+                        }
                     }
                 }
             };
@@ -468,6 +507,64 @@ impl SessionTask {
             })?;
         }
         Ok(Ended::Complete)
+    }
+
+    /// Finishes off what the user stopped, so nothing is left streaming and every call is answered, and records seeing the stop, which marks it acted on, in the same change.
+    ///
+    /// It's run for a stop the server hasn't seen, even if the user has written since, as both may arrive together, such as from a client that was offline.
+    ///
+    /// A reply cut off is kept as far as it got, since the user saw it, but with its calls dropped, as none had run and their arguments may be unfinished; one with no text yet is marked interrupted, leaving it out of the conversation.
+    /// A tool cut off, and every call of a finished reply that hadn't run, is answered with a failure saying the user stopped it, so the agent is told why when the user writes again.
+    ///
+    /// It looks at the whole session rather than just what comes before the stop, since a reply or result the server wrote as the stop arrived may have been merged after it.
+    fn finish_stopped(&self, doc: &Entry) -> anyhow::Result<()> {
+        let session = doc.read(Session::read)?;
+        let streaming: Vec<&Message> = session
+            .messages
+            .iter()
+            .filter(|m| m.author != Author::User && m.status == MessageStatus::Streaming)
+            .collect();
+        let unanswered: Vec<(&Message, &ToolCall)> = session
+            .messages
+            .iter()
+            .filter(|m| m.status == MessageStatus::Complete && m.result.is_none())
+            .flat_map(|m| m.calls.iter().map(move |call| (m, call)))
+            .filter(|(_, call)| session.result(&call.id).is_none())
+            .collect();
+        let unreceived: Vec<&Message> = session
+            .messages
+            .iter()
+            .filter(|m| m.stop && m.metadata.received.is_none())
+            .collect();
+        tracing::info!("session {}: stopped by the user", self.id);
+        let now = self.config.clock.now_ms();
+        doc.change(|tx| {
+            for m in &streaming {
+                if m.result.is_some() {
+                    let details = tools::failure(STOPPED_RUNNING);
+                    schema::set_result(tx, &m.id, &details, true);
+                    schema::set_finished(tx, &m.id, now);
+                    schema::set_message_status(tx, &m.id, MessageStatus::Complete);
+                } else if m.text.trim().is_empty() {
+                    schema::set_message_status(tx, &m.id, MessageStatus::Interrupted);
+                } else {
+                    schema::clear_calls(tx, &m.id);
+                    schema::set_finished(tx, &m.id, now);
+                    schema::set_message_status(tx, &m.id, MessageStatus::Complete);
+                }
+            }
+            for (reply, call) in &unanswered {
+                let id = schema::new_message_id();
+                schema::push_result(tx, &id, &reply.author, &call.id, &call.name, now);
+                schema::set_result(tx, &id, &tools::failure(STOPPED_BEFORE), true);
+                schema::set_finished(tx, &id, now);
+                schema::set_message_status(tx, &id, MessageStatus::Complete);
+            }
+            for m in &unreceived {
+                schema::set_received(tx, &m.id, now);
+            }
+        })?;
+        Ok(())
     }
 
     /// The tool `call` asks for, if it's one of the agent's, or why the call can't be run.
@@ -498,6 +595,19 @@ impl SessionTask {
             .change(|tx| schema::set_session_status(tx, &self.id, status))
     }
 }
+
+/// What a tool cut off by the user stopping the session is answered with.
+const STOPPED_RUNNING: &str =
+    "the user stopped the session while this was running, so it was cut off";
+
+/// What a call that hadn't run when the user stopped the session is answered with.
+const STOPPED_BEFORE: &str = "the user stopped the session before this ran, so it wasn't run";
+
+/// The part of the server that tells an agent, in the conversation it's handed, where the user stopped it.
+const STOP_SOURCE: &str = "stop";
+
+/// What an agent is told in place of the user's stop, which has no text of its own.
+const STOP_NOTICE: &str = "The user stopped the session here, cutting off whatever you were doing.";
 
 /// How many messages from other sessions a session answers in a row, with nothing from the user between them, before it stops and waits for the user, so two sessions can't keep each other replying forever.
 const LIMIT: usize = 10;
@@ -569,14 +679,23 @@ fn conversation(session: &Session, replying: &Agent<'_>, excluding: Option<&str>
         } else {
             Role::User
         };
-        let part = Part {
-            author: m.author.clone(),
-            text: m.text.clone(),
-            time: m.sent(),
-            note: m
-                .author
-                .session()
-                .map(|(session, agent)| answering_note(&session, agent, can_send)),
+        let part = if m.stop {
+            Part {
+                author: Author::System(STOP_SOURCE.to_owned()),
+                text: STOP_NOTICE.to_owned(),
+                time: m.sent(),
+                note: None,
+            }
+        } else {
+            Part {
+                author: m.author.clone(),
+                text: m.text.clone(),
+                time: m.sent(),
+                note: m
+                    .author
+                    .session()
+                    .map(|(session, agent)| answering_note(&session, agent, can_send)),
+            }
         };
         match turns.last_mut() {
             Some(turn) if turn.role == role && turn.result_of.is_none() => {

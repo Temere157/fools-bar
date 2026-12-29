@@ -11,7 +11,7 @@ use fools_bar_protocol::schema::{
 };
 use fools_bar_protocol::{DocId, Replica};
 use fools_bar_server::{Clock, Config, ECHO_REASONING, Echo, Listener, Providers, SandboxConfig};
-use fools_bar_tui::{App, CLIENT, Sources, socket_candidates};
+use fools_bar_tui::{App, CLIENT, QUIT_WINDOW, Sources, socket_candidates};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use tokio_util::sync::CancellationToken;
@@ -104,6 +104,25 @@ impl Harness {
         self.connection.send(&mut self.app.replica).await.unwrap();
     }
 
+    /// Waits until the server has finished working on every session, so whether one shows as running doesn't depend on timing.
+    async fn wait_idle(&mut self) {
+        self.pump_until(|r| {
+            let index = Index::read(r.doc(&DocId::Index)?).ok()?;
+            index
+                .sessions
+                .iter()
+                .all(|e| e.status == SessionStatus::Idle)
+                .then_some(())
+        })
+        .await;
+    }
+
+    async fn ctrl_c(&mut self) {
+        self.app
+            .key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+        self.connection.send(&mut self.app.replica).await.unwrap();
+    }
+
     async fn pump_until<T>(&mut self, mut f: impl FnMut(&Replica) -> Option<T>) -> T {
         loop {
             if let Some(found) = f(&self.app.replica) {
@@ -185,6 +204,7 @@ async fn shows_a_reply_as_it_streams_in() {
     harness
         .reply_is("hello brave new world", MessageStatus::Complete)
         .await;
+    harness.wait_idle().await;
     insta::assert_snapshot!("complete", harness.screen());
     // The message records the client that sent it, and the server records seeing it.
     let sent = harness
@@ -212,6 +232,96 @@ async fn shows_a_reply_as_it_streams_in() {
         })
         .await;
     insta::assert_snapshot!("listed", harness.screen());
+    shutdown.cancel();
+}
+
+#[tokio::test(start_paused = true)]
+async fn stops_a_session_with_a_command() {
+    let dir = tempfile::tempdir().unwrap();
+    let (socket, shutdown) = start_server(dir.path(), false);
+    let mut harness = Harness::connect(&socket).await;
+
+    harness.keys("n").await;
+    harness.keys("greeting").await;
+    harness.key(KeyCode::Enter).await;
+    harness.keys("hello brave new world").await;
+    harness.key(KeyCode::Enter).await;
+    harness
+        .reply_is("hello brave ", MessageStatus::Streaming)
+        .await;
+    harness.keys("/stop").await;
+    harness.key(KeyCode::Enter).await;
+    harness
+        .reply_is("hello brave ", MessageStatus::Complete)
+        .await;
+    harness
+        .pump_until(|r| {
+            let index = Index::read(r.doc(&DocId::Index)?).ok()?;
+            (index.sessions.first()?.status == SessionStatus::Idle).then_some(())
+        })
+        .await;
+    insta::assert_snapshot!("stopped", harness.screen());
+    shutdown.cancel();
+}
+
+#[tokio::test(start_paused = true)]
+async fn ctrl_c_stops_a_running_session_and_quits_an_idle_one_when_pressed_twice() {
+    let dir = tempfile::tempdir().unwrap();
+    let (socket, shutdown) = start_server(dir.path(), false);
+    let mut harness = Harness::connect(&socket).await;
+
+    harness.keys("n").await;
+    harness.keys("greeting").await;
+    harness.key(KeyCode::Enter).await;
+    harness.keys("hello brave new world").await;
+    harness.key(KeyCode::Enter).await;
+    harness
+        .reply_is("hello brave ", MessageStatus::Streaming)
+        .await;
+    harness.ctrl_c().await;
+    harness
+        .reply_is("hello brave ", MessageStatus::Complete)
+        .await;
+    harness
+        .pump_until(|r| {
+            let index = Index::read(r.doc(&DocId::Index)?).ok()?;
+            (index.sessions.first()?.status == SessionStatus::Idle).then_some(())
+        })
+        .await;
+    assert!(!harness.app.should_quit());
+
+    // Once it's idle, a single press only says how to quit.
+    harness.ctrl_c().await;
+    assert!(!harness.app.should_quit());
+    insta::assert_snapshot!("quit_armed", harness.screen());
+    // A second press too long after is taken as a first.
+    tokio::time::sleep(QUIT_WINDOW * 2).await;
+    harness.app.expire_quit();
+    assert_eq!(harness.app.quit_deadline(), None);
+    harness.ctrl_c().await;
+    assert!(!harness.app.should_quit());
+    harness.ctrl_c().await;
+    assert!(harness.app.should_quit());
+    shutdown.cancel();
+}
+
+#[tokio::test(start_paused = true)]
+async fn quits_with_a_command() {
+    let dir = tempfile::tempdir().unwrap();
+    let (socket, shutdown) = start_server(dir.path(), false);
+    let mut harness = Harness::connect(&socket).await;
+
+    harness.keys("n").await;
+    harness.key(KeyCode::Enter).await;
+    harness.keys("/quit").await;
+    harness.key(KeyCode::Enter).await;
+    assert!(harness.app.should_quit());
+    // Nothing is posted.
+    let session = harness
+        .app
+        .replica
+        .doc(&DocId::Session(SessionId::from_bytes([1; 16])));
+    assert!(Session::read(session.unwrap()).unwrap().messages.is_empty());
     shutdown.cancel();
 }
 
@@ -254,6 +364,7 @@ async fn labels_each_message_by_who_wrote_it() {
             (session.messages.len() == 5 && last.status == MessageStatus::Complete).then_some(())
         })
         .await;
+    harness.wait_idle().await;
     insta::assert_snapshot!("authors", harness.screen());
     shutdown.cancel();
 }
@@ -381,6 +492,7 @@ async fn starts_a_session_with_the_chosen_agent() {
     harness.keys("hi").await;
     harness.key(KeyCode::Enter).await;
     harness.reply_is("hi", MessageStatus::Complete).await;
+    harness.wait_idle().await;
     insta::assert_snapshot!("chosen_agent", harness.screen());
 
     let doc = DocId::Session(SessionId::from_bytes([1; 16]));
@@ -428,6 +540,7 @@ async fn shows_a_reply_s_reasoning_folded_until_tab() {
     harness
         .reply_is("hello world", MessageStatus::Complete)
         .await;
+    harness.wait_idle().await;
     insta::assert_snapshot!("thought_complete", harness.screen());
     shutdown.cancel();
 }
@@ -458,6 +571,7 @@ async fn shows_tool_calls_folded_until_tab() {
             (session.messages.len() == 4 && last.status == MessageStatus::Complete).then_some(())
         })
         .await;
+    harness.wait_idle().await;
     insta::assert_snapshot!("tool_call", harness.screen());
 
     harness.key(KeyCode::Tab).await;
@@ -499,6 +613,7 @@ async fn shows_messages_sent_to_other_sessions() {
             (session.messages.len() == 4 && last.status == MessageStatus::Complete).then_some(())
         })
         .await;
+    harness.wait_idle().await;
     insta::assert_snapshot!("message_sent", harness.screen_sized(80, 20));
 
     harness.key(KeyCode::Tab).await;
@@ -535,6 +650,7 @@ async fn shows_shell_commands_and_their_output() {
             (session.messages.len() == 4 && last.status == MessageStatus::Complete).then_some(())
         })
         .await;
+    harness.wait_idle().await;
     insta::assert_snapshot!("shell", harness.screen());
 
     harness.key(KeyCode::Tab).await;

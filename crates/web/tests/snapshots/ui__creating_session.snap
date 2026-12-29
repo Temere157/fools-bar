@@ -51,5 +51,7 @@ expression: "harness.render(move ||\n{\n    view!\n    { <SessionView id=view_id
 <!--<() />-->
 <input type="text" placeholder="Message" role="combobox" aria-autocomplete="list" aria-controls="command-help" aria-expanded="false">
 <button type="submit">Send</button>
+<!>
+<!--<() />-->
 </form>
 </section>

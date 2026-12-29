@@ -79,5 +79,7 @@ Finish reason: stop" class="meta">echo · 5 tokens · [tok/s]</div>
 <!--<() />-->
 <input type="text" placeholder="Message" role="combobox" aria-autocomplete="list" aria-controls="command-help" aria-expanded="false">
 <button type="submit">Send</button>
+<!>
+<!--<() />-->
 </form>
 </section>

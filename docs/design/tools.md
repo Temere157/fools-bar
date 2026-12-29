@@ -174,7 +174,7 @@ On startup:
   Otherwise it isn't run again, since a command may have done half its work and running it twice may not be safe; its result is completed with what it had, marked as interrupted, and the model decides what to do about it.
 - A reply cut off while making its calls is continued or started over like any other reply, and its calls are run only once the reply is finished, so a call is never run on arguments the model hadn't finished writing.
 
-Stopping a reply, once clients can, stops its running tool too, recorded the same way as a crash.
+[Stopping](sessions.md#stopping) a session stops its running tool too, but its result is completed with a failure saying the user stopped it, rather than marked interrupted as after a crash, so the model is told why.
 
 ## Still to do
 

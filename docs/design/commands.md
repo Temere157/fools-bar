@@ -9,9 +9,13 @@ So both clients know commands by the same definitions, which they use to run the
 
 A command is a way for the user to make an edit to the session's document by typing it, the same edit a button or a form could make.
 [Documents are the interface](sessions.md#documents-are-the-interface), so a command needs no request API and no part of the server: the client makes the edit, sync carries it, and the server acts on it as it would on any other.
-`/repository` works this way, adding the repository to the session's list for the next command to clone in.
+`/repository` works this way, adding the repository to the session's list for the next command to clone in, and so does `/stop`, appending the same [stop](sessions.md#stopping) the web UI's stop button does.
 
-Each command is defined once, in the [commands](../../crates/protocol/src/commands.rs) module both clients build, as [renderers](tools.md#renderers) are in the crate they share, with its arguments, a line of help for it and each argument, and the edit it makes.
+A few commands instead act on the client itself, such as `/quit`, which edit nothing.
+Only the clients that can do what such a command asks offer it, and the others neither list it nor take it, so the web UI, which a browser won't let close its own tab, has no `/quit`.
+Each is still defined once with the rest, so its name and help are the same wherever it's offered.
+
+Each command is defined once, in the [commands](../../crates/protocol/src/commands.rs) module both clients build, as [renderers](tools.md#renderers) are in the crate they share, with its arguments, a line of help for it and each argument, and the edit it makes or, for the few that act on the client, what it does.
 The usage shown to the user, such as `/repository <url> [branch]`, is built from the arguments, so it can't fall out of step with what the parser takes.
 The definitions are code rather than data in the catalogue: a client can only run a command it has the code for, so there would be nothing for it to do with one it learned about from the server.
 The web UI is always the server's own version, and the terminal client already refuses a server whose schema differs from its own, as [checking versions](sessions.md#checking-versions) describes, so the commands a client knows always make edits the server understands.

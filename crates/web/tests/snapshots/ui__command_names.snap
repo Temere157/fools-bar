@@ -7,6 +7,9 @@ expression: "render_help(\"/\", None)"
 <li id="command-repository" role="option" aria-selected="true" class="selected">
 <code>/repository &lt;url&gt; [branch]</code> <span class="summary">add a repository for the next command to clone into the sandbox</span>
 </li>
+<li id="command-stop" role="option" aria-selected="false" class="">
+<code>/stop</code> <span class="summary">stop the session until you write again</span>
+</li>
 <!>
 </ul>
 <!>

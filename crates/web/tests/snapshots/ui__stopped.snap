@@ -1,0 +1,61 @@
+---
+source: crates/web/tests/ui.rs
+expression: "harness.render(move || view! { <SessionView id=view_id/> }.into_any())"
+---
+<section class="session">
+<header>
+<!>
+<h2>greeting</h2>
+</header>
+<!>
+<!>
+<ol class="messages">
+<li class="message user">
+<span class="who">you</span>
+<div class="body">
+<!>
+<!--<() />-->
+<span class="text">hello brave new world</span>
+<!>
+<!>
+<!--<() />-->
+<!>
+<!--<() />-->
+</div>
+</li>
+<li class="message  assistant">
+<span class="who">default</span>
+<div class="body">
+<!>
+<!--<() />-->
+<span class="text">hello brave </span>
+<!>
+<!>
+<!--<() />-->
+<div title="Model: default / echo" class="meta">echo</div>
+</div>
+</li>
+<li class="message user      stop">
+<span class="who">you</span>
+<div class="body">
+<!>
+<!--<() />-->
+<span class="text">Stopped the session</span>
+<!>
+<!>
+<!--<() />-->
+<!>
+<!--<() />-->
+</div>
+</li>
+<!>
+</ol>
+<form class="post">
+<!>
+<!--<() />-->
+<input type="text" placeholder="Message" role="combobox" aria-autocomplete="list" aria-controls="command-help" aria-expanded="false">
+<button type="submit">Send</button>
+<!>
+<!--<() />-->
+</form>
+</section>

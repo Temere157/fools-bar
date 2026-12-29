@@ -152,3 +152,38 @@ async fn keeps_commands_from_the_rest_of_the_machine() {
     );
     server.stop().await;
 }
+
+#[tokio::test]
+async fn stopping_the_session_kills_the_command_running() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = start(dir.path());
+    let mut client = Client::connect(&server.socket).await;
+    let session = client.create_session(1, "first").await;
+
+    let call = format!("!call shell {}", json!({ "command": "sleep 600" }));
+    client.post(&session, "m1", &call).await;
+    // The call's result is started, marked streaming, as its command starts.
+    client
+        .wait_session(&session, |s| (s.messages.len() == 3).then_some(()))
+        .await;
+    client.stop(&session, "s1").await;
+    let s = client
+        .wait_session(&session, |s| {
+            let result = s.messages.get(2)?;
+            (result.status == MessageStatus::Complete).then(|| s.clone())
+        })
+        .await;
+    let result = s.messages[2].result.as_ref().unwrap();
+    assert!(result.failed);
+    assert_eq!(
+        result.details,
+        json!({ "error": "the user stopped the session while this was running, so it was cut off" })
+    );
+
+    // The agent carries on once the user writes again.
+    client.post(&session, "m2", "hello").await;
+    let s = wait_for_messages(&mut client, &session, 6).await;
+    server.stop().await;
+    assert!(s.messages[3].stop);
+    assert_eq!(s.messages[5].text, "hello");
+}

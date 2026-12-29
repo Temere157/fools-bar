@@ -9,13 +9,18 @@
 //! A new session is given the agent picked from the catalogue below its title.
 //! A draft starting with `/` is a command, with the commands it could be, or the arguments of the one it is, listed above the input as it's typed.
 //!
+//! Ctrl+C stops the session on screen while it's running, as `/stop` does.
+//! Otherwise it quits, but only if pressed twice within [`QUIT_WINDOW`], so a press meant to stop a session that has just gone idle doesn't also quit; the first press says so in the status line.
+//!
 //! [`App`] holds what's on screen and the client's copies of the documents, and does no I/O, so tests drive it with keys and render it to text; [`run`] connects it to the terminal and the server.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use tokio::time::Instant;
+
 use crossterm::event::{Event, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use fools_bar_protocol::commands::{self, Draft, Help};
+use fools_bar_protocol::commands::{self, Action, Draft, Help};
 use fools_bar_protocol::connection::{self, Connection};
 use fools_bar_protocol::replica::ReceiveError;
 use fools_bar_protocol::schema::{
@@ -45,6 +50,12 @@ pub fn socket_candidates(instance: &str, runtime_dir: Option<&Path>) -> Vec<Path
 
 /// What the client records itself as on the messages it sends.
 pub const CLIENT: &str = concat!(env!("CARGO_PKG_NAME"), "/", env!("CARGO_PKG_VERSION"));
+
+/// What's shown in place of the text of the user stopping a session, which has none.
+const STOPPED: &str = "stopped the session";
+
+/// How soon a second Ctrl+C has to follow the first to quit.
+pub const QUIT_WINDOW: Duration = Duration::from_secs(1);
 
 /// Supplies what would otherwise make the client's output differ between runs.
 pub struct Sources {
@@ -92,6 +103,8 @@ pub struct App {
     unfold: bool,
     connected: bool,
     quit: bool,
+    /// Until when a Ctrl+C quits, after one that didn't.
+    quit_armed: Option<Instant>,
     sources: Sources,
 }
 
@@ -110,12 +123,25 @@ impl App {
             unfold: false,
             connected: false,
             quit: false,
+            quit_armed: None,
             sources,
         }
     }
 
     pub fn should_quit(&self) -> bool {
         self.quit
+    }
+
+    /// When a Ctrl+C would stop quitting, if one would quit now.
+    pub fn quit_deadline(&self) -> Option<Instant> {
+        self.quit_armed
+    }
+
+    /// Forgets a Ctrl+C once it's too long ago for another to quit, so the status line stops saying it would.
+    pub fn expire_quit(&mut self) {
+        if self.quit_armed.is_some_and(|until| Instant::now() >= until) {
+            self.quit_armed = None;
+        }
     }
 
     pub fn set_connected(&mut self, connected: bool) {
@@ -160,9 +186,10 @@ impl App {
             return;
         }
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
-            self.quit = true;
+            self.interrupt();
             return;
         }
+        self.quit_armed = None;
         let index = self.index();
         let catalogue = self.catalogue();
         match &mut self.screen {
@@ -276,6 +303,49 @@ impl App {
         }
     }
 
+    /// Ctrl+C: stops the session on screen if it's running, and otherwise quits if pressed again soon after.
+    fn interrupt(&mut self) {
+        if let Some(id) = self.running_session() {
+            self.quit_armed = None;
+            self.stop(&id);
+            return;
+        }
+        let now = Instant::now();
+        if self.quit_armed.is_some_and(|until| now < until) {
+            self.quit = true;
+        } else {
+            self.quit_armed = Some(now + QUIT_WINDOW);
+        }
+    }
+
+    /// The session on screen, if the server is working on it and the user hasn't already stopped it.
+    fn running_session(&self) -> Option<SessionId> {
+        let Screen::Session { id } = &self.screen else {
+            return None;
+        };
+        let running = self
+            .index()
+            .get(id)
+            .is_some_and(|e| e.status == SessionStatus::Running);
+        let stopped = self
+            .replica
+            .doc(&DocId::Session(id.clone()))
+            .and_then(|doc| Session::read(doc).ok())
+            .is_some_and(|s| s.stopped());
+        (running && !stopped).then(|| id.clone())
+    }
+
+    /// Stops the session, as `/stop` does.
+    fn stop(&mut self, id: &SessionId) {
+        let cx = commands::Context {
+            now: (self.sources.now_ms)(),
+            client: CLIENT,
+            user_agent: None,
+        };
+        self.replica
+            .change(&DocId::Session(id.clone()), |tx| commands::stop(tx, &cx));
+    }
+
     fn clear_input(&mut self) {
         self.input.clear();
         self.command = 0;
@@ -288,13 +358,13 @@ impl App {
         if self.help_hidden {
             return None;
         }
-        commands::help(&self.input)
+        commands::help(&self.input, commands::Client::Terminal)
     }
 
     /// Posts the draft, or runs it if it's a command; one still being named is completed to `completion` instead, and one that can't be run is kept, with why.
     fn send(&mut self, id: &SessionId, completion: Option<String>) {
         let doc = DocId::Session(id.clone());
-        match commands::parse(&self.input) {
+        match commands::parse(&self.input, commands::Client::Terminal) {
             Draft::Message(text) => {
                 let text = text.to_owned();
                 let now = (self.sources.now_ms)();
@@ -312,8 +382,16 @@ impl App {
                 });
                 self.clear_input();
             }
+            Draft::Command(invocation) if matches!(invocation.command.action, Action::Quit) => {
+                self.quit = true;
+            }
             Draft::Command(invocation) => {
-                self.replica.change(&doc, |tx| invocation.run(tx));
+                let cx = commands::Context {
+                    now: (self.sources.now_ms)(),
+                    client: CLIENT,
+                    user_agent: None,
+                };
+                self.replica.change(&doc, |tx| invocation.run(tx, &cx));
                 self.clear_input();
             }
             Draft::Invalid(error) => match completion {
@@ -353,12 +431,14 @@ impl App {
         .areas(frame.area());
 
         let hints = match &self.screen {
+            _ if self.quit_armed.is_some() => "ctrl+c again to quit",
             Screen::Sessions { .. } => "enter open · n new · q quit",
             Screen::NewSession { .. } => "enter create · ↑↓ agent · esc cancel",
             Screen::Session { .. } => match self.help() {
                 _ if self.error.is_some() => "esc hide",
                 Some(Help::Names(_)) => "tab complete · ↑↓ command · esc hide",
                 Some(_) => "enter run · esc hide",
+                None if self.running_session().is_some() => "enter send · ctrl+c stop · esc back",
                 None => "enter send · tab unfold · esc back",
             },
         };
@@ -548,10 +628,10 @@ fn message_lines(
             }
             who = Span::raw(indent.clone());
         }
-        let body = Span::raw(message.text.clone());
         let body = match message.author {
-            Author::System(_) => body.dim().italic(),
-            _ => body,
+            _ if message.stop => Span::raw(STOPPED).dim().italic(),
+            Author::System(_) => Span::raw(message.text.clone()).dim().italic(),
+            _ => Span::raw(message.text.clone()),
         };
         let mut text = vec![who, body];
         match message.status {
@@ -706,6 +786,7 @@ pub async fn run(terminal: &mut DefaultTerminal, sockets: &[PathBuf]) -> anyhow:
             Event(Option<std::io::Result<Event>>),
             Message(Result<ServerMessage, connection::Error>),
             Retry,
+            QuitExpired,
         }
         let disconnected = connection.is_none();
         let received = async {
@@ -718,6 +799,7 @@ pub async fn run(terminal: &mut DefaultTerminal, sockets: &[PathBuf]) -> anyhow:
             event = events.next() => Woke::Event(event),
             message = received => Woke::Message(message),
             _ = retry.tick(), if disconnected => Woke::Retry,
+            () = sleep_until(app.quit_deadline()) => Woke::QuitExpired,
         };
         match woke {
             Woke::Event(Some(Ok(Event::Key(key)))) => app.key(key),
@@ -735,9 +817,18 @@ pub async fn run(terminal: &mut DefaultTerminal, sockets: &[PathBuf]) -> anyhow:
             }
             Woke::Message(Err(_)) => connection = None,
             Woke::Retry => connection = connect(sockets, &mut app.replica).await,
+            Woke::QuitExpired => app.expire_quit(),
         }
     }
     Ok(())
+}
+
+/// Waits until `deadline`, or forever if there's none.
+async fn sleep_until(deadline: Option<Instant>) {
+    match deadline {
+        Some(deadline) => tokio::time::sleep_until(deadline).await,
+        None => std::future::pending().await,
+    }
 }
 
 async fn connect(sockets: &[PathBuf], replica: &mut Replica) -> Option<Connection> {

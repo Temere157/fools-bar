@@ -258,6 +258,22 @@ pub fn SessionView(
         })
     });
 
+    // Whether there's anything to stop: the server is working on the session and the user hasn't already stopped it.
+    let running = Memo::new({
+        let id = id.clone();
+        move |_| {
+            let running = client
+                .index()
+                .get(&id)
+                .is_some_and(|e| e.status == SessionStatus::Running);
+            running && !session.with(|s| s.as_ref().is_some_and(Session::stopped))
+        }
+    });
+    let stop = Callback::new({
+        let id = id.clone();
+        move |_: leptos::ev::MouseEvent| client.stop(&id)
+    });
+
     let id_for_links = id.clone();
     let id_for_session_links = id.clone();
     let draft = RwSignal::new(String::new());
@@ -275,7 +291,7 @@ pub fn SessionView(
         }
         draft.with(|text| {
             let end = caret.get().map_or(text.len(), |c| c.min(text.len()));
-            commands::help(text.get(..end).unwrap_or(text))
+            commands::help(text.get(..end).unwrap_or(text), commands::Client::Web)
         })
     });
     let candidates = move || match help.get() {
@@ -335,7 +351,7 @@ pub fn SessionView(
         if text.trim().is_empty() {
             return;
         }
-        match commands::parse(&text) {
+        match commands::parse(&text, commands::Client::Web) {
             Draft::Message(message) => client.post(&id, message),
             Draft::Command(invocation) => client.run(&id, &invocation),
             Draft::Invalid(why) => {
@@ -448,6 +464,9 @@ pub fn SessionView(
                         on:click=move |_| track_caret()
                     />
                     <button type="submit">"Send"</button>
+                    <Show when=move || running.get()>
+                        <button type="button" class="stop" on:click=move |ev| stop.run(ev)>"Stop"</button>
+                    </Show>
                 </form>
             </Show>
         </section>
@@ -534,6 +553,9 @@ pub fn CommandHelp(
     }
 }
 
+/// What's shown in place of the text of the user stopping a session, which has none.
+const STOPPED: &str = "Stopped the session";
+
 /// A message, rerendering only the parts of it that change.
 #[component]
 fn MessageRow(
@@ -590,6 +612,7 @@ fn MessageRow(
     };
     let status = Memo::new(move |_| message.with(|m| m.as_ref().map(|m| m.status)));
     let text = Memo::new(move |_| message.with(|m| m.as_ref().map(|m| m.text.clone())));
+    let stop = Memo::new(move |_| message.with(|m| m.as_ref().is_some_and(|m| m.stop)));
     let reasoning = Memo::new(move |_| {
         message.with(|m| m.as_ref().map(|m| m.reasoning.clone()).unwrap_or_default())
     });
@@ -617,6 +640,7 @@ fn MessageRow(
             class:streaming=move || status.get() == Some(MessageStatus::Streaming)
             class:interrupted=move || status.get() == Some(MessageStatus::Interrupted)
             class:unsent=move || is_unsent.get()
+            class:stop=move || stop.get()
         >
             {who}
             <div class="body">
@@ -627,7 +651,9 @@ fn MessageRow(
                         <div class="reasoning-text">{move || reasoning.get()}</div>
                     </details>
                 </Show>
-                <span class="text">{move || text.get().unwrap_or_default()}</span>
+                <span class="text">
+                    {move || if stop.get() { STOPPED.to_owned() } else { text.get().unwrap_or_default() }}
+                </span>
                 <For
                     each=move || call_ids.get()
                     key=String::clone

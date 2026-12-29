@@ -3,6 +3,9 @@
 //! A draft starting with `/` is a command, and is never posted: [`parse`] says what it does, or why it can't be run.
 //! A message that has to start with `/` is typed with `//`, and posted with one `/` removed.
 //! [`help`] says what to show while a draft is typed, from the same parsing, so the help and what running it does always agree.
+//!
+//! Most commands are edits to the session's document, which any client can make.
+//! A few are actions of the client itself, such as quitting, and only the clients that can do them offer them: the others neither list nor take them.
 
 use automerge::transaction::Transaction;
 
@@ -14,7 +17,33 @@ pub struct Command {
     pub arguments: &'static [Argument],
     /// What the command does, in one line.
     pub summary: &'static str,
-    run: fn(&mut Transaction<'_>, &[&str]),
+    pub action: Action,
+}
+
+/// What running a command does.
+#[derive(Clone, Copy)]
+pub enum Action {
+    /// An edit to the session's document, given the command's arguments.
+    Edit(fn(&mut Transaction<'_>, &[&str], &Context<'_>)),
+    /// Quits the client, which only the terminal client can do; a browser won't let a page close its own tab.
+    Quit,
+}
+
+/// The client a draft is typed in, which decides the commands on offer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Client {
+    Terminal,
+    Web,
+}
+
+/// What a command's edit needs to know of the client running it.
+pub struct Context<'a> {
+    /// The time by the client's clock, in milliseconds since the Unix epoch.
+    pub now: i64,
+    /// The client's name and version, as a message it posts records them.
+    pub client: &'a str,
+    /// The browser's user agent, in the web UI.
+    pub user_agent: Option<&'a str>,
 }
 
 /// One of a command's arguments.
@@ -36,30 +65,61 @@ pub enum Kind {
 }
 
 /// Every command, in the order they're listed.
-pub const COMMANDS: &[Command] = &[Command {
-    name: "repository",
-    arguments: &[
-        Argument {
-            name: "url",
-            optional: false,
-            kind: Kind::Word,
-            description: "where to clone the repository from",
-        },
-        Argument {
-            name: "branch",
-            optional: true,
-            kind: Kind::Word,
-            description: "the branch to start from, by default the repository's default branch",
-        },
-    ],
-    summary: "add a repository for the next command to clone into the sandbox",
-    run: |tx, args| schema::add_repository_at(tx, args[0], args.get(1).copied()),
-}];
+pub const COMMANDS: &[Command] = &[
+    Command {
+        name: "repository",
+        arguments: &[
+            Argument {
+                name: "url",
+                optional: false,
+                kind: Kind::Word,
+                description: "where to clone the repository from",
+            },
+            Argument {
+                name: "branch",
+                optional: true,
+                kind: Kind::Word,
+                description: "the branch to start from, by default the repository's default branch",
+            },
+        ],
+        summary: "add a repository for the next command to clone into the sandbox",
+        action: Action::Edit(|tx, args, _| {
+            schema::add_repository_at(tx, args[0], args.get(1).copied())
+        }),
+    },
+    Command {
+        name: "stop",
+        arguments: &[],
+        summary: "stop the session until you write again",
+        action: Action::Edit(|tx, _, cx| stop(tx, cx)),
+    },
+    Command {
+        name: "quit",
+        arguments: &[],
+        summary: "quit the client",
+        action: Action::Quit,
+    },
+];
+
+/// Stops the session, as `/stop` and the clients' buttons for it do.
+pub fn stop(tx: &mut Transaction<'_>, cx: &Context<'_>) {
+    let id = schema::new_message_id();
+    schema::push_stop(tx, &id, cx.now);
+    schema::set_client(tx, &id, cx.client, cx.user_agent);
+}
 
 impl Command {
-    /// The command with this name, if there is one.
-    pub fn named(name: &str) -> Option<&'static Command> {
-        COMMANDS.iter().find(|c| c.name == name)
+    /// The command with this name, if `client` offers one.
+    pub fn named(name: &str, client: Client) -> Option<&'static Command> {
+        offered(client).find(|c| c.name == name)
+    }
+
+    /// Whether `client` can run the command.
+    pub fn offered_by(&self, client: Client) -> bool {
+        match self.action {
+            Action::Edit(_) => true,
+            Action::Quit => client == Client::Terminal,
+        }
     }
 
     /// How the command is typed, such as `/repository <url> [branch]`.
@@ -126,14 +186,26 @@ impl PartialEq for Command {
 impl Eq for Command {}
 
 impl Invocation<'_> {
-    /// Makes the command's edit to the session's document.
-    pub fn run(&self, tx: &mut Transaction<'_>) {
-        (self.command.run)(tx, &self.arguments);
+    /// Makes the command's edit to the session's document, if it's an edit.
+    pub fn run(&self, tx: &mut Transaction<'_>, cx: &Context<'_>) {
+        if let Action::Edit(edit) = self.command.action {
+            edit(tx, &self.arguments, cx);
+        }
+    }
+
+    /// Whether the command edits the session's document, rather than being an action of the client's own.
+    pub fn edits(&self) -> bool {
+        matches!(self.command.action, Action::Edit(_))
     }
 }
 
+/// The commands `client` offers, in the order they're listed.
+pub fn offered(client: Client) -> impl Iterator<Item = &'static Command> {
+    COMMANDS.iter().filter(move |c| c.offered_by(client))
+}
+
 /// Says what a draft is: a message to post, a command to run, or a command that can't be.
-pub fn parse(text: &str) -> Draft<'_> {
+pub fn parse(text: &str, client: Client) -> Draft<'_> {
     let trimmed = text.trim_start();
     if let Some(message) = trimmed.strip_prefix("//") {
         return Draft::Message(&trimmed[trimmed.len() - message.len() - 1..]);
@@ -142,7 +214,7 @@ pub fn parse(text: &str) -> Draft<'_> {
         return Draft::Message(text);
     };
     let (name, rest) = split_word(rest);
-    let Some(command) = Command::named(name) else {
+    let Some(command) = Command::named(name, client) else {
         return Draft::Invalid(unknown(name));
     };
     let arguments = split_arguments(command, rest);
@@ -157,15 +229,14 @@ pub fn parse(text: &str) -> Draft<'_> {
 }
 
 /// What to show while a draft is being typed, given the text before the cursor; nothing for a draft that isn't a command.
-pub fn help(before_cursor: &str) -> Option<Help> {
+pub fn help(before_cursor: &str, client: Client) -> Option<Help> {
     let trimmed = before_cursor.trim_start();
     if trimmed.starts_with("//") {
         return None;
     }
     let rest = trimmed.strip_prefix('/')?;
     let Some((name, rest)) = rest.split_once(char::is_whitespace) else {
-        let matching: Vec<_> = COMMANDS
-            .iter()
+        let matching: Vec<_> = offered(client)
             .filter(|c| c.name.starts_with(rest))
             .collect();
         return Some(if matching.is_empty() {
@@ -174,9 +245,13 @@ pub fn help(before_cursor: &str) -> Option<Help> {
             Help::Names(matching)
         });
     };
-    let Some(command) = Command::named(name) else {
+    let Some(command) = Command::named(name, client) else {
         return Some(Help::Error(unknown(name)));
     };
+    // A command without arguments has no usage to point into, so it's shown as while being named.
+    if command.arguments.is_empty() && rest.trim().is_empty() {
+        return Some(Help::Names(vec![command]));
+    }
     // The cursor is in the last argument begun, or in a new one after whitespace.
     let mut index = split_arguments(command, rest).len();
     if !rest.is_empty() && !rest.ends_with(char::is_whitespace) {
@@ -253,8 +328,16 @@ fn split_arguments<'a>(command: &Command, mut rest: &'a str) -> Vec<&'a str> {
 mod tests {
     use super::*;
 
+    fn parse(text: &str) -> Draft<'_> {
+        super::parse(text, Client::Terminal)
+    }
+
+    fn help(before_cursor: &str) -> Option<Help> {
+        super::help(before_cursor, Client::Terminal)
+    }
+
     fn repository() -> &'static Command {
-        Command::named("repository").unwrap()
+        Command::named("repository", Client::Terminal).unwrap()
     }
 
     #[test]
@@ -317,6 +400,12 @@ mod tests {
         assert_eq!(help("//x"), None);
         assert_eq!(help("/"), Some(Help::Names(COMMANDS.iter().collect())));
         assert_eq!(help("/rep"), Some(Help::Names(vec![repository()])));
+        let stop = Command::named("stop", Client::Terminal).unwrap();
+        assert_eq!(help("/stop "), Some(Help::Names(vec![stop])));
+        assert_eq!(
+            help("/stop now"),
+            Some(Help::Error("too many arguments: /stop".to_owned()))
+        );
         assert_eq!(
             help("/x"),
             Some(Help::Error("no command starts with /x".to_owned()))
@@ -340,6 +429,19 @@ mod tests {
     }
 
     #[test]
+    fn offers_quitting_only_where_the_client_can_quit() {
+        assert!(matches!(parse("/quit"), Draft::Command(i) if !i.edits()));
+        assert_eq!(
+            super::parse("/quit", Client::Web),
+            Draft::Invalid(unknown("quit"))
+        );
+        assert_eq!(
+            super::help("/q", Client::Web),
+            Some(Help::Error("no command starts with /q".to_owned()))
+        );
+    }
+
+    #[test]
     fn an_argument_can_take_the_rest_of_the_line() {
         static REST: Command = Command {
             name: "title",
@@ -350,7 +452,7 @@ mod tests {
                 description: "",
             }],
             summary: "",
-            run: |_, _| {},
+            action: Action::Edit(|_, _, _| {}),
         };
         assert_eq!(REST.usage(), "/title <title…>");
         assert_eq!(split_arguments(&REST, "  a b  c "), vec!["a b  c"]);

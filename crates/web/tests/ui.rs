@@ -191,6 +191,15 @@ impl Harness {
         }
     }
 
+    /// Waits until the server has finished working on the session, so whether it shows as running doesn't depend on timing.
+    async fn wait_idle(&mut self, id: &SessionId) {
+        self.pump_until(|r| {
+            let index = Index::read(r.doc(&DocId::Index)?).ok()?;
+            (index.get(id)?.status == SessionStatus::Idle).then_some(())
+        })
+        .await;
+    }
+
     fn render(&self, view: impl FnOnce() -> AnyView) -> String {
         render(&self.owner, view)
     }
@@ -258,6 +267,51 @@ async fn shows_a_session_as_its_reply_streams_in() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn stops_a_session_from_its_button() {
+    let dir = tempfile::tempdir().unwrap();
+    let shutdown = start_server(dir.path(), false);
+    let mut harness = Harness::connect(dir.path()).await;
+
+    let id = harness.client.create_session("greeting", "default");
+    harness.client.open(&id);
+    harness.flush().await;
+    harness
+        .pump_until(|r| r.loaded(&DocId::Session(id.clone())).then_some(()))
+        .await;
+    harness.client.post(&id, "hello brave new world");
+    harness.flush().await;
+    harness
+        .pump_until(|r| {
+            (reply(r, &id)? == ("hello brave ".into(), MessageStatus::Streaming)).then_some(())
+        })
+        .await;
+
+    // What the stop button does.
+    harness.client.stop(&id);
+    harness.flush().await;
+    harness
+        .pump_until(|r| {
+            let index = Index::read(r.doc(&DocId::Index)?).ok()?;
+            let session = Session::read(r.doc(&DocId::Session(id.clone()))?).ok()?;
+            let stop = session.messages.get(2)?;
+            (index.get(&id)?.status == SessionStatus::Idle && stop.metadata.received.is_some())
+                .then_some(())
+        })
+        .await;
+    assert_eq!(
+        harness.pump_until(|r| reply(r, &id)).await,
+        ("hello brave ".into(), MessageStatus::Complete)
+    );
+    // The button is gone, as there's nothing left to stop.
+    let view_id = id.clone();
+    insta::assert_snapshot!(
+        "stopped",
+        harness.render(move || view! { <SessionView id=view_id/> }.into_any())
+    );
+    shutdown.cancel();
+}
+
+#[tokio::test(start_paused = true)]
 async fn starts_a_session_with_the_chosen_agent() {
     let dir = tempfile::tempdir().unwrap();
     let agents = dir.path().join("agents");
@@ -290,6 +344,7 @@ async fn starts_a_session_with_the_chosen_agent() {
     harness
         .pump_until(|r| (reply(r, &id)? == ("hi".into(), MessageStatus::Complete)).then_some(()))
         .await;
+    harness.wait_idle(&id).await;
     let view_id = id.clone();
     insta::assert_snapshot!(
         "chosen_agent",
@@ -341,6 +396,7 @@ async fn labels_each_message_by_who_wrote_it() {
             (session.messages.len() == 3 && last.status == MessageStatus::Complete).then_some(())
         })
         .await;
+    harness.wait_idle(&id).await;
     let view_id = id.clone();
     insta::assert_snapshot!(
         "authors",
@@ -367,7 +423,7 @@ async fn shows_repositories_with_links_to_their_patches() {
         "/repository https://github.com/b/fools-bar",
         "/repository ssh://example.invalid/c",
     ] {
-        let Draft::Command(invocation) = commands::parse(command) else {
+        let Draft::Command(invocation) = commands::parse(command, commands::Client::Web) else {
             panic!("{command} isn't a command");
         };
         harness.client.run(&id, &invocation);
@@ -395,7 +451,7 @@ async fn shows_repositories_with_links_to_their_patches() {
 fn explains_commands_as_they_are_typed() {
     let owner = Owner::new();
     let render_help = |draft: &str, error: Option<&str>| {
-        let help = commands::help(draft);
+        let help = commands::help(draft, commands::Client::Web);
         let error = error.map(str::to_owned);
         render(&owner, move || {
             let pick = Callback::new(|_: &'static Command| {});
@@ -408,12 +464,15 @@ fn explains_commands_as_they_are_typed() {
         "command_usage",
         render_help("/repository https://example.com/a", None)
     );
-    let Draft::Invalid(why) = commands::parse("/repository ") else {
+    let Draft::Invalid(why) = commands::parse("/repository ", commands::Client::Web) else {
         panic!("/repository with no URL was taken");
     };
     insta::assert_snapshot!("command_error", render_help("/repository ", Some(&why)));
     assert_eq!(render_help("hello", None), render_help("//etc", None));
-    assert!(matches!(commands::help("/nope "), Some(Help::Error(_))));
+    assert!(matches!(
+        commands::help("/nope ", commands::Client::Web),
+        Some(Help::Error(_))
+    ));
 }
 
 #[tokio::test(start_paused = true)]
@@ -446,6 +505,7 @@ async fn folds_a_reply_s_reasoning_away() {
     harness
         .pump_until(|r| (reply(r, &id)?.1 == MessageStatus::Complete).then_some(()))
         .await;
+    harness.wait_idle(&id).await;
     let view_id = id.clone();
     insta::assert_snapshot!(
         "thought",
@@ -482,6 +542,7 @@ async fn shows_a_tool_call_with_its_result() {
             (session.messages.len() == 4 && last.status == MessageStatus::Complete).then_some(())
         })
         .await;
+    harness.wait_idle(&id).await;
     let view_id = id.clone();
     insta::assert_snapshot!(
         "tool_call",
@@ -524,6 +585,7 @@ async fn shows_a_message_sent_to_another_session() {
             (session.messages.len() == 4 && last.status == MessageStatus::Complete).then_some(())
         })
         .await;
+    harness.wait_idle(&id).await;
     let view_id = id.clone();
     insta::assert_snapshot!(
         "message_sent",
@@ -840,6 +902,7 @@ async fn shows_a_shell_command_with_its_output() {
             (session.messages.len() == 4 && last.status == MessageStatus::Complete).then_some(())
         })
         .await;
+    harness.wait_idle(&id).await;
     let view_id = id.clone();
     insta::assert_snapshot!(
         "shell",

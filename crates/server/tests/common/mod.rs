@@ -188,6 +188,14 @@ impl Client {
         self.flush().await;
     }
 
+    /// Stops the session, as a client does when the user presses its stop button.
+    pub async fn stop(&mut self, id: &SessionId, message_id: &str) {
+        self.replica.change(&DocId::Session(id.clone()), |tx| {
+            schema::push_stop(tx, message_id, FixedClock.now_ms())
+        });
+        self.flush().await;
+    }
+
     pub fn session(&self, id: &SessionId) -> Session {
         Session::read(self.replica.doc(&DocId::Session(id.clone())).unwrap()).unwrap()
     }
