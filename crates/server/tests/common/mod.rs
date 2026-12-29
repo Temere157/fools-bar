@@ -212,6 +212,14 @@ impl Client {
         self.flush().await;
     }
 
+    /// Asks the session to continue, as a client does when the user types `/continue`.
+    pub async fn continue_session(&mut self, id: &SessionId, message_id: &str) {
+        self.replica.change(&DocId::Session(id.clone()), |tx| {
+            schema::push_continue(tx, message_id, FixedClock.now_ms())
+        });
+        self.flush().await;
+    }
+
     pub fn session(&self, id: &SessionId) -> Session {
         Session::read(self.replica.doc(&DocId::Session(id.clone())).unwrap()).unwrap()
     }

@@ -106,6 +106,21 @@ The schema version isn't raised for that, as it's written into every document's 
 
 Ctrl+C in the terminal client quits only when there's nothing to stop, and only if pressed twice in quick succession, so a press meant to stop a session that has just finished doesn't quit too.
 
+## Continuing
+
+The user can ask a session to continue without writing anything, such as to let a stopped session carry on, or to have an agent that ended its reply asking them something go on without an answer.
+Like a stop, it's a message of the user's with no text, marked as a continue, so it's an edit any client can make and has a place in the conversation.
+
+As a message of the user's, it ends whatever was holding the session until the user wrote: a [stop](#stopping), a reply [given up on](#running-sessions), or the [limit](messaging.md#stopping-loops) on messages from other sessions.
+It also asks for a reply as any message does, so the agent replies even if it had nothing left to do.
+The agent is handed it only where nothing else follows the agent's own message, or the conversation starts with it, as a notice from the server telling it to carry on with what it was doing rather than wait for an answer, and otherwise it's left out.
+Where something else follows, such as a stop, a tool's results or any other notice, the conversation already says what the agent was doing and what happened since, and the user can write instead where it doesn't, so telling the agent more would only add to its conversation.
+Right after its own message, though, the conversation would end with that message, which APIs don't expect, and a provider that supports prefill would take it as a reply to continue in place.
+
+Both clients take it as the `/continue` [command](commands.md), and show it in the conversation as a note, as they do a stop, saying the user asked the session to continue.
+Typed while the session is running, it's answered once the reply under way is done, as any message written then would be.
+A server from before it would take one for an empty message and answer that, which still has the agent carry on, without being told why.
+
 ## What the sessions list shows
 
 With many sessions running at once, the user picks which to look at from the list, so each session's line says what the server is doing with it and whether it has anything new to read.

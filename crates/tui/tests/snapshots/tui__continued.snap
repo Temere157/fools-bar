@@ -1,0 +1,16 @@
+---
+source: crates/tui/tests/tui.rs
+expression: harness.screen()
+---
+"┌greeting────────────────────────────────────────┐"
+"│        echo                                    │"
+"│you     stopped the session                     │"
+"│you     asked the session to continue           │"
+"│default The user stopped the session here,      │"
+"│cutting off whatever you were doing.            │"
+"│        echo · 12 tokens · 1.0 tok/s            │"
+"└────────────────────────────────────────────────┘"
+"┌message─────────────────────────────────────────┐"
+"│▏                                               │"
+"└────────────────────────────────────────────────┘"
+"connected · enter send · tab unfold · esc back    "

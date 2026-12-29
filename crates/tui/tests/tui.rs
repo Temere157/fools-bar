@@ -283,7 +283,7 @@ async fn marks_sessions_streaming_and_with_new_messages() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn stops_a_session_with_a_command() {
+async fn stops_and_continues_a_session_with_commands() {
     let dir = tempfile::tempdir().unwrap();
     let (socket, shutdown) = start_server(dir.path(), false);
     let mut harness = Harness::connect(&socket).await;
@@ -308,6 +308,23 @@ async fn stops_a_session_with_a_command() {
         })
         .await;
     insta::assert_snapshot!("stopped", harness.screen());
+
+    // Continuing has the agent carry on, answering the notice it's handed in place of a message.
+    harness.keys("/continue").await;
+    harness.key(KeyCode::Enter).await;
+    let doc = DocId::Session(SessionId::from_bytes([1; 8]));
+    harness
+        .pump_until(|r| {
+            let session = Session::read(r.doc(&doc)?).ok()?;
+            let reply = session.messages.get(4)?;
+            let index = Index::read(r.doc(&DocId::Index)?).ok()?;
+            (session.messages[3].continues
+                && reply.status == MessageStatus::Complete
+                && index.sessions.first()?.status == SessionStatus::Idle)
+                .then_some(())
+        })
+        .await;
+    insta::assert_snapshot!("continued", harness.screen());
     shutdown.cancel();
 }
 

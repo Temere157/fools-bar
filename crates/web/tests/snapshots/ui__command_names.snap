@@ -10,6 +10,9 @@ expression: "render_help(\"/\", None)"
 <li id="command-stop" role="option" aria-selected="false" class="">
 <code>/stop</code> <span class="summary">stop the session until you write again</span>
 </li>
+<li id="command-continue" role="option" aria-selected="false" class="">
+<code>/continue</code> <span class="summary">carry on without a new message</span>
+</li>
 <!>
 </ul>
 <!>

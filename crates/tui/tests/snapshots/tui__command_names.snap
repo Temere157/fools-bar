@@ -3,11 +3,11 @@ source: crates/tui/tests/tui.rs
 expression: harness.screen()
 ---
 "┌work────────────────────────────────────────────┐"
-"│                                                │"
 "└────────────────────────────────────────────────┘"
 "┌command─────────────────────────────────────────┐"
 "│> /repository <url> [branch]  add a repository f│"
 "│  /stop  stop the session until you write again │"
+"│  /continue  carry on without a new message     │"
 "│  /quit  quit the client                        │"
 "└────────────────────────────────────────────────┘"
 "┌message─────────────────────────────────────────┐"

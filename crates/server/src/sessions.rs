@@ -13,6 +13,7 @@
 //! The user stopping the session is a message too, and while it's the user's last, the session is held.
 //! The task drops whatever reply or tool it's running as soon as it sees the stop, and then finishes off what was cut off, so nothing is left to carry on once the user writes again.
 //! Recording seeing the stop, in the same change as finishing off, marks it acted on, so a stop that arrived just before a crash is acted on at startup, and one the user has already written after is still acted on.
+//! The user asking the session to continue is a message with no text as well, which asks for a reply; the agent is handed a notice for it only where nothing else would follow the agent's own message, so the conversation never ends with that message.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -936,6 +937,12 @@ const STOP_SOURCE: &str = "stop";
 /// What an agent is told in place of the user's stop, which has no text of its own.
 const STOP_NOTICE: &str = "The user stopped the session here, cutting off whatever you were doing.";
 
+/// The part of the server that tells an agent, in the conversation it's handed, where the user asked it to continue.
+const CONTINUE_SOURCE: &str = "continue";
+
+/// What an agent is told in place of the user asking it to continue right after its own message, which has no text of its own.
+const CONTINUE_NOTICE: &str = "The user asked you to continue from here without writing anything, so carry on with what you were doing, without waiting for an answer to anything you've asked them.";
+
 /// How many messages from other sessions a session answers in a row, with nothing from the user between them, before it stops and waits for the user, so two sessions can't keep each other replying forever.
 const LIMIT: usize = 10;
 
@@ -1007,13 +1014,20 @@ fn conversation(session: &Session, replying: &Agent<'_>, excluding: Option<&str>
         } else {
             Role::User
         };
+        let notice = |source: &str, text: &str| Part {
+            author: Author::System(source.to_owned()),
+            text: text.to_owned(),
+            time: m.sent(),
+            note: None,
+        };
         let part = if m.stop {
-            Part {
-                author: Author::System(STOP_SOURCE.to_owned()),
-                text: STOP_NOTICE.to_owned(),
-                time: m.sent(),
-                note: None,
+            notice(STOP_SOURCE, STOP_NOTICE)
+        } else if m.continues {
+            // Only needed where the agent would otherwise be handed nothing after its own message.
+            if turns.last().is_some_and(|t| t.role == Role::User) {
+                continue;
             }
+            notice(CONTINUE_SOURCE, CONTINUE_NOTICE)
         } else {
             Part {
                 author: m.author.clone(),

@@ -12,6 +12,7 @@ It makes the same edit a button or form could make.
 [Documents are the interface](sessions.md#documents-are-the-interface), so a command needs no request API and no part of the server: the client makes the edit, sync carries it, and the server acts on it as it would on any other edit.
 `/repository` works this way, adding the repository to the session's list so the next command clones it in.
 `/stop` works the same way, appending the same [stop](sessions.md#stopping) that the web UI's stop button does.
+`/continue` does too, appending the user asking the session to [continue](sessions.md#continuing).
 
 A few commands instead act on the client itself, such as `/quit`, which edits nothing.
 Only clients that can perform what such a command asks for offer it; the others neither list nor accept it.

@@ -697,6 +697,9 @@ pub fn CommandHelp(
 /// What's shown in place of the text of the user stopping a session, which has none.
 const STOPPED: &str = "Stopped the session";
 
+/// What's shown in place of the text of the user asking a session to continue, which has none.
+const CONTINUED: &str = "Asked the session to continue";
+
 /// A message, rerendering only the parts of it that change.
 #[component]
 fn MessageRow(
@@ -811,6 +814,7 @@ fn MessageRow(
     let status = Memo::new(move |_| message.with(|m| m.as_ref().map(|m| m.status)));
     let text = Memo::new(move |_| message.with(|m| m.as_ref().map(|m| m.text.clone())));
     let stop = Memo::new(move |_| message.with(|m| m.as_ref().is_some_and(|m| m.stop)));
+    let continues = Memo::new(move |_| message.with(|m| m.as_ref().is_some_and(|m| m.continues)));
     let reasoning = Memo::new(move |_| {
         message.with(|m| m.as_ref().map(|m| m.reasoning.clone()).unwrap_or_default())
     });
@@ -839,6 +843,7 @@ fn MessageRow(
             class:interrupted=move || status.get() == Some(MessageStatus::Interrupted)
             class:unsent=move || is_unsent.get()
             class:stop=move || stop.get()
+            class:continue=move || continues.get()
             class:first-new=move || starts_new.get()
             node_ref=row
         >
@@ -857,7 +862,13 @@ fn MessageRow(
                 } else {
                     view! {
                         <span class="text">
-                            {move || if stop.get() { STOPPED.to_owned() } else { text.get().unwrap_or_default() }}
+                            {move || if stop.get() {
+                                STOPPED.to_owned()
+                            } else if continues.get() {
+                                CONTINUED.to_owned()
+                            } else {
+                                text.get().unwrap_or_default()
+                            }}
                         </span>
                     }
                     .into_any()

@@ -73,6 +73,9 @@ pub const CLIENT: &str = concat!(env!("CARGO_PKG_NAME"), "/", env!("CARGO_PKG_VE
 /// What's shown in place of the text of the user stopping a session, which has none.
 const STOPPED: &str = "stopped the session";
 
+/// What's shown in place of the text of the user asking a session to continue, which has none.
+const CONTINUED: &str = "asked the session to continue";
+
 /// How soon a second Ctrl+C has to follow the first to quit.
 pub const QUIT_WINDOW: Duration = Duration::from_secs(1);
 
@@ -725,6 +728,7 @@ fn message_lines(
         }
         let body = match message.author {
             _ if message.stop => Span::raw(STOPPED).dim().italic(),
+            _ if message.continues => Span::raw(CONTINUED).dim().italic(),
             Author::System(_) => Span::raw(message.text.clone()).dim().italic(),
             _ => Span::raw(message.text.clone()),
         };
