@@ -892,7 +892,7 @@ async fn shows_a_shell_command_with_its_output() {
         .await;
     harness.client.post(
         &id,
-        r#"!call shell {"command": "printf 'one\\ntwo\\n'; exit 1"}"#,
+        r#"!call shell {"command": "printf 'one\\ntwo\\n'\nexit 1"}"#,
     );
     harness.flush().await;
     harness

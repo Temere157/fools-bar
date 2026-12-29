@@ -505,6 +505,11 @@ form input {
   content: "▾ ";
 }
 
+/* The lines after the heading start under it, past its marker, as in the terminal. */
+.tool-line:not(:first-child) {
+  padding-left: 2ch;
+}
+
 .styled-title {
   color: var(--accent);
 }

@@ -15,7 +15,7 @@ expression: "harness.render(move || view! { <SessionView id=view_id/> }.into_any
 <div class="body">
 <!>
 <!--<() />-->
-<span class="text">!call shell {"command": "printf 'one\\ntwo\\n'; exit 1"}</span>
+<span class="text">!call shell {"command": "printf 'one\\ntwo\\n'\nexit 1"}</span>
 <!>
 <!>
 <!--<() />-->
@@ -33,7 +33,8 @@ expression: "harness.render(move || view! { <SessionView id=view_id/> }.into_any
 <div class="tool-line">
 <span class="styled-title bold">$</span>
 <span class="styled-plain"> </span>
-<span class="styled-accent">printf 'one\ntwo\n'; exit 1</span>
+<span class="styled-accent">printf 'one\ntwo\n'…</span>
+<span class="styled-muted"> (+1 line)</span>
 <!>
 </div>
 <div class="tool-line">
@@ -64,7 +65,7 @@ two
 <!>
 <!--<() />-->
 <div title="Model: default / echo
-Prompt tokens: 15
+Prompt tokens: 14
 Generated tokens: 5
 Prompt time: [s]
 Generation time: [s]
