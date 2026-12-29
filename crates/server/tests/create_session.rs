@@ -62,7 +62,7 @@ async fn creates_a_session_linked_to_its_creator() {
     let s = wait_for_messages(&mut client, &creator, 4).await;
     let created = wait_for_created(&mut client, &creator).await;
     client.open(&created).await;
-    let new = wait_for_messages(&mut client, &created, 2).await;
+    let new = wait_for_messages(&mut client, &created, 3).await;
     server.stop().await;
 
     let result = s.messages[2].result.as_ref().unwrap();
@@ -99,12 +99,19 @@ async fn creates_a_session_linked_to_its_creator() {
     assert_eq!(new.repositories.len(), 1);
     assert_eq!(new.repositories[0].url, "https://example.com/a.git");
     assert_eq!(new.repositories[0].branch.as_deref(), Some("dev"));
-    let [first, reply] = &new.messages[..] else {
+    let [first, notice, reply] = &new.messages[..] else {
         panic!("{:?}", new.messages);
     };
     assert_eq!(first.author, Author::in_session(&creator, "default"));
     assert_eq!(first.recipient, None);
     assert_eq!(first.text, "please help");
+    // Its agent is told of its repository before it first replies.
+    assert_eq!(notice.author, Author::System("repositories".to_owned()));
+    assert!(notice.informs);
+    assert_eq!(
+        notice.text,
+        "The repository a was added to this session, from https://example.com/a.git, branch dev. It will be cloned into /workspace/a before the next command runs."
+    );
     assert_eq!(reply.author, Author::Agent("helper".to_owned()));
 }
 
@@ -138,7 +145,7 @@ async fn creates_the_session_once_when_run_again() {
         })
         .await;
     client.open(&created).await;
-    let new = wait_for_messages(&mut client, &created, 2).await;
+    let new = wait_for_messages(&mut client, &created, 3).await;
     server.stop().await;
 
     assert_eq!(s.messages[2].status, MessageStatus::Complete);

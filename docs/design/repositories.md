@@ -74,6 +74,17 @@ A repository added after the sandbox exists is cloned in by the next command, on
 One that can't be cloned records why in the session, for the user to see, and isn't tried again until it's added again, so a bad URL doesn't slow every command.
 Two repositories with the same name get a suffix, as a second agent from the same template does.
 
+### Telling agents
+
+An agent can't work on a repository it doesn't know is there, and finding out by listing the workspace only works once a command has cloned it in, so the server tells the session's agents as each repository's state changes: when it's added, when it's cloned, and when it can't be.
+Each is a notice from the server, posted once the server next looks at the session, so a clone's comes after the result of the command it was cloned for, saying the repository's name, URL and branch, the directory it is or will be in, and the commit it was cloned at or why it couldn't be, so an agent never needs an earlier notice to make sense of a later one.
+They only inform, so they're marked as asking for no reply, and a repository the user adds to an idle session doesn't start the agent working; it's handed them with the rest of the conversation when something else does.
+The state last told is recorded on the repository by the server, in the same change that posts the notice, so a notice is never posted twice and one added again is told afresh.
+Sessions from before the notices record nothing told, so each is told once how every repository it has stands when a server with them first starts, which asks for no reply and so costs nothing.
+
+A tool listing the session's repositories was turned down: the notices already put everything in the conversation where the agent will see it, without it having to think to ask, and a tool would only repeat them.
+Putting the repositories in the system prompt was too, since they change during a session, which would change the prompt and lose the provider's cache.
+
 ### Cloning in
 
 The server writes a [git bundle](https://git-scm.com/docs/git-bundle) of the starting branch from the mirror, hands it to a sandboxed git on its standard input to clone from, and records the commit it cloned as the session's base for that repository.

@@ -3,12 +3,13 @@
 //! The index is a map from session id to an entry with the session's title, creation time and status, and its links to other sessions, keyed by their kind and the other session.
 //! The catalogue is a map from the name of each agent template the server offers to what clients show of it.
 //! A session's document holds the list of its messages, and once it has chosen them, its agents and its repositories.
-//! Each repository is a map under the name of its directory in the sandbox, holding the URL it's cloned from and the branch to start on, written by the client that adds it, and the commit it was cloned at or why it couldn't be, written by the server.
+//! Each repository is a map under the name of its directory in the sandbox, holding the URL it's cloned from and the branch to start on, written by the client that adds it, and the commit it was cloned at or why it couldn't be, and what the session's agents have been told of it, written by the server.
 //! A reply from a reasoning model also holds the model's thinking, kept apart from its text so clients can show it differently and it isn't sent back to the model.
 //! Every message records its author, the user, an agent or the system, and may be addressed to one participant, so only that participant is handed it.
 //! A reply may make tool calls, each with the id the model gave it, the tool's name and its arguments as the JSON text the model wrote.
 //! Each call's result is a message of its own, by the system and addressed to the agent that made the call, holding the tool's details: a JSON value of the tool's own shape, from which both what the model is handed and what clients show are rendered.
 //! The user stopping the session is a message of theirs with no text, marked by its kind, which holds the session while it's the user's last.
+//! A notice that only informs is marked by its kind too, and asks nobody for a reply.
 //! Every message also holds its metadata: for a user's message, which client sent it and when the server first saw it, and for a reply, which model wrote it and what the provider reported about generating it.
 //!
 //! Each side writes only some fields, so the CRDT's merge never has to pick between two meanings: clients create sessions, choose their agents, add repositories and post user messages, and the server writes the catalogue, replies, statuses and what became of each repository.
@@ -599,6 +600,29 @@ pub struct Repository {
     pub base: Option<String>,
     /// Why it couldn't be cloned, if it couldn't.
     pub error: Option<String>,
+    /// What the session's agents were last told of it, as a [`RepositoryState`]'s name, or `None` if nothing yet.
+    pub noticed: Option<String>,
+}
+
+/// How a session's repository stands, as far as its agents are told.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RepositoryState {
+    /// Added, and waiting for the next command to clone it in.
+    Added,
+    /// Cloned into the sandbox, at the commit the repository records.
+    Cloned,
+    /// It couldn't be cloned, and won't be tried again until it's added again.
+    Failed,
+}
+
+impl RepositoryState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Added => "added",
+            Self::Cloned => "cloned",
+            Self::Failed => "failed",
+        }
+    }
 }
 
 impl Repository {
@@ -673,6 +697,8 @@ pub struct Message {
     pub result: Option<ToolResult>,
     /// Whether this is the user stopping the session rather than a message: it has no text, and holds the session until the user writes again.
     pub stop: bool,
+    /// Whether this is a notice from the server that only informs, so it asks nobody for a reply: agents are handed it with the rest of the conversation, but it doesn't start one replying.
+    pub informs: bool,
 }
 
 /// A tool call a reply makes.
@@ -872,6 +898,7 @@ impl Session {
                     calls: read_calls(doc, &obj),
                     result: read_result(doc, &obj),
                     stop: get_string(doc, &obj, "kind").as_deref() == Some(STOP_KIND),
+                    informs: get_string(doc, &obj, "kind").as_deref() == Some(INFORMS_KIND),
                 })
             })
             .collect();
@@ -901,6 +928,7 @@ impl Session {
                             branch: get_string(doc, &obj, "branch"),
                             base: get_string(doc, &obj, "base"),
                             error: get_string(doc, &obj, "error"),
+                            noticed: get_string(doc, &obj, "noticed"),
                         })
                     })
                     .collect()
@@ -921,7 +949,12 @@ impl Session {
         if self.stopped() {
             return None;
         }
-        let last = self.messages.iter().rev().find(|m| m.visible_to(agent))?;
+        // A notice that only informs is handed over with the rest, but doesn't ask for a reply itself.
+        let last = self
+            .messages
+            .iter()
+            .rev()
+            .find(|m| m.visible_to(agent) && !m.informs)?;
         if &last.author == agent && last.status == MessageStatus::Streaming {
             return Some(Pending::Unfinished(last.id.clone()));
         }
@@ -1045,6 +1078,30 @@ pub fn push_stop(tx: &mut impl Transactable, id: &str, created: i64) {
     push_message(tx, id, &Author::User, "", MessageStatus::Complete, created);
     let msg = find_message(tx, id).expect("it was just pushed");
     tx.put(&msg, "kind", STOP_KIND).expect("message is a map");
+}
+
+/// What a message's `kind` holds when it's a notice that only informs.
+const INFORMS_KIND: &str = "informs";
+
+/// Appends a notice from the part of the server named `source` that only informs, so it asks nobody for a reply.
+pub fn push_informing_notice(
+    tx: &mut impl Transactable,
+    id: &str,
+    source: &str,
+    text: &str,
+    created: i64,
+) {
+    push_message(
+        tx,
+        id,
+        &Author::System(source.to_owned()),
+        text,
+        MessageStatus::Complete,
+        created,
+    );
+    let msg = find_message(tx, id).expect("it was just pushed");
+    tx.put(&msg, "kind", INFORMS_KIND)
+        .expect("message is a map");
 }
 
 /// Addresses a message to just `recipient`, returning whether the message exists.
@@ -1181,6 +1238,20 @@ pub fn add_repository_at(
 }
 
 impl Repository {
+    /// How the repository stands: cloned, couldn't be, or waiting to be.
+    pub fn current_state(&self) -> RepositoryState {
+        match (&self.base, &self.error) {
+            (Some(_), _) => RepositoryState::Cloned,
+            (None, Some(_)) => RepositoryState::Failed,
+            (None, None) => RepositoryState::Added,
+        }
+    }
+
+    /// Whether the session's agents have yet to be told how it stands now.
+    pub fn needs_notice(&self) -> bool {
+        self.noticed.as_deref() != Some(self.current_state().as_str())
+    }
+
     /// What clients show of how the repository stands: the branch and commit it was cloned at, why it couldn't be, or that it will be.
     pub fn state(&self) -> String {
         match (&self.base, &self.error) {
@@ -1200,6 +1271,21 @@ impl Repository {
     pub fn patch_path(&self, session: &SessionId) -> String {
         format!("sessions/{session}/repositories/{}.patch", self.name)
     }
+}
+
+/// Records that the session's agents have been told the repository named `name` is in `state`; returns whether the session has the repository.
+pub fn set_repository_noticed(
+    tx: &mut impl Transactable,
+    name: &str,
+    state: RepositoryState,
+) -> bool {
+    let Some(entry) = get_obj(tx, &ROOT, "repositories").and_then(|map| get_obj(tx, &map, name))
+    else {
+        return false;
+    };
+    tx.put(&entry, "noticed", state.as_str())
+        .expect("repository is a map");
+    true
 }
 
 /// Records what became of cloning a session's repository: the commit it was cloned at, or why it couldn't be; returns whether the session has the repository.
@@ -1902,6 +1988,7 @@ mod tests {
             branch: None,
             base: None,
             error: None,
+            noticed: None,
         };
         assert_eq!(
             Repository::name_for("https://github.com/a/fools-bar.git", &[]),
@@ -1933,7 +2020,67 @@ mod tests {
                 branch: Some("dev".to_owned()),
                 base: Some("abc".to_owned()),
                 error: None,
+                noticed: None,
             }]
         );
+    }
+
+    #[test]
+    fn forgets_what_was_noticed_of_a_repository_added_again() {
+        let id = DocId::Session(SessionId::from_bytes([1; 8]));
+        let mut doc = new_doc(&id);
+        let mut tx = doc.transaction();
+        add_repository(&mut tx, "b", "https://h/b", None);
+        assert!(set_repository_noticed(&mut tx, "b", RepositoryState::Added));
+        tx.commit();
+        let repository = Session::read(&doc).unwrap().repositories.remove(0);
+        assert!(!repository.needs_notice());
+
+        let mut tx = doc.transaction();
+        set_repository_cloned(&mut tx, "b", Err("unreachable"));
+        tx.commit();
+        let repository = Session::read(&doc).unwrap().repositories.remove(0);
+        assert_eq!(repository.current_state(), RepositoryState::Failed);
+        assert!(repository.needs_notice());
+
+        let mut tx = doc.transaction();
+        add_repository(&mut tx, "b", "https://h/b", None);
+        tx.commit();
+        let repository = Session::read(&doc).unwrap().repositories.remove(0);
+        assert_eq!(repository.noticed, None);
+        assert_eq!(repository.current_state(), RepositoryState::Added);
+    }
+
+    #[test]
+    fn asks_no_reply_for_notices_that_only_inform() {
+        let id = DocId::Session(SessionId::from_bytes([1; 8]));
+        let mut doc = new_doc(&id);
+        let agent = Author::Agent("default".to_owned());
+        let mut tx = doc.transaction();
+        push_informing_notice(&mut tx, "n1", "repositories", "added", 1);
+        tx.commit();
+        let session = Session::read(&doc).unwrap();
+        assert!(session.messages[0].informs);
+        assert_eq!(session.pending(&agent), None);
+
+        let mut tx = doc.transaction();
+        push_message(
+            &mut tx,
+            "m1",
+            &Author::User,
+            "hi",
+            MessageStatus::Complete,
+            2,
+        );
+        push_informing_notice(&mut tx, "n2", "repositories", "cloned", 3);
+        tx.commit();
+        let session = Session::read(&doc).unwrap();
+        assert_eq!(session.pending(&agent), Some(Pending::Reply));
+
+        let mut tx = doc.transaction();
+        push_message(&mut tx, "r1", &agent, "hello", MessageStatus::Complete, 4);
+        push_informing_notice(&mut tx, "n3", "repositories", "cloned", 5);
+        tx.commit();
+        assert_eq!(Session::read(&doc).unwrap().pending(&agent), None);
     }
 }

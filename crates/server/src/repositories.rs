@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context as _, bail, ensure};
-use fools_bar_protocol::schema::{self, Repository, Session};
+use fools_bar_protocol::schema::{self, Repository, RepositoryState, Session};
 use fools_bar_protocol::{DocId, SessionId};
 use tokio::process::Command as Process;
 
@@ -39,6 +39,36 @@ const PASSED_ENV: &[&str] = &[
     "NO_PROXY",
     "no_proxy",
 ];
+
+/// The part of the server that tells a session's agents about its repositories.
+pub const NOTICE_SOURCE: &str = "repositories";
+
+/// What a session's agents are told of `repository` as it stands: where it's from, and where in the workspace it is or will be.
+///
+/// Each notice says everything about the repository, so an agent needn't piece it together from earlier ones, which a repository cloned before its addition was noticed never had.
+pub fn notice(repository: &Repository) -> String {
+    let dir = format!("{}/{}", sandbox::WORKSPACE, repository.name);
+    let from = match &repository.branch {
+        Some(branch) => format!("{}, branch {branch}", repository.url),
+        None => format!("{}, its default branch", repository.url),
+    };
+    match repository.current_state() {
+        RepositoryState::Added => format!(
+            "The repository {} was added to this session, from {from}. It will be cloned into {dir} before the next command runs.",
+            repository.name
+        ),
+        RepositoryState::Cloned => format!(
+            "The repository {}, from {from}, was cloned into {dir} at commit {}.",
+            repository.name,
+            repository.base.as_deref().unwrap_or_default()
+        ),
+        RepositoryState::Failed => format!(
+            "The repository {}, from {from}, couldn't be cloned into {dir}: {}. It won't be tried again unless the user adds it again.",
+            repository.name,
+            repository.error.as_deref().unwrap_or_default()
+        ),
+    }
+}
 
 /// Every repository's mirror, under one directory of the server's state.
 pub struct Repositories {
