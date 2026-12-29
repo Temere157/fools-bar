@@ -1,113 +1,120 @@
 # Messaging
 
-How agents in different sessions find each other, read each other's conversations, send each other messages and start new sessions.
+How agents in different sessions find one another, read each other's conversations, exchange messages, and start new sessions.
 
-The [goals](goals.md) keep sessions independent, each with its own conversation and work, but expect tools for them to communicate.
-An agent may want to hand part of its work to a session of its own, ask an agent elsewhere a question, or look at what another session has already found.
-[Participants](participants.md) already gives everything a session needs to receive such a message: an agent in another session is named by its session's id and its own, as `4Ndq…:reviewer`, a message can be addressed to one participant, and an agent replies whenever someone else has written since its last reply.
-What's left is the [tools](tools.md) that send them, and the rules that keep sessions from talking to each other forever.
+The [goals](goals.md) keep sessions independent, each with its own conversation and work, but expect tools to let them communicate.
+An agent may want to hand part of its work off to a separate session, ask an agent elsewhere a question, or look at what another session has already found.
+[Participants](participants.md) already provides everything a session needs to receive such a message.
+An agent in another session is identified by its session's ID and its own, as `4Ndq…:reviewer`; a message can be addressed to one participant; and an agent replies whenever someone else has written since its last reply.
+What remains are the [tools](tools.md) that send messages and the rules that prevent sessions from talking to each other forever.
 
 ## The tools
 
-They're built into the server, since they write to other sessions' documents, and a template gives them to its agent by name like any other tool.
+They are built into the server because they write to other sessions' documents, and a template gives the agent access to them by name, just like any other tool.
 None of them runs anything in a sandbox.
 
-- `list_sessions` lists each session's agents as well as its id, title and status, so an agent can address one of them when it needs to.
-- `read_session` reads another session's conversation, a page at a time from its most recent message back, as far as a message id given to read before.
-  It's handed to the model with the same `<message>` tags its own conversation is, so it reads the same way.
-  It leaves out what the session's agents themselves aren't handed of each other's work, reasoning, tool calls and their results, and messages addressed to one participant, and so replies left with no text, such as one that only called tools.
-  It's idempotent, since reading changes nothing.
-- `send_message` posts a message into another session, from the calling agent.
-  It's addressed to the session as a whole, with no recipient, and can be addressed to one of the session's agents instead.
-  It refuses a session that doesn't exist, an agent the session doesn't have, and the caller's own session, where a message is just a reply.
-- `create_session` starts a session with a title, a first message from the calling agent, and optionally its agents and repositories, and returns its id.
-  The repositories can be given by URL, and as all of the calling session's too, as [repositories](repositories.md#passing-them-on) describes.
-  The new session gets its own sandbox, created on its first command as every session's is.
+- `list_sessions` lists each session's ID, title, and status as well as its agents, so an agent can address one of them when needed.
+- `read_session` reads another session's conversation a page at a time, working back from its most recent message, or from before a given message ID.
+  The result is passed to the model using the same `<message>` tags as its own conversation, so it reads in the same way.
+  It leaves out what the session's agents themselves are not given: each other's work and reasoning, tool calls and their results, messages addressed to one participant, and replies left with no text, such as one that only called tools.
+  It is idempotent because reading changes nothing.
+- `send_message` posts a message into another session from the calling agent.
+  It can be addressed to the session as a whole, with no recipient, or to one of the session's agents.
+  It rejects a session that does not exist, an agent the session does not have, and the caller's own session, where a message is simply a reply.
+- `create_session` starts a session with a title, a first message from the calling agent, and optionally its agents and repositories, then returns its ID.
+  The repositories can be given by URL, or as all of the calling session's repositories, as [repositories](repositories.md#passing-them-on) describes.
+  The new session gets its own sandbox, which is created on its first command, as every session's sandbox is.
 
-Reading a session's files was left out: the [sandboxes](sandboxes.md) keep sessions' work apart, and getting work from one session to another is better done through its commits, as [exports](repositories.md#exports).
+Reading a session's files was left out because the [sandboxes](sandboxes.md) keep sessions' work separate.
+Getting work from one session to another is better done through its commits, as [exports](repositories.md#exports) describes.
 
 ## Answers come back as messages
 
-A message goes one way.
-One arriving from another session is a message by another author, so it wakes the agents it's for through the rule participants sets out.
+A message goes in one direction only.
+A message arriving from another session is written by another author, so it wakes the agents it is intended for according to the rule participants sets out.
 
-Most messages will be sent to a session rather than to one of its agents: the sender usually knows which session has the work it wants, not how that session's agents divide it.
-So a message sent to a session is for everyone in it, as any message without a recipient is, and which of its agents answers is left to the session.
+Most messages will be sent to a session rather than to one of its agents, because the sender usually knows which session has the work it wants, not how that session's agents divide that work.
+A message sent to a session is therefore for everyone in it, just like any message without a recipient, and which of its agents answers is left to the session.
 Until a session can have several agents, as [agents](agents.md#still-to-do) plans, that is its only agent.
-When it can, a message for the whole session will follow the same rule for replying as a message from the user does, whatever that comes to be, so sending to a session keeps working without the sender learning who is in it.
-Addressing one agent is for when the sender does know, such as answering the agent that asked.
+When sessions can have several agents, a message for the whole session will follow the same reply rule as a message from the user, whatever that rule turns out to be.
+Sending to a session will therefore keep working without the sender needing to know who is in it.
+Addressing one agent is for when the sender does know, such as when answering the agent that asked.
 If that agent wants the sender to see its answer, it sends a message back, which wakes the sender in turn.
-Its reply in its own session stays there, which a model is unlikely to expect, so it's reminded wherever it would act on such a message: the preamble of an agent with `send_message` says so, the tool's description says how to answer, and every message from another session is handed over followed by a notice from the server naming the session and agent to answer with the tool.
-The notice is rendered when the conversation is handed over, not stored, as the tags are, so it's the same on every request and changes everywhere at once if its wording does.
+Its reply in its own session stays there, something a model is unlikely to expect, so the agent is reminded wherever it would act on such a message: the preamble of an agent with `send_message` says so, the tool's description explains how to answer, and every message from another session is handed over followed by a server notice naming the session and agent to answer with the tool.
+The notice is rendered when the conversation is handed over, not stored, just as the tags are not, so it is the same on every request and changes everywhere at once if its wording changes.
 
-That keeps every exchange in the documents: no tool waits on another session, so two sessions waiting on each other can't deadlock, and a crash is recovered from the documents as [sessions](sessions.md#running-sessions) recovers everything else.
+This keeps every exchange in the documents.
+No tool waits on another session, so two sessions waiting on each other cannot deadlock, and a crash is recovered from the documents, just as [sessions](sessions.md#running-sessions) recovers everything else.
 
-The alternatives were turned down:
+The following alternatives were rejected:
 
 - Forwarding the target's next reply to the sender automatically.
-  The reply that follows a message from another session may answer the user too, or be the first of a run of tool calls, and nothing in it says which part is meant for whom.
+  The reply that follows a message from another session may also answer the user, or it may be the first in a run of tool calls, and nothing in it indicates which part is intended for whom.
 - A tool that sends a message and waits for the answer as its result.
-  A call still running holds its agent, so an agent asked something in turn by the one it's waiting on couldn't answer, and the server would need timeouts and a way to find cycles; a crash would leave a call that can't safely be run again.
-  It's worth building on top of messages later if agents struggle to pick up an answer that arrives as a new message.
+  A call still running holds its agent, so an agent asked something in turn by the agent it is waiting on could not answer.
+  The server would also need timeouts and a way to find cycles, and a crash would leave a call that could not safely be run again.
+  It may be worth building this on top of messages later if agents struggle to pick up an answer that arrives as a new message.
 
 ## Sending at most once
 
-A call cut off by a crash is run again only if its tool is idempotent, as [recovering](tools.md#recovering-from-a-crash) describes, and posting a message twice, or creating two sessions, isn't.
-So what these tools write is named from the call: a message's id, and a new session's id, are derived from the calling session's id and the call's.
-Running a call again finds what it wrote already there and returns it, which makes `send_message` and `create_session` idempotent too.
+A call interrupted by a crash is run again only if its tool is idempotent, as [recovering](tools.md#recovering-from-a-crash) describes; posting a message twice, or creating two sessions, is not.
+These tools therefore name what they write after the call: a message's ID and a new session's ID are derived from the calling session's ID and the call's ID.
+Running the call again finds what it already wrote and returns it, which also makes `send_message` and `create_session` idempotent.
 
-A session created this way gets an id that isn't random, unlike one a client creates, but it's as unique, since no two calls share a session and a call's id.
+A session created this way receives a non-random ID, unlike one created by a client, but it is just as unique, since no two calls share both a session ID and a call ID.
 
 ## Links between sessions
 
-A session created by an agent records which session and agent created it, so clients can link the two both ways and show which sessions came from which.
-Being created by another is only the first relation between sessions worth showing; later ones might be a session forked from another, one waiting on another's work, or two that have messaged each other.
-So it's stored as the first kind of a general link, rather than a field of its own, and a new kind is a new value rather than a change to the schema.
+A session created by an agent records which session and agent created it, so clients can link the two in both directions and show where each session came from.
+Creation by another is only the first relation between sessions worth showing; later relations could include a session forked from another, one waiting on another's work, or two sessions that have messaged each other.
+It is therefore stored as the first kind of a general link, rather than as a field of its own, and a new kind is a new value rather than a change to the schema.
 
-A link is recorded on the session it starts from, in its entry in the index, since that's where clients show sessions and what they need to draw a tree without opening every document.
-Each link names its kind, the session it points to, and optionally an agent in either, such as the one that did the creating.
-A session's links are kept as a map keyed by kind and the other session, so writing the same link twice, as a call run again after a crash would, leaves one, and links written by different replicas merge without conflict.
-The map is made with the entry when the session is listed, so two replicas adding links to it later add them to the same map rather than each making one of their own, which would leave just one of them.
-A link is stored one way only, and clients find the other direction by looking through the index, so the two ends can never disagree.
-Fields a kind needs beyond these are added to its links as optional, as the document's own are.
+A link is recorded on the session it starts from, in its entry in the index, because that is where clients show sessions and where they can get what they need to draw a tree without opening every document.
+Each link names its kind, the session it points to, and optionally an agent in either session, such as the one that created it.
+A session's links are kept in a map keyed by kind and the other session.
+Writing the same link twice, as a call run again after a crash would, therefore leaves one entry, and links written by different replicas merge without conflict.
+The map is created with the entry when the session is listed, so when two replicas later add links, they add them to the same map rather than each creating its own, which would leave only one of them.
+A link is stored in only one direction, and clients find the other direction by looking through the index, so the two ends can never disagree.
+Fields that a kind needs beyond these are added to its links as optional fields, just as with the document's own fields.
 
-The first kind is `created-by`, from the new session to its creator, written by `create_session` in the same change that lists the session.
-A client that doesn't know a kind shows it generically, with the kind's name and a link to the other session, as tools without a renderer are shown, so a newer server's links still show in an older client.
+The first kind is `created-by`, running from the new session to its creator, and is written by `create_session` in the same change that lists the session.
+A client that does not know a kind displays it generically, with the kind's name and a link to the other session, just as it displays tools without a renderer, so links from a newer server still appear in an older client.
 
-The new session's first message is by the creating agent, as `4Ndq…:lead`, and is for the whole session, so the new session's agent knows who to answer.
+The new session's first message is written by the creating agent, as `4Ndq…:lead`, and is addressed to the whole session, so the new session's agent knows who to answer.
 
 ## Which sessions can be reached
 
 An agent with these tools can reach any session on the server.
-The user chooses which templates get them, and a message from another agent is a peer's, as [trust](participants.md#trust) sets out, so it can't grant anything the user hasn't.
-Limiting an agent to the sessions it created, or that have messaged it, may come later if agents turn out to reach sessions they shouldn't.
+The user chooses which templates include them, and a message from another agent is a peer's, as [trust](participants.md#trust) sets out, so it cannot grant anything the user has not.
+Limiting an agent to the sessions it created or that have messaged it may come later if agents turn out to reach sessions they should not.
 
 ## Stopping loops
 
-Two sessions' agents could message each other forever, each answer waking the other.
-So a session stops replying to messages from other sessions after ten in a row with nothing from the user in between.
-The server then posts a notice saying so, once, and the session stays held, answering neither the notice nor more messages from other sessions, until the user's next message starts the count again.
+The agents of two sessions could message each other forever, with each answer waking the other.
+A session therefore stops replying to messages from other sessions after ten in a row with no user message in between.
+The server then posts a notice saying so, once, and the session remains held, answering neither the notice nor any further messages from other sessions, until the user's next message resets the count.
 
-The user [stopping](sessions.md#stopping) a session holds it the same way, until their next message.
+When the user [stops](sessions.md#stopping) a session, it is held in the same way until their next message.
 
-A session an agent created has never had a message from the user, so its creating message counts towards the ten like any other.
-This is the same budget participants plans for several agents in one session, applied to messages that come from elsewhere, and it's likely the two will be one rule.
+A session created by an agent has never had a message from the user, so its creating message counts toward the ten just like any other.
+This is the same budget participants plans for several agents in one session, applied to messages that come from elsewhere, and it is likely that the two will become one rule.
 
 ## Showing it
 
-Clients label a message from another session by its agent and that session's title, and the web UI links the label to the session.
-The renderers for these tools name the session they reached, or made, by its title and the start of its id, and the web UI links the title to the session; the terminal client will link them and its labels too, where a terminal supports links, as [tools](tools.md#still-to-do) plans.
-The sessions list shows the sessions an agent created under the session that created them, and a session's other links beside it, including a creator that isn't listed, with the kinds it doesn't know shown generically.
-A session's own view starts with all its links, both ways.
+Clients label a message from another session with its agent and that session's title, and the web UI links the label to the session.
+The renderers for these tools name the session they reached or created by its title and the beginning of its ID, and the web UI links the title to the session.
+The terminal client will also link them and its labels where a terminal supports links, as [tools](tools.md#still-to-do) plans.
+The sessions list shows the sessions an agent created under the session that created them, and a session's other links beside it, including a creator that is not listed, with unknown kinds shown generically.
+A session's own view begins with all its links, in both directions.
 
 ## Still to do
 
 - Links to sessions in the terminal client, as [above](#showing-it).
 
-These are left until the tools work, and agents have used them a while:
+These are left until the tools work and agents have used them for a while:
 
-- A tool that asks and waits for the answer, as [above](#answers-come-back-as-messages), if agents need one.
+- A tool that asks a question and waits for the answer, as [above](#answers-come-back-as-messages), if agents need one.
 - Limiting which sessions an agent can reach.
 - `create_session` taking [exports](repositories.md#exports) to bring into the new session, so a session handed a task starts from the work of the one that created it.
-- Telling a session when one it created goes idle, so it learns a task is done even when the agent there forgot to say.
-- More kinds of [link](#links-between-sessions), each added with the feature that makes it, such as forking a session.
+- Telling a session when one it created goes idle, so it learns that a task is done even when the agent there forgot to say so.
+- More kinds of [link](#links-between-sessions), each added alongside the feature that requires it, such as forking a session.
