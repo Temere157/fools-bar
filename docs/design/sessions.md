@@ -75,9 +75,11 @@ A session with a long run of work would otherwise keep every other session waiti
 A session that has just given its slot up doesn't count as waiting until it has waited that long too, or giving one slot to a newcomer would make the next holder give its slot to the session that gave way, and so on through every slot, evicting every cache for one new session.
 A session given a slot always starts a reply in it before giving it up, so sessions can't keep handing a slot back and forth without either replying.
 A session waiting for a slot is still shown as running, and the user stopping it takes it out of the queue.
+Its reply isn't started until it has the slot, and it reads its conversation afresh then, so messages written while it waits are answered in one reply rather than one each.
 
 The server doesn't tell `llama-server` which slot to use; with no more requests at once than it has slots, it picks the idle slot whose cache best matches the request, which is the session's own.
 A provider without the setting gets every request as it comes, as one that serves many at once, such as a hosted API, should.
+A request already sent isn't cancelled for messages written after it, as its prompt may already be being processed; they're answered together in the reply after.
 
 ## Stopping
 
