@@ -1,8 +1,8 @@
-//! Sessions' repositories: mirrored from where they're hosted, cloned into sandboxes, and their branches pulled back out as patches.
+//! Sessions' repositories: mirrored from where they're hosted, cloned into sandboxes, and their branches pulled back out as patches, or exported for other sessions to import.
 //!
 //! The server keeps a bare mirror of each repository it's asked for, one for each URL, shared by every session that lists it, and fetches into it with git run on the host.
 //! That git only ever runs in a mirror, with a configuration of its own: no system or user configuration, no hooks, no credentials, and every object checked as it's fetched.
-//! Its upstream's branches are kept under `refs/upstream/heads`, and each session's under `refs/sessions/<session>/<repository>`, where the commit it was cloned at is kept as `base` and the branches pulled out of it under `heads`.
+//! Its upstream's branches are kept under `refs/upstream/heads`, and each session's under `refs/sessions/<session>/<repository>`, where the commit it was cloned at is kept as `base`, the branches pulled out of it under `heads`, and each export's base and tip under `exports/<id>`.
 //!
 //! Commits cross into and out of a sandbox only as git bundles on a sandboxed command's standard input and output, so nothing of the mirror but the commits a session wants goes in, and nothing the sandbox wrote but objects and refs, which git checks, comes out.
 //! A repository's directory in the workspace is never read from the host, since its configuration can name programs to run and its files can be links to anywhere.
@@ -15,8 +15,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context as _, bail, ensure};
-use fools_bar_protocol::schema::{self, Repository, RepositoryState, Session};
+use fools_bar_protocol::schema::{self, Export, Repository, RepositoryState, Session};
 use fools_bar_protocol::{DocId, SessionId};
+use fools_bar_tools::details::Commit;
 use tokio::process::Command as Process;
 
 use crate::sandbox::{self, Ending, Sandboxes};
@@ -233,6 +234,236 @@ impl Repositories {
         name: &str,
         branch: Option<&str>,
     ) -> anyhow::Result<Vec<u8>> {
+        let pulled = self.pull(store, sandboxes, session, name, branch).await?;
+        self.git()?
+            .format_patch(&pulled.mirror, &pulled.base, &pulled.tip)
+            .await
+    }
+
+    /// Pulls a branch of a session's repository out of its sandbox into the mirror, and keeps its commits after the session's base there as the export `id`, however the branch changes after.
+    ///
+    /// Without a branch, it's the one checked out in the sandbox.
+    /// A branch with no commits after the base can't be exported.
+    pub async fn export(
+        &self,
+        store: &Store,
+        sandboxes: &Sandboxes,
+        session: &SessionId,
+        name: &str,
+        branch: Option<&str>,
+        id: &str,
+    ) -> anyhow::Result<Exported> {
+        check_export_id(id)?;
+        let git = self.git()?;
+        let pulled = self.pull(store, sandboxes, session, name, branch).await?;
+        ensure!(
+            pulled.tip != pulled.base,
+            "{} has no commits after the session's base, {}, to export",
+            pulled.branch,
+            pulled.base
+        );
+        let refs = export_refs(session, name, id);
+        let lock = self.lock(format!("mirror {}", pulled.mirror.display()));
+        let _guard = lock.lock().await;
+        // An export never moves once made: one run again after a crash, or under an id a provider gave twice, keeps what it first held.
+        let (base, tip) = match git.commit(&pulled.mirror, &format!("{refs}/tip")).await? {
+            Some(tip) => {
+                let base = git
+                    .commit(&pulled.mirror, &format!("{refs}/base"))
+                    .await?
+                    .with_context(|| format!("the export {id} has a tip but no base"))?;
+                (base, tip)
+            }
+            None => {
+                // The base first, so an export with a tip always has its base.
+                git.run(
+                    &pulled.mirror,
+                    &["update-ref", &format!("{refs}/base"), &pulled.base],
+                )
+                .await?;
+                // An empty old value creates the ref only if it isn't there.
+                git.run(
+                    &pulled.mirror,
+                    &["update-ref", &format!("{refs}/tip"), &pulled.tip, ""],
+                )
+                .await?;
+                (pulled.base, pulled.tip)
+            }
+        };
+        let commits = git.commits(&pulled.mirror, &base, &tip).await?;
+        Ok(Exported {
+            url: pulled.url,
+            branch: pulled.branch,
+            base,
+            tip,
+            commits,
+        })
+    }
+
+    /// The commits of `export`, made in `session`, as `git format-patch` writes them.
+    ///
+    /// They're read from the export's refs in the mirror, which only the server writes, so the patch is the same however often it's asked for.
+    pub async fn export_patch(
+        &self,
+        session: &SessionId,
+        export: &Export,
+    ) -> anyhow::Result<Vec<u8>> {
+        let git = self.git()?;
+        let mirror = self.mirror(&export.url);
+        let (base, tip) = self.export_commits(&git, &mirror, session, export).await?;
+        git.format_patch(&mirror, &base, &tip).await
+    }
+
+    /// Brings the commits of `export`, made in the session `from`, into the clone of the same repository in the session `into`, as the ref `refs/imports/<from>/<id>`.
+    ///
+    /// Commits are sent as a bundle from the mirror holding everything the export's tip needs that isn't in the clone's base, so the clone needn't have the export's base, and the commits keep their ids.
+    pub async fn import(
+        &self,
+        store: &Store,
+        sandboxes: &Sandboxes,
+        from: &SessionId,
+        export: &Export,
+        into: &SessionId,
+    ) -> anyhow::Result<Imported> {
+        let git = self.git()?;
+        let repositories = store
+            .get(&DocId::Session(into.clone()))?
+            .read(Session::read)?
+            .repositories;
+        let repository = repositories
+            .iter()
+            .filter(|r| r.url == export.url)
+            .find(|r| r.base.is_some())
+            .with_context(|| match repositories.iter().find(|r| r.url == export.url) {
+                Some(r) => format!(
+                    "this session's repository {}, from {}, hasn't been cloned into the sandbox",
+                    r.name, r.url
+                ),
+                None => format!(
+                    "this session has no repository from {}, which the export was made from",
+                    export.url
+                ),
+            })?;
+        let mirror = self.mirror(&export.url);
+        let (base, tip, bundle, commits) = {
+            let lock = self.lock(format!("mirror {}", mirror.display()));
+            let _guard = lock.lock().await;
+            let (base, tip) = self.export_commits(&git, &mirror, from, export).await?;
+            let clone_base = git
+                .commit(
+                    &mirror,
+                    &format!("{}/base", session_refs(into, &repository.name)),
+                )
+                .await?
+                .with_context(|| {
+                    format!("{} hasn't been cloned into the sandbox", repository.name)
+                })?;
+            let tip_ref = format!("{}/tip", export_refs(from, &export.repository, &export.id));
+            // A tip the clone already has needs nothing sent, and git refuses to make an empty bundle.
+            let has = git
+                .run(&mirror, &["merge-base", "--is-ancestor", &tip, &clone_base])
+                .await
+                .is_ok();
+            let bundle = if has {
+                Vec::new()
+            } else {
+                git.run(
+                    &mirror,
+                    &[
+                        "bundle",
+                        "create",
+                        "-q",
+                        "-",
+                        &tip_ref,
+                        &format!("^{clone_base}"),
+                    ],
+                )
+                .await?
+            };
+            let commits = git.commits(&mirror, &base, &tip).await?;
+            (base, tip, bundle, commits)
+        };
+        // Named for the session too, so exports with the same id from different sessions don't overwrite each other.
+        let reference = format!("imports/{from}/{}", export.id);
+        let tip_ref = format!("{}/tip", export_refs(from, &export.repository, &export.id));
+        let finished = sandboxes
+            .run(
+                into,
+                sandbox::Command {
+                    stdin: bundle,
+                    combine_output: true,
+                    ..in_repository(
+                        &repository.name,
+                        &[
+                            "sh",
+                            "-c",
+                            IMPORT_SCRIPT,
+                            "import",
+                            &tip_ref,
+                            &format!("refs/{reference}"),
+                            &tip,
+                        ],
+                    )
+                },
+            )
+            .await?;
+        ensure!(
+            finished.ending == Ending::Exited(0),
+            "fetching the export into the sandbox failed: {}",
+            shorten(finished.stdout.lossy().trim())
+        );
+        Ok(Imported {
+            repository: repository.name.clone(),
+            reference,
+            base,
+            tip,
+            commits,
+        })
+    }
+
+    /// The base and tip of `export`, from its refs in the mirror.
+    async fn export_commits(
+        &self,
+        git: &Git<'_>,
+        mirror: &Path,
+        session: &SessionId,
+        export: &Export,
+    ) -> anyhow::Result<(String, String)> {
+        check_export_id(&export.id)?;
+        check_name(&export.repository)?;
+        let gone = || {
+            NotFound(format!(
+                "the export {} has no commits in the mirror",
+                export.id
+            ))
+        };
+        if !mirror.join("HEAD").exists() {
+            return Err(gone().into());
+        }
+        let refs = export_refs(session, &export.repository, &export.id);
+        let base = git
+            .commit(mirror, &format!("{refs}/base"))
+            .await?
+            .ok_or_else(gone)?;
+        let tip = git
+            .commit(mirror, &format!("{refs}/tip"))
+            .await?
+            .ok_or_else(gone)?;
+        Ok((base, tip))
+    }
+
+    /// Pulls a branch of a session's repository out of its sandbox into the session's refs in the mirror.
+    ///
+    /// Without a branch, it's the one checked out in the sandbox.
+    /// A branch with no commits after the base is left where it was in the mirror, and its tip given as the base.
+    async fn pull(
+        &self,
+        store: &Store,
+        sandboxes: &Sandboxes,
+        session: &SessionId,
+        name: &str,
+        branch: Option<&str>,
+    ) -> anyhow::Result<Pulled> {
         let git = self.git()?;
         let entry = store.get(&DocId::Session(session.clone()))?;
         let repository = entry
@@ -298,7 +529,15 @@ impl Repositories {
             .await?;
         match finished.ending {
             Ending::Exited(0) => {}
-            Ending::Exited(3) => return Ok(Vec::new()),
+            Ending::Exited(3) => {
+                return Ok(Pulled {
+                    mirror,
+                    url: repository.url,
+                    branch,
+                    tip: base.clone(),
+                    base,
+                });
+            }
             _ => bail!(
                 "bundling {branch} in the sandbox failed: {}",
                 shorten(finished.stderr.lossy().trim())
@@ -333,18 +572,17 @@ impl Repositories {
             .await;
         let _ = tokio::fs::remove_file(&file).await;
         fetched.with_context(|| format!("fetching {branch} from the sandbox's bundle"))?;
-        git.run(
-            &mirror,
-            &[
-                "format-patch",
-                "--stdout",
-                "--no-ext-diff",
-                "--no-textconv",
-                "--end-of-options",
-                &format!("{base}..{pulled}"),
-            ],
-        )
-        .await
+        let tip = git
+            .commit(&mirror, &pulled)
+            .await?
+            .with_context(|| format!("the bundle of {branch} held no {branch}"))?;
+        Ok(Pulled {
+            mirror,
+            url: repository.url,
+            branch,
+            base,
+            tip,
+        })
     }
 
     /// Where the mirror of the repository at `url` is.
@@ -398,6 +636,67 @@ if ! git rev-parse -q --verify "$ref^{commit}" >/dev/null; then echo "there's no
 if [ -z "$(git rev-list -n 1 "$base..$ref")" ]; then exit 3; fi
 git bundle create -q - "$ref" "^$base"
 "#;
+
+/// Fetches the bundle on standard input into the ref `$2`, from its ref `$1`, checking it's the commit `$3`; with nothing on standard input, the sandbox already has the commit, and the ref is just set to it.
+const IMPORT_SCRIPT: &str = r#"set -eu
+src=$1 dest=$2 tip=$3
+cat > /tmp/import.bundle
+if [ -s /tmp/import.bundle ]; then
+  git fetch -q --no-tags /tmp/import.bundle "+$src:$dest"
+else
+  git update-ref "$dest" "$tip"
+fi
+if [ "$(git rev-parse --verify -q "$dest^{commit}")" != "$tip" ]; then echo "$dest isn't $tip after fetching it" >&2; exit 1; fi
+"#;
+
+/// A branch pulled out of a session's sandbox into its refs in the mirror.
+struct Pulled {
+    mirror: PathBuf,
+    /// The URL of the repository it was pulled from, whose mirror it's in.
+    url: String,
+    branch: String,
+    /// The session's base for the repository.
+    base: String,
+    /// The branch's tip, the same as the base if it has no commits after it.
+    tip: String,
+}
+
+/// What an export kept of a branch.
+pub struct Exported {
+    /// The URL of the repository it was taken from, whose mirror keeps it.
+    pub url: String,
+    pub branch: String,
+    pub base: String,
+    pub tip: String,
+    /// Its commits after the base, oldest first.
+    pub commits: Vec<Commit>,
+}
+
+/// What an import brought into a session's clone of a repository.
+pub struct Imported {
+    /// The name of the session's repository it was brought into.
+    pub repository: String,
+    /// The ref it was fetched to, short of `refs/`.
+    pub reference: String,
+    pub base: String,
+    pub tip: String,
+    /// Its commits after the base, oldest first.
+    pub commits: Vec<Commit>,
+}
+
+/// Where in a mirror the export `id` of the session's repository `name` is kept: its base and tip, under `base` and `tip`.
+fn export_refs(session: &SessionId, name: &str, id: &str) -> String {
+    format!("{}/exports/{id}", session_refs(session, name))
+}
+
+/// Refuses an export's id that the server wouldn't have made, before it's used in a ref.
+fn check_export_id(id: &str) -> anyhow::Result<()> {
+    ensure!(
+        !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric()),
+        "{id:?} isn't an export's id"
+    );
+    Ok(())
+}
 
 /// A command run with its working directory in the repository `name`, its output kept apart.
 fn in_repository(name: &str, args: &[&str]) -> sandbox::Command {
@@ -622,6 +921,76 @@ impl Git<'_> {
         )
         .await?;
         Ok(default)
+    }
+
+    /// The commit `rev` names in the mirror `dir`, or `None` if it names none.
+    async fn commit(&self, dir: &Path, rev: &str) -> anyhow::Result<Option<String>> {
+        let Ok(id) = self
+            .run(
+                dir,
+                &[
+                    "rev-parse",
+                    "--verify",
+                    "--quiet",
+                    "--end-of-options",
+                    &format!("{rev}^{{commit}}"),
+                ],
+            )
+            .await
+        else {
+            return Ok(None);
+        };
+        let id = String::from_utf8(id)?.trim().to_owned();
+        ensure!(
+            id.len() >= 40 && id.bytes().all(|b| b.is_ascii_hexdigit()),
+            "{rev} isn't a commit id: {id:?}"
+        );
+        Ok(Some(id))
+    }
+
+    /// The commits after `base` up to `tip` in the mirror `dir`, oldest first.
+    async fn commits(&self, dir: &Path, base: &str, tip: &str) -> anyhow::Result<Vec<Commit>> {
+        let log = self
+            .run(
+                dir,
+                &[
+                    "log",
+                    "--reverse",
+                    "--format=%H %s",
+                    "--end-of-options",
+                    &format!("{base}..{tip}"),
+                ],
+            )
+            .await?;
+        Ok(String::from_utf8_lossy(&log)
+            .lines()
+            .map(|line| {
+                let (id, subject) = line.split_once(' ').unwrap_or((line, ""));
+                Commit {
+                    id: id.to_owned(),
+                    subject: subject.to_owned(),
+                }
+            })
+            .collect())
+    }
+
+    /// The commits after `base` up to `tip` in the mirror `dir`, as `git format-patch` writes them, with nothing a repository could configure, such as a diff driver, run.
+    async fn format_patch(&self, dir: &Path, base: &str, tip: &str) -> anyhow::Result<Vec<u8>> {
+        if base == tip {
+            return Ok(Vec::new());
+        }
+        self.run(
+            dir,
+            &[
+                "format-patch",
+                "--stdout",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--end-of-options",
+                &format!("{base}..{tip}"),
+            ],
+        )
+        .await
     }
 
     /// `branch` if git accepts it as a branch's name.

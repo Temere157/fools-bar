@@ -4,15 +4,16 @@
 //! How clients show a tool's calls is kept apart, in the tools crate both clients share, so a tool removed from here keeps its renderer there.
 
 use fools_bar_protocol::schema::{
-    self, Author, Catalogue, Index, Instance, Link, LinkKind, MessageStatus, Session, ToolResult,
+    self, Author, Catalogue, Export as ExportRecord, Index, Instance, Link, LinkKind,
+    MessageStatus, Session, ToolResult,
 };
 use fools_bar_protocol::{DocId, SessionId};
 use sha2::{Digest, Sha256};
 use std::time::Duration;
 
 use fools_bar_tools::details::{
-    CreateSession, Failure, ListSessions, ReadMessage, ReadSession, SendMessage, SessionSummary,
-    Shell, strip_escapes,
+    Commit, CreateSession, Export, Failure, Import, ListSessions, ReadMessage, ReadSession,
+    SendMessage, SessionSummary, Shell, strip_escapes,
 };
 use futures::FutureExt;
 use futures::future::BoxFuture;
@@ -60,6 +61,8 @@ pub trait Tool: Send + Sync + 'static {
 
 const TOOLS: &[&dyn Tool] = &[
     &CreateSessionTool,
+    &ExportTool,
+    &ImportTool,
     &ListSessionsTool,
     &ReadSessionTool,
     &SendMessageTool,
@@ -779,6 +782,238 @@ impl Tool for CreateSessionTool {
         Some(format!(
             "Created session {} ({}), which has your message. If its agent can send messages, its answer will arrive as a message to you; otherwise read its session to see how it went.",
             details.id, details.title
+        ))
+    }
+}
+
+/// An optional string argument, refusing one that isn't a string.
+fn optional_string<'a>(arguments: &'a Json, name: &str) -> Result<Option<&'a str>, String> {
+    match arguments.get(name) {
+        None | Some(Json::Null) => Ok(None),
+        Some(Json::String(value)) => Ok(Some(value)),
+        Some(_) => Err(format!("`{name}` must be a string")),
+    }
+}
+
+/// Commits, a line each, by the start of their ids and their subjects.
+fn commit_list(commits: &[Commit]) -> String {
+    commits
+        .iter()
+        .map(|c| format!("{} {}", c.id.get(..12).unwrap_or(&c.id), c.subject))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+struct ExportTool;
+
+impl Tool for ExportTool {
+    fn name(&self) -> &'static str {
+        "export"
+    }
+
+    fn description(&self) -> &'static str {
+        "Exports the commits on a branch of one of this session's repositories, those after the commit it was cloned at, as they are now, and returns the export's id. \
+        The export doesn't change when the branch does, so it's how to hand finished work on: the user can read it as a patch, and an agent in another session working on the same repository can bring its commits in with the import tool, given this session's id and the export's. \
+        Commit everything you want in it first; uncommitted changes aren't exported."
+    }
+
+    fn parameters(&self) -> Json {
+        json!({
+            "type": "object",
+            "properties": {
+                "repository": { "type": "string", "description": "The repository's name, its directory in /workspace. It can be left out if the session has only one." },
+                "branch": { "type": "string", "description": "The branch to export, by default the one checked out." },
+                "description": { "type": "string", "description": "A line saying what the commits do, for whoever reads or imports them." },
+            },
+        })
+    }
+
+    /// The export is named from the call, and its refs are never moved once made, so running it again returns the export it first made.
+    fn idempotent(&self) -> bool {
+        true
+    }
+
+    fn run<'a>(&'a self, cx: Context<'a>, arguments: Json) -> BoxFuture<'a, Result<Json, String>> {
+        async move {
+            let repository = optional_string(&arguments, "repository")?;
+            let branch = optional_string(&arguments, "branch")?;
+            let description = optional_string(&arguments, "description")?
+                .map(str::trim)
+                .filter(|d| !d.is_empty());
+            let repositories = read_session(cx.store, cx.session)?.repositories;
+            let repository = match repository {
+                Some(name) => repositories
+                    .iter()
+                    .find(|r| r.name == name)
+                    .ok_or_else(|| format!("this session has no repository {name}"))?,
+                None => {
+                    let cloned: Vec<_> = repositories.iter().filter(|r| r.base.is_some()).collect();
+                    match cloned.as_slice() {
+                        [only] => *only,
+                        [] => return Err("this session has no repository cloned into its sandbox".to_owned()),
+                        several => {
+                            let names: Vec<_> = several.iter().map(|r| r.name.as_str()).collect();
+                            return Err(format!(
+                                "this session has several repositories, so `repository` must name one of {}",
+                                names.join(", ")
+                            ));
+                        }
+                    }
+                }
+            };
+            let id: String = cx.derive("export")[..8]
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
+            let exported = cx
+                .repositories
+                .export(cx.store, cx.sandboxes, cx.session, &repository.name, branch, &id)
+                .await
+                .map_err(|e| format!("{e:#}"))?;
+            let record = ExportRecord {
+                id: id.clone(),
+                repository: repository.name.clone(),
+                url: exported.url,
+                branch: exported.branch.clone(),
+                base: exported.base.clone(),
+                tip: exported.tip.clone(),
+                commits: exported.commits.len() as u64,
+                agent: match cx.agent {
+                    Author::Agent(agent) => Some(agent.clone()),
+                    _ => None,
+                },
+                description: description.map(str::to_owned),
+                created: cx.clock.now_ms(),
+            };
+            cx.store
+                .get(&DocId::Session(cx.session.clone()))
+                .and_then(|doc| doc.change(|tx| schema::add_export(tx, &record)))
+                .map_err(|e| format!("couldn't record the export: {e:#}"))?;
+            let details = Export {
+                patch: record.patch_path(cx.session),
+                id,
+                session: cx.session.as_str().to_owned(),
+                repository: repository.name.clone(),
+                branch: exported.branch,
+                base: exported.base,
+                tip: exported.tip,
+                commits: exported.commits,
+                description: record.description,
+            };
+            Ok(serde_json::to_value(details).expect("details serialize"))
+        }
+        .boxed()
+    }
+
+    fn for_model(&self, details: &Json) -> Option<String> {
+        let details: Export = serde_json::from_value(details.clone()).ok()?;
+        Some(format!(
+            "Exported {} commit(s) of {}, branch {}, after {}, as export {} of session {}:\n{}\n\nThe user can read it as a patch at /{}. An agent in another session working on the same repository can bring these commits in with the import tool, given session {} and export {}.",
+            details.commits.len(),
+            details.repository,
+            details.branch,
+            details.base,
+            details.id,
+            details.session,
+            commit_list(&details.commits),
+            details.patch,
+            details.session,
+            details.id,
+        ))
+    }
+}
+
+struct ImportTool;
+
+impl Tool for ImportTool {
+    fn name(&self) -> &'static str {
+        "import"
+    }
+
+    fn description(&self) -> &'static str {
+        "Brings the commits of another session's export into this session's clone of the same repository, as the ref imports/<session>/<export>, keeping their ids, and lists them. \
+        It doesn't change your branches or files: cherry-pick, merge or rebase onto the commits yourself, as the result says. \
+        This session needs a repository cloned from the same URL the export was made from."
+    }
+
+    fn parameters(&self) -> Json {
+        json!({
+            "type": "object",
+            "properties": {
+                "session": { "type": "string", "description": "The id of the session the export was made in." },
+                "export": { "type": "string", "description": "The export's id, as the export tool gave it." },
+            },
+            "required": ["session", "export"],
+        })
+    }
+
+    /// Fetching the same commits to the same ref again changes nothing.
+    fn idempotent(&self) -> bool {
+        true
+    }
+
+    fn run<'a>(&'a self, cx: Context<'a>, arguments: Json) -> BoxFuture<'a, Result<Json, String>> {
+        async move {
+            let Some(from) = arguments.get("session").and_then(Json::as_str) else {
+                return Err("`session` must be a string".to_owned());
+            };
+            let Some(id) = arguments.get("export").and_then(Json::as_str) else {
+                return Err("`export` must be a string".to_owned());
+            };
+            let (from, title, _) = cx.other_session(from)?;
+            let export = read_session(cx.store, &from)?
+                .exports
+                .into_iter()
+                .find(|e| e.id == id)
+                .ok_or_else(|| format!("session {from} has no export {id}"))?;
+            // A repository added since the last command is cloned in first, as a command would.
+            if let Err(e) = cx
+                .repositories
+                .prepare(cx.store, cx.sandboxes, cx.session)
+                .await
+            {
+                tracing::warn!(
+                    "couldn't prepare session {}'s repositories: {e:#}",
+                    cx.session
+                );
+            }
+            let imported = cx
+                .repositories
+                .import(cx.store, cx.sandboxes, &from, &export, cx.session)
+                .await
+                .map_err(|e| format!("{e:#}"))?;
+            let details = Import {
+                patch: export.patch_path(&from),
+                session: from.as_str().to_owned(),
+                title,
+                export: export.id,
+                repository: imported.repository,
+                reference: imported.reference,
+                base: imported.base,
+                tip: imported.tip,
+                commits: imported.commits,
+            };
+            Ok(serde_json::to_value(details).expect("details serialize"))
+        }
+        .boxed()
+    }
+
+    fn for_model(&self, details: &Json) -> Option<String> {
+        let details: Import = serde_json::from_value(details.clone()).ok()?;
+        Some(format!(
+            "Fetched export {} of session {} ({}) into /workspace/{} as {}, {} commit(s) after {}:\n{}\n\nYour branches and files are as they were. To apply the commits on top of your branch, run `git cherry-pick {}..{}` in /workspace/{}, or merge {}.",
+            details.export,
+            details.session,
+            details.title,
+            details.repository,
+            details.reference,
+            details.commits.len(),
+            details.base,
+            commit_list(&details.commits),
+            details.base,
+            details.reference,
+            details.repository,
+            details.reference,
         ))
     }
 }

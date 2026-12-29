@@ -24,7 +24,7 @@ None of them runs anything in a sandbox.
   The repositories can be given by URL, and as all of the calling session's too, as [repositories](repositories.md#passing-them-on) describes.
   The new session gets its own sandbox, created on its first command as every session's is.
 
-Reading a session's files was left out: the [sandboxes](sandboxes.md) keep sessions' work apart, and getting work from one session to another is better done through its commits, as [below](#still-to-do).
+Reading a session's files was left out: the [sandboxes](sandboxes.md) keep sessions' work apart, and getting work from one session to another is better done through its commits, as [exports](repositories.md#exports).
 
 ## Answers come back as messages
 
@@ -108,6 +108,6 @@ These are left until the tools work, and agents have used them a while:
 
 - A tool that asks and waits for the answer, as [above](#answers-come-back-as-messages), if agents need one.
 - Limiting which sessions an agent can reach.
-- Getting another session's commits into an agent's sandbox, through the patch each session's branches are served as in [repositories](repositories.md), so a session can build on work done in one it created.
+- `create_session` taking [exports](repositories.md#exports) to bring into the new session, so a session handed a task starts from the work of the one that created it.
 - Telling a session when one it created goes idle, so it learns a task is done even when the agent there forgot to say.
 - More kinds of [link](#links-between-sessions), each added with the feature that makes it, such as forking a session.

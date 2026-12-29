@@ -4,6 +4,7 @@
 //! The catalogue is a map from the name of each agent template the server offers to what clients show of it.
 //! A session's document holds the list of its messages, and once it has chosen them, its agents and its repositories.
 //! Each repository is a map under the name of its directory in the sandbox, holding the URL it's cloned from and the branch to start on, written by the client that adds it, and the commit it was cloned at or why it couldn't be, and what the session's agents have been told of it, written by the server.
+//! Each export of a branch's commits is a map under its id, written by the server, naming the repository and branch it was taken from and the commits it holds.
 //! A reply from a reasoning model also holds the model's thinking, kept apart from its text so clients can show it differently and it isn't sent back to the model.
 //! Every message records its author, the user, an agent or the system, and may be addressed to one participant, so only that participant is handed it.
 //! A reply may make tool calls, each with the id the model gave it, the tool's name and its arguments as the JSON text the model wrote.
@@ -12,7 +13,7 @@
 //! A notice that only informs is marked by its kind too, and asks nobody for a reply.
 //! Every message also holds its metadata: for a user's message, which client sent it and when the server first saw it, and for a reply, which model wrote it and what the provider reported about generating it.
 //!
-//! Each side writes only some fields, so the CRDT's merge never has to pick between two meanings: clients create sessions, choose their agents, add repositories, post user messages and record what the user has seen, and the server writes the catalogue, replies, statuses and what became of each repository.
+//! Each side writes only some fields, so the CRDT's merge never has to pick between two meanings: clients create sessions, choose their agents, add repositories, post user messages and record what the user has seen, and the server writes the catalogue, replies, statuses, what became of each repository and its exports.
 //! The documents still merge whatever either side writes; the split is a convention, not enforced.
 
 use std::fmt;
@@ -642,6 +643,76 @@ pub struct Session {
     pub agents: Vec<Instance>,
     /// The repositories cloned into the session's sandbox, or to be once it has one, ordered by name.
     pub repositories: Vec<Repository>,
+    /// The commits exported from its repositories, oldest first.
+    pub exports: Vec<Export>,
+}
+
+/// A branch's commits as they were when an agent exported them, kept by the server so that they can be read as a patch, or brought into another session, however the branch changes after.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Export {
+    /// Its id, unique within the session.
+    pub id: String,
+    /// The name of the session's repository it was exported from.
+    pub repository: String,
+    /// The URL that repository was cloned from, whose mirror keeps the commits.
+    pub url: String,
+    /// The branch it was exported from.
+    pub branch: String,
+    /// The commit its commits follow, the session's base when it was exported.
+    pub base: String,
+    /// The last of its commits.
+    pub tip: String,
+    /// How many commits it holds.
+    pub commits: u64,
+    /// The id of the agent that exported it, within the session.
+    pub agent: Option<String>,
+    /// What the agent said it holds.
+    pub description: Option<String>,
+    /// When it was exported, in milliseconds since the Unix epoch.
+    pub created: i64,
+}
+
+impl Export {
+    /// Where the server serves it as a patch, relative to the server's root.
+    pub fn patch_path(&self, session: &SessionId) -> String {
+        export_patch_path(session, &self.id)
+    }
+}
+
+/// Where the server serves the export `id` of `session` as a patch, relative to the server's root.
+pub fn export_patch_path(session: &SessionId, id: &str) -> String {
+    format!("sessions/{session}/exports/{id}.patch")
+}
+
+/// Records an export in the session, replacing any with the same id.
+pub fn add_export(tx: &mut impl Transactable, export: &Export) {
+    let map = match get_obj(tx, &ROOT, "exports") {
+        Some(map) => map,
+        None => tx
+            .put_object(ROOT, "exports", ObjType::Map)
+            .expect("root is a map"),
+    };
+    let entry = tx
+        .put_object(&map, export.id.as_str(), ObjType::Map)
+        .expect("exports is a map");
+    for (key, value) in [
+        ("repository", Some(&export.repository)),
+        ("url", Some(&export.url)),
+        ("branch", Some(&export.branch)),
+        ("base", Some(&export.base)),
+        ("tip", Some(&export.tip)),
+        ("agent", export.agent.as_ref()),
+        ("description", export.description.as_ref()),
+    ] {
+        if let Some(value) = value {
+            tx.put(&entry, key, value.as_str())
+                .expect("export is a map");
+        }
+    }
+    tx.put(&entry, "commits", export.commits)
+        .expect("export is a map");
+    tx.put(&entry, "created", export.created)
+        .expect("export is a map");
 }
 
 /// A repository of a session, cloned into its sandbox in a directory of the same name.
@@ -1013,10 +1084,33 @@ impl Session {
                     .collect()
             })
             .unwrap_or_default();
+        let mut exports: Vec<Export> = get_obj(doc, &ROOT, "exports")
+            .map(|exports| {
+                doc.map_range(&exports, ..)
+                    .filter_map(|item| {
+                        let obj = item.id();
+                        Some(Export {
+                            id: item.key.to_string(),
+                            repository: get_string(doc, &obj, "repository")?,
+                            url: get_string(doc, &obj, "url")?,
+                            branch: get_string(doc, &obj, "branch")?,
+                            base: get_string(doc, &obj, "base")?,
+                            tip: get_string(doc, &obj, "tip")?,
+                            commits: get_u64(doc, &obj, "commits").unwrap_or_default(),
+                            agent: get_string(doc, &obj, "agent"),
+                            description: get_string(doc, &obj, "description"),
+                            created: get_i64(doc, &obj, "created").unwrap_or_default(),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        exports.sort_by(|a, b| (a.created, &a.id).cmp(&(b.created, &b.id)));
         Ok(Self {
             messages,
             agents,
             repositories,
+            exports,
         })
     }
 
@@ -2148,6 +2242,36 @@ mod tests {
                 error: None,
                 noticed: None,
             }]
+        );
+    }
+
+    #[test]
+    fn records_exports_oldest_first() {
+        let session = SessionId::from_bytes([1; 8]);
+        let mut doc = new_doc(&DocId::Session(session.clone()));
+        let export = |id: &str, created| Export {
+            id: id.to_owned(),
+            repository: "b".to_owned(),
+            url: "https://h/b".to_owned(),
+            branch: "dev".to_owned(),
+            base: "abc".to_owned(),
+            tip: "def".to_owned(),
+            commits: 2,
+            agent: Some("default".to_owned()),
+            description: None,
+            created,
+        };
+        let mut tx = doc.transaction();
+        add_export(&mut tx, &export("a", 2));
+        add_export(&mut tx, &export("b", 1));
+        // Recorded again, as a call run again after a crash would, it's still one export.
+        add_export(&mut tx, &export("a", 2));
+        tx.commit();
+        let exports = Session::read(&doc).unwrap().exports;
+        assert_eq!(exports, [export("b", 1), export("a", 2)]);
+        assert_eq!(
+            exports[1].patch_path(&session),
+            format!("sessions/{session}/exports/a.patch")
         );
     }
 

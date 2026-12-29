@@ -63,7 +63,7 @@ During development either of these runs an instance named `dev`, and `nix run . 
 
 Agents' commands run in sandboxes made with bubblewrap, which the server's package and the devshell point it at, so a server run from either can run them.
 bubblewrap needs unprivileged user namespaces, which some distributions restrict, such as Ubuntu through AppArmor, where it needs a profile allowing them.
-Typing `/repository <url> [branch]` in a session, in either client, adds a repository for the next command to clone into its sandbox, and opening `/sessions/<session>/repositories/<name>.patch` pulls out the branch checked out there as a patch.
+Typing `/repository <url> [branch]` in a session, in either client, adds a repository for the next command to clone into its sandbox, and opening `/sessions/<session>/repositories/<name>.patch` pulls out the branch checked out there as a patch; an agent with the `export` tool hands a branch on as `/sessions/<session>/exports/<id>.patch`, which agents with `import` can bring into their own sessions.
 
 Replies come from the echo provider unless a configuration file, given with `--config`, sets up others and chooses the default model, here one served by `llama-server` on its usual port:
 
