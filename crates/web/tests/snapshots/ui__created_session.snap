@@ -6,17 +6,37 @@ expression: "harness.render(move ||\n{\n    view!\n    { <SessionView id=view_id
 <header>
 <!>
 <h2>helper</h2>
+<button type="button" aria-controls="session-details" aria-expanded="true" title="Hide the session's details" aria-label="Session details" class="details-toggle shown">
+<svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true">
+<rect x="2.5" y="3.5" width="15" height="13" rx="2" fill="none" stroke="currentColor" stroke-width="1.5">
+</rect>
+<rect class="pane" x="11.5" y="4.25" width="5.25" height="11.5" fill="currentColor">
+</rect>
+<line x1="11.5" y1="4" x2="11.5" y2="16" stroke="currentColor" stroke-width="1.5">
+</line>
+</svg>
+</button>
 </header>
+<aside id="session-details" aria-label="Session details" class="details">
+<!>
+<h3>created by</h3>
 <ul class="links">
 <li>
-<a href="" title="Open session 1Ajszg3RAw2">created by default in lead</a>
+<span class="agent">default in</span> <a href="" title="Open session 1Ajszg3RAw2">lead</a>
 </li>
+<!>
+</ul>
+<h3>forked from this</h3>
+<ul class="links">
 <li>
-<a href="" title="Open session 1fxWyhAfgj5">fork forked-from this</a>
+<!>
+<a href="" title="Open session 1fxWyhAfgj5">fork</a>
 </li>
 <!>
 </ul>
 <!>
+<!>
+</aside>
 <p class="placeholder">Loading…</p>
 <!>
 <!--<() />-->

@@ -6,9 +6,27 @@ expression: "harness.render(move || view! { <SessionView id=view_id/> }.into_any
 <header>
 <!>
 <h2>markdown</h2>
+<button type="button" aria-controls="session-details" aria-expanded="true" title="Hide the session's details" aria-label="Session details" class="details-toggle shown">
+<svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true">
+<rect x="2.5" y="3.5" width="15" height="13" rx="2" fill="none" stroke="currentColor" stroke-width="1.5">
+</rect>
+<rect class="pane" x="11.5" y="4.25" width="5.25" height="11.5" fill="currentColor">
+</rect>
+<line x1="11.5" y1="4" x2="11.5" y2="16" stroke="currentColor" stroke-width="1.5">
+</line>
+</svg>
+</button>
 </header>
+<aside id="session-details" aria-label="Session details" class="details">
+<h3>Agents</h3>
+<ul class="agents">
+<li>default<!>
+</li>
+<!>
+</ul>
 <!>
 <!>
+</aside>
 <ol class="messages">
 <li class="message user">
 <span class="who">you</span>

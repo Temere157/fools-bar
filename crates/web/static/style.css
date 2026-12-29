@@ -81,7 +81,7 @@ a {
   height: 100dvh;
 }
 
-aside {
+.app > aside {
   grid-area: aside;
   background: var(--shade);
   overflow-y: auto;
@@ -91,7 +91,7 @@ aside {
 }
 
 /* Pushed to the bottom of the sidebar, under the sessions however few there are. */
-aside .logo {
+.app > aside .logo {
   margin-top: auto;
   padding: 1rem 0;
   width: 100%;
@@ -102,7 +102,9 @@ main {
   display: flex;
   flex-direction: column;
   min-height: 0;
-  padding: 0 1rem;
+  /* The room on its right, which a session's details reach out over to the edge of the page. */
+  --edge: 1rem;
+  padding: 0 var(--edge) 0 1rem;
 }
 
 h2 {
@@ -111,8 +113,9 @@ h2 {
   color: var(--strong);
 }
 
-/* The sidebar's heading labels the list rather than titling the page. */
-aside h2 {
+/* The sidebars' headings label what they head rather than titling the page. */
+.app > aside h2,
+.details h3 {
   font-size: 0.8rem;
   font-weight: var(--medium);
   letter-spacing: 0.04em;
@@ -120,13 +123,13 @@ aside h2 {
   color: var(--muted);
 }
 
-.session header {
+.session > header {
   display: flex;
   align-items: center;
   gap: 0.5rem;
 }
 
-.session header h2 {
+.session > header h2 {
   flex: 1;
   min-width: 0;
   overflow: hidden;
@@ -180,8 +183,8 @@ aside h2 {
 }
 
 /* The sidebar's fields sit on its shade, so they take the next one. */
-aside input,
-aside select {
+.app > aside input,
+.app > aside select {
   background: var(--bg);
 }
 
@@ -221,6 +224,12 @@ aside select {
   animation: pulse 0.9s ease-in-out infinite;
 }
 
+@keyframes slide-in {
+  from {
+    transform: translateX(100%);
+  }
+}
+
 @keyframes breathe {
   50% {
     opacity: 0.45;
@@ -241,35 +250,108 @@ aside select {
   }
 }
 
+/* The conversation, with the session's details down the right edge of the page beside it while they show. */
 .session {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template: "header details" auto "messages details" 1fr "post details" auto / minmax(0, 1fr) auto;
   flex: 1;
+  min-height: 0;
+  margin-right: calc(-1 * var(--edge));
+}
+
+.session > header,
+.session > .messages,
+.session > .placeholder,
+.session > .post {
+  margin-right: var(--edge);
+}
+
+.session > header {
+  grid-area: header;
+}
+
+.session > .messages,
+.session > .placeholder {
+  grid-area: messages;
   min-height: 0;
 }
 
-.repositories {
-  list-style: none;
-  margin: 0 0 0.5rem;
-  padding: 0;
+.session > .post {
+  grid-area: post;
 }
 
-ul.links {
-  list-style: none;
-  margin: 0 0 0.5rem;
-  padding: 0;
+/* A quiet icon at the end of the title, like the back button at its start. */
+.details-toggle {
   display: flex;
-  flex-wrap: wrap;
-  gap: 0.25rem 1rem;
+  padding: 0.3rem;
+  color: var(--muted);
+  background: none;
+}
+
+/* Only on a pointer that can hover, as a tap leaves a phone's hover stuck on it. */
+@media (hover: hover) {
+  .details-toggle:hover {
+    color: var(--strong);
+    background: var(--shade-2);
+  }
+}
+
+.details-toggle:not(.shown) .pane {
+  display: none;
+}
+
+/* A second sidebar, matching the sessions', for what there is to know about the session rather than its conversation. */
+.details {
+  grid-area: details;
+  width: 16rem;
+  box-sizing: border-box;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 1rem 1rem;
+  background: var(--shade);
+  overflow-wrap: anywhere;
+}
+
+.details[hidden] {
+  display: none;
+}
+
+/* Its headings are spaced apart, with the first lining up with the session's title. */
+.details h3 {
+  margin: 1.25rem 0 0.5rem;
+}
+
+.details ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.details li {
+  padding: 0.2rem 0;
+}
+
+.details .template,
+.details .state,
+.details .agent {
   color: var(--muted);
 }
 
-ul.links a {
-  color: inherit;
+/* A linked session reads as its title, set apart by its weight rather than as a link, which shows only when pointed at. */
+.details .links a {
+  color: var(--strong);
+  font-weight: var(--medium);
+  text-decoration: none;
 }
 
-.repositories .state {
-  color: var(--muted);
+.details .links a:hover,
+.details .links a:focus-visible {
+  text-decoration: underline;
+}
+
+/* A repository's state can run long, so the name takes a line of its own and the state, with the patch link after it, starts under it. */
+.repositories strong {
+  display: block;
 }
 
 .messages {
@@ -680,11 +762,6 @@ form input {
   color: var(--muted);
 }
 
-/* Stands in for the messages while there are none to show, so the box to post stays at the bottom. */
-.session > .placeholder {
-  flex: 1;
-}
-
 .status {
   grid-area: status;
   background: var(--shade);
@@ -801,19 +878,44 @@ form input {
     grid-template: "pane" 1fr "status" auto / 1fr;
   }
 
-  aside,
+  .app > aside,
   main {
     grid-area: pane;
     padding-left: max(0.75rem, env(safe-area-inset-left));
     padding-right: max(0.75rem, env(safe-area-inset-right));
   }
 
-  .app.picked aside,
+  main {
+    --edge: max(0.75rem, env(safe-area-inset-right));
+    padding-right: var(--edge);
+  }
+
+  /* There's no room for the details beside the conversation, so when asked for they slide over it from the right, under the title so the button that hides them stays in reach. */
+  .session {
+    grid-template: "header" auto "messages" 1fr "post" auto / minmax(0, 1fr);
+  }
+
+  .details {
+    grid-area: auto;
+    grid-row: 2 / 4;
+    grid-column: 1;
+    justify-self: end;
+    z-index: 1;
+    width: min(18rem, 85vw);
+    padding-right: var(--edge);
+    box-shadow: -0.5rem 0 1.5rem light-dark(rgb(0 0 0 / 0.08), rgb(0 0 0 / 0.4));
+  }
+
+  .details-toggle {
+    padding: 0.5rem;
+  }
+
+  .app.picked > aside,
   .app:not(.picked) main {
     display: none;
   }
 
-  aside .logo {
+  .app > aside .logo {
     width: 6rem;
     align-self: center;
   }
@@ -823,7 +925,7 @@ form input {
   }
 
   /* On its own the list is the page, so it takes the page's shade and the selection one step from it. */
-  aside {
+  .app > aside {
     background: var(--bg);
   }
 
@@ -831,8 +933,8 @@ form input {
     background: var(--shade-2);
   }
 
-  aside input,
-  aside select {
+  .app > aside input,
+  .app > aside select {
     background: var(--shade-2);
   }
 
@@ -875,5 +977,12 @@ form input {
   .status {
     padding-left: max(0.75rem, env(safe-area-inset-left));
     padding-bottom: max(0.25rem, env(safe-area-inset-bottom));
+  }
+}
+
+/* The details slide in on a phone only when the system doesn't ask for less motion. */
+@media (max-width: 40rem) and (prefers-reduced-motion: no-preference) {
+  .details {
+    animation: slide-in 0.15s ease-out;
   }
 }

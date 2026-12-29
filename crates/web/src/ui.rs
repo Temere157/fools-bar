@@ -194,21 +194,25 @@ fn status_marker(status: SessionStatus, unseen: bool) -> impl IntoView {
     view! { <span class=class title=label.clone() aria-label=label></span> }
 }
 
-/// A link to another session, going there through `on_open` if there's somewhere to go.
+/// A link to another session, named by its title after the agent there it names, if any, going there through `on_open` if there's somewhere to go.
 fn link_view(link: LinkLabel, on_open: Option<Callback<SessionId>>) -> impl IntoView {
-    match on_open {
+    let title = match on_open {
         Some(open) => {
             let session = link.session;
             view! {
                 <a href="" title=format!("Open session {session}") on:click=move |ev| {
                     ev.prevent_default();
                     open.run(session.clone());
-                }>{link.text}</a>
+                }>{link.title}</a>
             }
             .into_any()
         }
-        None => link.text.into_any(),
-    }
+        None => link.title.into_any(),
+    };
+    let agent = link
+        .agent
+        .map(|agent| view! { <span class="agent">{format!("{agent} in")}</span> " " });
+    view! { {agent}{title} }
 }
 
 /// One session: its messages, and a box to post a new one.
@@ -318,6 +322,8 @@ pub fn SessionView(
 
     let id_for_links = id.clone();
     let id_for_session_links = id.clone();
+    // Whether the session's details show beside it: as the user last left them where there's room, and otherwise only once asked for, over the session.
+    let details_shown = RwSignal::new(details::initially_shown());
     let draft = RwSignal::new(String::new());
     // Where the cursor is in the draft, in bytes, or none for its end.
     let caret = RwSignal::new(None::<usize>);
@@ -420,46 +426,104 @@ pub fn SessionView(
                     <button type="button" class="back" aria-label="Back to sessions" on:click=move |_| back.run(())>"‹"</button>
                 })}
                 <h2>{title}</h2>
+                <button
+                    type="button"
+                    class="details-toggle"
+                    class:shown=move || details_shown.get()
+                    aria-controls="session-details"
+                    aria-expanded=move || if details_shown.get() { "true" } else { "false" }
+                    title=move || if details_shown.get() { "Hide the session's details" } else { "Show the session's details" }
+                    aria-label="Session details"
+                    on:click=move |_| {
+                        let shown = !details_shown.get_untracked();
+                        details_shown.set(shown);
+                        details::remember(shown);
+                    }
+                >
+                    // A window with a pane down its right side, filled while the pane shows.
+                    <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true">
+                        <rect x="2.5" y="3.5" width="15" height="13" rx="2" fill="none" stroke="currentColor" stroke-width="1.5"/>
+                        <rect class="pane" x="11.5" y="4.25" width="5.25" height="11.5" fill="currentColor"/>
+                        <line x1="11.5" y1="4" x2="11.5" y2="16" stroke="currentColor" stroke-width="1.5"/>
+                    </svg>
+                </button>
             </header>
-            {
-                // Kept apart so the links are drawn again only when they change, not with every change to the documents.
-                let links = Memo::new(move |_| client.index().link_labels(&id_for_session_links));
-                move || {
-                    let links = links.get();
-                    (!links.is_empty()).then(|| {
-                        let items = links
+            <aside id="session-details" class="details" aria-label="Session details" hidden=move || !details_shown.get()>
+                {move || {
+                    let agents = session.with(|s| s.as_ref().map(|s| s.agents.clone()).unwrap_or_default());
+                    (!agents.is_empty()).then(|| {
+                        let items = agents
                             .into_iter()
-                            .map(|link| view! { <li>{link_view(link, on_open)}</li> })
+                            .map(|agent| {
+                                let label = names.with(|n| n.label(&agent.author()).to_owned());
+                                let template = (agent.template != agent.id && agent.template != label)
+                                    .then(|| view! { " " <span class="template">{agent.template.clone()}</span> });
+                                view! { <li>{label}{template}</li> }
+                            })
                             .collect_view();
-                        view! { <ul class="links">{items}</ul> }
+                        view! {
+                            <h3>"Agents"</h3>
+                            <ul class="agents">{items}</ul>
+                        }
                     })
-                }
-            }
-            {move || {
-                let repositories = session.with(|s| {
-                    s.as_ref().map(|s| s.repositories.clone()).unwrap_or_default()
-                });
-                (!repositories.is_empty()).then(|| {
-                    let items = repositories
-                        .into_iter()
-                        .map(|repository| {
-                            let patch = repository.base.is_some().then(|| {
-                                let href = repository.patch_path(&id_for_links);
-                                view! { " " <a href=href target="_blank" rel="noopener">"patch"</a> }
-                            });
-                            view! {
-                                <li>
-                                    <strong>{repository.name.clone()}</strong>
-                                    " "
-                                    <span class="state">{repository.state()}</span>
-                                    {patch}
-                                </li>
+                }}
+                {
+                    // Kept apart so the links are drawn again only when they change, not with every change to the documents.
+                    let links = Memo::new(move |_| client.index().link_labels(&id_for_session_links));
+                    // Each kind of link, in each direction, gets a section of its own, headed by what its links say of the sessions under it.
+                    move || {
+                        let mut sections: Vec<(String, Vec<LinkLabel>)> = Vec::new();
+                        for link in links.get() {
+                            match sections.iter_mut().find(|(relation, _)| *relation == link.relation) {
+                                Some((_, links)) => links.push(link),
+                                None => sections.push((link.relation.clone(), vec![link])),
                             }
-                        })
-                        .collect_view();
-                    view! { <ul class="repositories">{items}</ul> }
-                })
-            }}
+                        }
+                        sections
+                            .into_iter()
+                            .map(|(relation, links)| {
+                                let items = links
+                                    .into_iter()
+                                    .map(|link| view! { <li>{link_view(link, on_open)}</li> })
+                                    .collect_view();
+                                // A kind's name may be hyphenated, as it's stored, which a heading reads better without.
+                                view! {
+                                    <h3>{relation.replace('-', " ")}</h3>
+                                    <ul class="links">{items}</ul>
+                                }
+                            })
+                            .collect_view()
+                    }
+                }
+                {move || {
+                    let repositories = session.with(|s| {
+                        s.as_ref().map(|s| s.repositories.clone()).unwrap_or_default()
+                    });
+                    (!repositories.is_empty()).then(|| {
+                        let items = repositories
+                            .into_iter()
+                            .map(|repository| {
+                                let patch = repository.base.is_some().then(|| {
+                                    let href = repository.patch_path(&id_for_links);
+                                    view! { " " <a href=href target="_blank" rel="noopener">"patch"</a> }
+                                });
+                                view! {
+                                    <li>
+                                        <strong>{repository.name.clone()}</strong>
+                                        " "
+                                        <span class="state">{repository.state()}</span>
+                                        {patch}
+                                    </li>
+                                }
+                            })
+                            .collect_view();
+                        view! {
+                            <h3>"Repositories"</h3>
+                            <ul class="repositories">{items}</ul>
+                        }
+                    })
+                }}
+            </aside>
             <Show
                 when=move || session.with(Option::is_some)
                 fallback=move || {
@@ -899,6 +963,42 @@ fn details(metadata: &Metadata) -> String {
     .filter_map(|(label, value)| Some(format!("{label}: {}", value?)))
     .collect::<Vec<_>>()
     .join("\n")
+}
+
+/// Whether a session's details show beside it, remembered between sessions and visits where there's room for them beside the session.
+///
+/// Where there isn't, on a phone, they cover the session when shown, so they start hidden on each session opened and showing them isn't remembered.
+mod details {
+    #[cfg(target_arch = "wasm32")]
+    fn narrow() -> bool {
+        // Matches the stylesheet's breakpoint for a phone.
+        leptos::prelude::window()
+            .match_media("(max-width: 40rem)")
+            .ok()
+            .flatten()
+            .is_some_and(|m| m.matches())
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn initially_shown() -> bool {
+        !narrow() && crate::storage::details_shown().unwrap_or(true)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn remember(shown: bool) {
+        if !narrow() {
+            crate::storage::set_details_shown(shown);
+        }
+    }
+
+    /// Natively there's nowhere to remember it, and the details show as they first do on a wide screen.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn initially_shown() -> bool {
+        true
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn remember(_shown: bool) {}
 }
 
 /// Ties picking a session to the browser's history, so the back button or gesture goes back to the sessions instead of leaving the page, which in the installed app closes it.
