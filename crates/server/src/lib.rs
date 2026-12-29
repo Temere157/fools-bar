@@ -32,7 +32,7 @@ use tower_http::services::ServeDir;
 
 pub use provider::{
     ECHO_REASONING, Echo, ModelRef, OpenAi, Part, Piece, Provider, ProviderEntry, Providers,
-    Resume, ToolSpec, Turn,
+    Resume, Slots, ToolSpec, Turn,
 };
 pub use sandbox::{Commits, SandboxConfig};
 

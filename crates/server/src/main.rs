@@ -7,7 +7,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use config_file::{ConfigFile, ProviderConfig};
-use fools_bar_server::{ModelRef, ProviderEntry, Providers};
+use fools_bar_server::{ModelRef, ProviderEntry, Providers, Slots};
 
 use anyhow::{Context, bail};
 use clap::Parser;
@@ -173,7 +173,7 @@ fn providers(config: ConfigFile) -> anyhow::Result<Providers> {
 }
 
 fn entry(name: &str, config: ProviderConfig) -> anyhow::Result<ProviderEntry> {
-    let (provider, models): (Box<dyn Provider>, _) = match config {
+    let (provider, models, (slots, share_after_secs)): (Box<dyn Provider>, _, _) = match config {
         ProviderConfig::Echo(echo) => (
             Box::new(Echo {
                 delay: Duration::from_millis(echo.delay_ms),
@@ -182,6 +182,7 @@ fn entry(name: &str, config: ProviderConfig) -> anyhow::Result<ProviderEntry> {
                 reasons: echo.reasons,
             }),
             echo.models,
+            (echo.slots, echo.share_after_secs),
         ),
         ProviderConfig::Openai(openai) => (
             Box::new(OpenAi::new(
@@ -190,9 +191,21 @@ fn entry(name: &str, config: ProviderConfig) -> anyhow::Result<ProviderEntry> {
                 openai.prefill,
             )?),
             openai.models,
+            (openai.slots, openai.share_after_secs),
         ),
     };
-    Ok(ProviderEntry { provider, models })
+    let share_after = Duration::from_secs(share_after_secs.unwrap_or(300));
+    let slots = match slots {
+        None if share_after_secs.is_some() => bail!("share_after_secs needs slots set too"),
+        Some(0) => bail!("slots must be at least 1"),
+        Some(count) => Some(Slots::new(count, share_after)),
+        None => None,
+    };
+    Ok(ProviderEntry {
+        provider,
+        models,
+        slots,
+    })
 }
 
 /// Provider `name`'s API key, from `file` or else from the systemd credential `<name>-api-key`, if either is there.

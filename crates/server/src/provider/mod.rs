@@ -3,6 +3,7 @@
 mod echo;
 mod framing;
 mod openai;
+mod slots;
 
 use std::collections::BTreeMap;
 
@@ -15,6 +16,8 @@ use futures::stream::BoxStream;
 pub use echo::{ECHO_REASONING, Echo};
 pub(crate) use framing::Unframe;
 pub use openai::OpenAi;
+pub(crate) use slots::Slot;
+pub use slots::Slots;
 
 /// A message of the conversation as a provider sees it, from the point of view of the agent replying.
 ///
@@ -223,6 +226,8 @@ pub struct ProviderEntry {
     /// For a provider that lists its models, this narrows the list to these; for one that can't, it is the list.
     /// `None` offers every model the provider lists, or any model at all if it lists none.
     pub models: Option<Vec<String>>,
+    /// How many replies it can generate at once, shared between sessions as [`Slots`] describes; `None` lets every session's request through as it comes.
+    pub slots: Option<Slots>,
 }
 
 /// Every configured provider, and the default model, which agents use unless they choose another.
@@ -270,6 +275,7 @@ impl Providers {
         let entry = ProviderEntry {
             provider: Box::new(provider),
             models: Some(vec![model.to_owned()]),
+            slots: None,
         };
         let default = ModelRef {
             provider: "default".to_owned(),
@@ -287,6 +293,11 @@ impl Providers {
     /// The provider configured as `name`.
     pub(crate) fn get(&self, name: &str) -> Option<&dyn Provider> {
         self.providers.get(name).map(|entry| &*entry.provider)
+    }
+
+    /// The slots replies from the provider configured as `name` take turns in, if it can only generate a few at once.
+    pub(crate) fn slots(&self, name: &str) -> Option<&Slots> {
+        self.providers.get(name)?.slots.as_ref()
     }
 
     /// The names of the configured providers, in order.

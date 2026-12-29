@@ -49,6 +49,7 @@ async fn streams_a_reply() {
             ProviderEntry {
                 provider: Box::new(provider),
                 models: Some(vec!["gemma".to_owned(), "qwen".to_owned()]),
+                slots: None,
             },
         )],
         ModelRef {

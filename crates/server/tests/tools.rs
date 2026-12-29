@@ -88,6 +88,7 @@ async fn hands_tools_and_results_to_the_api() {
     let entry = ProviderEntry {
         provider: Box::new(OpenAi::new(&llama.url, None, true).unwrap()),
         models: None,
+        slots: None,
     };
     let default = ModelRef {
         provider: "llama".to_owned(),
@@ -289,6 +290,7 @@ async fn makes_calls_after_a_tag_the_model_copied() {
     let entry = ProviderEntry {
         provider: Box::new(OpenAi::new(&llama.url, None, true).unwrap()),
         models: None,
+        slots: None,
     };
     let default = ModelRef {
         provider: "llama".to_owned(),
@@ -322,6 +324,7 @@ async fn hands_back_a_call_cut_off_at_the_token_limit() {
     let entry = ProviderEntry {
         provider: Box::new(OpenAi::new(&llama.url, None, true).unwrap()),
         models: None,
+        slots: None,
     };
     let default = ModelRef {
         provider: "llama".to_owned(),

@@ -14,6 +14,7 @@ fn providers(llama: &FakeLlama) -> Providers {
     let entry = ProviderEntry {
         provider: Box::new(OpenAi::new(&llama.url, None, true).unwrap()),
         models: None,
+        slots: None,
     };
     let default = ModelRef {
         provider: "llama".to_owned(),
