@@ -639,7 +639,7 @@ async fn shows_shell_commands_and_their_output() {
     harness.keys("shell").await;
     harness.key(KeyCode::Enter).await;
     harness
-        .keys(r#"!call shell {"command": "printf 'one\\ntwo\\n'; exit 1"}"#)
+        .keys(r#"!call shell {"command": "printf 'one\\ntwo\\n'\nexit 1"}"#)
         .await;
     harness.key(KeyCode::Enter).await;
     let doc = DocId::Session(SessionId::from_bytes([1; 8]));
@@ -654,7 +654,7 @@ async fn shows_shell_commands_and_their_output() {
     insta::assert_snapshot!("shell", harness.screen());
 
     harness.key(KeyCode::Tab).await;
-    insta::assert_snapshot!("shell_unfolded", harness.screen());
+    insta::assert_snapshot!("shell_unfolded", harness.screen_sized(50, 16));
     shutdown.cancel();
 }
 

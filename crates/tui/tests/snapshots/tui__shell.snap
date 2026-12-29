@@ -3,7 +3,7 @@ source: crates/tui/tests/tui.rs
 expression: harness.screen()
 ---
 "┌shell───────────────────────────────────────────┐"
-"│default ▸ $ printf 'one\ntwo\n'; exit 1         │"
+"│default ▸ $ printf 'one\ntwo\n'… (+1 line)      │"
 "│          exit status 1 · 2 lines               │"
 "│        echo                                    │"
 "│default onetwo(exit status 1)(Finished at       │"

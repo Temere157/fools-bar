@@ -147,6 +147,7 @@ Its details' type stays with the renderer too, since that's what reads them; the
 ### Folding
 
 Every call folds to a short summary by default once it's finished, as [reasoning](sessions.md#reasoning) does, so a run of calls doesn't push the conversation out of view, and the user unfolds one to see the rest.
+A call's heading folds too where its arguments can run long: a shell command shows only its first line, cut to fit and followed by how many lines it has left, since one carrying a heredoc can run to hundreds; unfolding shows the command whole, and the model is handed it whole either way.
 Renderers are covered by the clients' snapshots, as [testing](testing.md) describes for every change to the UI, which is also how a renderer is checked against both clients at once.
 
 ### Alternatives

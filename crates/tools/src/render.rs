@@ -37,8 +37,8 @@ impl State {
 
 /// A tool's own way of showing its calls and results.
 trait Renderer: Sync {
-    /// The line heading a call, from its arguments, which are `None` while the model is still writing them.
-    fn call(&self, arguments: Option<&Json>) -> Line;
+    /// The lines heading a call, from its arguments, which are `None` while the model is still writing them, folded to one line or unfolded.
+    fn call(&self, arguments: Option<&Json>, expanded: bool) -> Vec<Line>;
 
     /// The result's lines, folded to a summary or unfolded, or `None` if the details don't read as this tool's, for the generic renderer to show instead.
     ///
@@ -72,10 +72,10 @@ pub fn render(
         State::Writing => None,
         _ => call.parsed_arguments(),
     };
-    let mut lines = vec![match own {
-        Some(own) => own.call(arguments.as_ref()),
-        None => generic_call(call, arguments.as_ref(), expanded),
-    }];
+    let mut lines = match own {
+        Some(own) => own.call(arguments.as_ref(), expanded),
+        None => vec![generic_call(call, arguments.as_ref(), expanded)],
+    };
     let Some(result) = result else {
         if state == State::Waiting {
             lines.push(vec![span(Style::Warning, "⋮ waiting…")]);
@@ -153,8 +153,8 @@ fn cut(text: &str) -> String {
 struct ListSessionsRenderer;
 
 impl Renderer for ListSessionsRenderer {
-    fn call(&self, _arguments: Option<&Json>) -> Line {
-        vec![bold(Style::Title, "list sessions")]
+    fn call(&self, _arguments: Option<&Json>, _expanded: bool) -> Vec<Line> {
+        vec![vec![bold(Style::Title, "list sessions")]]
     }
 
     fn result(&self, details: &Json, state: State, expanded: bool) -> Option<Vec<Line>> {
@@ -257,7 +257,7 @@ impl ReadSessionRenderer {
 }
 
 impl Renderer for ReadSessionRenderer {
-    fn call(&self, arguments: Option<&Json>) -> Line {
+    fn call(&self, arguments: Option<&Json>, _expanded: bool) -> Vec<Line> {
         let mut line = vec![bold(Style::Title, "read")];
         if let Some(session) = session_argument(arguments) {
             line.push(span(Style::Plain, " "));
@@ -266,7 +266,7 @@ impl Renderer for ReadSessionRenderer {
         if let Some(before) = arguments.and_then(|a| a.get("before")?.as_str()) {
             line.push(span(Style::Muted, format!(" before {before}")));
         }
-        line
+        vec![line]
     }
 
     fn result(&self, details: &Json, state: State, expanded: bool) -> Option<Vec<Line>> {
@@ -316,7 +316,7 @@ impl Renderer for ReadSessionRenderer {
 struct SendMessageRenderer;
 
 impl Renderer for SendMessageRenderer {
-    fn call(&self, arguments: Option<&Json>) -> Line {
+    fn call(&self, arguments: Option<&Json>, _expanded: bool) -> Vec<Line> {
         let mut line = vec![bold(Style::Title, "message")];
         let agent = arguments.and_then(|a| a.get("agent")?.as_str());
         if let Some(session) = session_argument(arguments) {
@@ -326,7 +326,7 @@ impl Renderer for SendMessageRenderer {
             }
             line.push(span(Style::Accent, session));
         }
-        line
+        vec![line]
     }
 
     fn result(&self, details: &Json, state: State, expanded: bool) -> Option<Vec<Line>> {
@@ -357,13 +357,13 @@ impl Renderer for SendMessageRenderer {
 struct CreateSessionRenderer;
 
 impl Renderer for CreateSessionRenderer {
-    fn call(&self, arguments: Option<&Json>) -> Line {
+    fn call(&self, arguments: Option<&Json>, _expanded: bool) -> Vec<Line> {
         let mut line = vec![bold(Style::Title, "create session")];
         if let Some(title) = arguments.and_then(|a| a.get("title")?.as_str()) {
             line.push(span(Style::Plain, " "));
             line.push(span(Style::Accent, title.to_owned()));
         }
-        line
+        vec![line]
     }
 
     fn result(&self, details: &Json, state: State, expanded: bool) -> Option<Vec<Line>> {
@@ -400,13 +400,34 @@ impl Renderer for CreateSessionRenderer {
 struct ShellRenderer;
 
 impl Renderer for ShellRenderer {
-    fn call(&self, arguments: Option<&Json>) -> Line {
+    /// The command, only its first line folded, cut to fit, since a long one such as a heredoc would otherwise push the conversation out of view.
+    fn call(&self, arguments: Option<&Json>, expanded: bool) -> Vec<Line> {
         let mut line = vec![bold(Style::Title, "$")];
-        if let Some(command) = arguments.and_then(|a| a.get("command")?.as_str()) {
-            line.push(span(Style::Plain, " "));
-            line.push(span(Style::Accent, command.to_owned()));
+        let Some(command) = arguments.and_then(|a| a.get("command")?.as_str()) else {
+            return vec![line];
+        };
+        // Blank lines around the command would only show as empty rows unfolded, which the folded count leaves out.
+        let command = command.trim();
+        let mut lines = command.lines();
+        line.push(span(Style::Plain, " "));
+        if expanded {
+            line.push(span(
+                Style::Accent,
+                lines.next().unwrap_or_default().to_owned(),
+            ));
+            let mut all = vec![line];
+            all.extend(
+                lines.map(|l| vec![span(Style::Plain, "  "), span(Style::Accent, l.to_owned())]),
+            );
+            return all;
         }
-        line
+        line.push(span(Style::Accent, first_line(command)));
+        match command.lines().count() {
+            0 | 1 => {}
+            2 => line.push(span(Style::Muted, " (+1 line)")),
+            n => line.push(span(Style::Muted, format!(" (+{} lines)", n - 1))),
+        }
+        vec![line]
     }
 
     fn result(&self, details: &Json, state: State, expanded: bool) -> Option<Vec<Line>> {
@@ -651,6 +672,36 @@ mod tests {
         assert_eq!(
             text(&render(&call, Some(&result), State::Complete, true)),
             ["$ ls", "exit status 2 · 2 lines", "a", "b"]
+        );
+    }
+
+    #[test]
+    fn folds_long_shell_commands() {
+        let command = format!("cat <<'EOF' > notes.txt\n{}EOF\n", "a line\n".repeat(200));
+        let call = call("shell", &json!({ "command": command }).to_string());
+        assert_eq!(
+            text(&render(&call, None, State::Running, false)),
+            ["$ cat <<'EOF' > notes.txt… (+201 lines)"]
+        );
+        let unfolded = text(&render(&call, None, State::Running, true));
+        assert_eq!(unfolded.len(), 202);
+        assert_eq!(unfolded[0], "$ cat <<'EOF' > notes.txt");
+        assert_eq!(unfolded[1], "  a line");
+        assert_eq!(unfolded[201], "  EOF");
+
+        let call = self::call("shell", r#"{"command": "\nls\n\n"}"#);
+        assert_eq!(text(&render(&call, None, State::Running, false)), ["$ ls"]);
+        assert_eq!(text(&render(&call, None, State::Running, true)), ["$ ls"]);
+
+        let long = "x".repeat(200);
+        let call = self::call("shell", &json!({ "command": long }).to_string());
+        assert_eq!(
+            text(&render(&call, None, State::Running, false)),
+            [format!("$ {}…", "x".repeat(80))]
+        );
+        assert_eq!(
+            text(&render(&call, None, State::Running, true)),
+            [format!("$ {long}")]
         );
     }
 }
