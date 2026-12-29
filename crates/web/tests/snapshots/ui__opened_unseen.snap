@@ -42,7 +42,7 @@ expression: "harness.render(move || view! { <SessionView id=view_id/> }.into_any
 <!--<() />-->
 </div>
 </li>
-<li class="message  assistant      first-new">
+<li class="message  assistant       first-new">
 <span class="who">default</span>
 <div class="body">
 <!>

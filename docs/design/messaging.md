@@ -95,6 +95,7 @@ A session therefore stops replying to messages from other sessions after ten in 
 The server then posts a notice saying so, once, and the session remains held, answering neither the notice nor any further messages from other sessions, until the user's next message resets the count.
 
 When the user [stops](sessions.md#stopping) a session, it is held in the same way until their next message.
+Asking the session to [continue](sessions.md#continuing) counts as a message from the user, so it ends either hold and resets the count.
 
 A session created by an agent has never had a message from the user, so its creating message counts toward the ten just like any other.
 This is the same budget participants plans for several agents in one session, applied to messages that come from elsewhere, and it is likely that the two will become one rule.

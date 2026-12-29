@@ -94,6 +94,12 @@ pub const COMMANDS: &[Command] = &[
         action: Action::Edit(|tx, _, cx| stop(tx, cx)),
     },
     Command {
+        name: "continue",
+        arguments: &[],
+        summary: "carry on without a new message",
+        action: Action::Edit(|tx, _, cx| continue_session(tx, cx)),
+    },
+    Command {
         name: "quit",
         arguments: &[],
         summary: "quit the client",
@@ -105,6 +111,13 @@ pub const COMMANDS: &[Command] = &[
 pub fn stop(tx: &mut Transaction<'_>, cx: &Context<'_>) {
     let id = schema::new_message_id();
     schema::push_stop(tx, &id, cx.now);
+    schema::set_client(tx, &id, cx.client, cx.user_agent);
+}
+
+/// Asks the session to continue, as `/continue` does.
+pub fn continue_session(tx: &mut Transaction<'_>, cx: &Context<'_>) {
+    let id = schema::new_message_id();
+    schema::push_continue(tx, &id, cx.now);
     schema::set_client(tx, &id, cx.client, cx.user_agent);
 }
 

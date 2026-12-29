@@ -650,8 +650,9 @@ a.who,
   margin: 0.8em 0;
 }
 
-/* The user stopping the session reads as a note in the conversation, not something they said. */
-.message.stop .text {
+/* The user stopping the session, or asking it to continue, reads as a note in the conversation, not something they said. */
+.message.stop .text,
+.message.continue .text {
   color: var(--muted);
   font-style: italic;
 }

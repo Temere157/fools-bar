@@ -28,7 +28,7 @@ expression: "harness.render(move ||\n{\n    view!\n    { <SessionView id=view_id
 <!>
 </aside>
 <ol class="messages">
-<li class="message   system     first-new">
+<li class="message   system      first-new">
 <span class="who">system → other</span>
 <div class="body">
 <!>

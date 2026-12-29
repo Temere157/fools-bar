@@ -10,6 +10,7 @@
 //! A reply may make tool calls, each with the id the model gave it, the tool's name and its arguments as the JSON text the model wrote.
 //! Each call's result is a message of its own, by the system and addressed to the agent that made the call, holding the tool's details: a JSON value of the tool's own shape, from which both what the model is handed and what clients show are rendered.
 //! The user stopping the session is a message of theirs with no text, marked by its kind, which holds the session while it's the user's last.
+//! The user asking the session to continue is one too, marked by another kind, which asks for a reply without saying anything.
 //! A notice that only informs is marked by its kind too, and asks nobody for a reply.
 //! Every message also holds its metadata: for a user's message, which client sent it and when the server first saw it, and for a reply, which model wrote it and what the provider reported about generating it.
 //!
@@ -846,6 +847,8 @@ pub struct Message {
     pub result: Option<ToolResult>,
     /// Whether this is the user stopping the session rather than a message: it has no text, and holds the session until the user writes again.
     pub stop: bool,
+    /// Whether this is the user asking the session to continue rather than a message: it has no text, and asks for a reply as any of the user's messages does.
+    pub continues: bool,
     /// Whether this is a notice from the server that only informs, so it asks nobody for a reply: agents are handed it with the rest of the conversation, but it doesn't start one replying.
     pub informs: bool,
 }
@@ -1058,6 +1061,7 @@ impl Session {
                 let role = get_string(doc, &obj, "role").and_then(|r| Role::parse(&r));
                 // Messages written before authors were recorded have just a role.
                 let author = Author::read(doc, &obj, "author").or(role.map(Role::author))?;
+                let kind = get_string(doc, &obj, "kind");
                 Some(Message {
                     id: get_string(doc, &obj, "id")?,
                     role: role.unwrap_or_else(|| author.role()),
@@ -1070,8 +1074,9 @@ impl Session {
                     metadata: Metadata::read(doc, &obj),
                     calls: read_calls(doc, &obj),
                     result: read_result(doc, &obj),
-                    stop: get_string(doc, &obj, "kind").as_deref() == Some(STOP_KIND),
-                    informs: get_string(doc, &obj, "kind").as_deref() == Some(INFORMS_KIND),
+                    stop: kind.as_deref() == Some(STOP_KIND),
+                    continues: kind.as_deref() == Some(CONTINUE_KIND),
+                    informs: kind.as_deref() == Some(INFORMS_KIND),
                 })
             })
             .collect();
@@ -1284,6 +1289,19 @@ pub fn push_stop(tx: &mut impl Transactable, id: &str, created: i64) {
     push_message(tx, id, &Author::User, "", MessageStatus::Complete, created);
     let msg = find_message(tx, id).expect("it was just pushed");
     tx.put(&msg, "kind", STOP_KIND).expect("message is a map");
+}
+
+/// What a message's `kind` holds when it's the user asking the session to continue.
+const CONTINUE_KIND: &str = "continue";
+
+/// Appends the user asking the session to continue, which ends any hold as any of the user's messages does, and asks for a reply without saying anything.
+///
+/// It's a message with no text, like a stop, so it has a place in the conversation and the agent can be told what it was asked.
+pub fn push_continue(tx: &mut impl Transactable, id: &str, created: i64) {
+    push_message(tx, id, &Author::User, "", MessageStatus::Complete, created);
+    let msg = find_message(tx, id).expect("it was just pushed");
+    tx.put(&msg, "kind", CONTINUE_KIND)
+        .expect("message is a map");
 }
 
 /// What a message's `kind` holds when it's a notice that only informs.
@@ -2355,5 +2373,36 @@ mod tests {
         push_informing_notice(&mut tx, "n3", "repositories", "cloned", 5);
         tx.commit();
         assert_eq!(Session::read(&doc).unwrap().pending(&agent), None);
+    }
+
+    #[test]
+    fn continuing_ends_a_stop_and_asks_for_a_reply() {
+        let id = DocId::Session(SessionId::from_bytes([1; 8]));
+        let mut doc = new_doc(&id);
+        let agent = Author::Agent("default".to_owned());
+        let mut tx = doc.transaction();
+        push_message(
+            &mut tx,
+            "m1",
+            &Author::User,
+            "hi",
+            MessageStatus::Complete,
+            1,
+        );
+        push_message(&mut tx, "r1", &agent, "hello", MessageStatus::Complete, 2);
+        push_stop(&mut tx, "s1", 3);
+        tx.commit();
+        let session = Session::read(&doc).unwrap();
+        assert!(session.stopped());
+        assert_eq!(session.pending(&agent), None);
+
+        let mut tx = doc.transaction();
+        push_continue(&mut tx, "c1", 4);
+        tx.commit();
+        let session = Session::read(&doc).unwrap();
+        let last = session.messages.last().unwrap();
+        assert!(last.continues && !last.stop && last.text.is_empty());
+        assert!(!session.stopped());
+        assert_eq!(session.pending(&agent), Some(Pending::Reply));
     }
 }
