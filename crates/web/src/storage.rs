@@ -52,6 +52,24 @@ impl crate::Storage for LocalStorage {
     }
 }
 
+/// The local storage key remembering whether sessions' details were last left shown, which no document or server's copies are stored under.
+const DETAILS_SHOWN: &str = "details-shown";
+
+/// Whether sessions' details were last left shown beside them, if that was ever changed.
+pub fn details_shown() -> Option<bool> {
+    use crate::Storage;
+    let value = LocalStorage::new()?.get(DETAILS_SHOWN)?;
+    Some(value != b"0")
+}
+
+/// Remembers whether sessions' details were left shown.
+pub fn set_details_shown(shown: bool) {
+    use crate::Storage;
+    if let Some(storage) = LocalStorage::new() {
+        storage.set(DETAILS_SHOWN, if shown { b"1" } else { b"0" });
+    }
+}
+
 /// The session storage key recording the server versions the page last reloaded for, so it reloads only once for them.
 ///
 /// It's scoped to the page's directory, as local storage is, so instances under different paths of one origin don't share it.

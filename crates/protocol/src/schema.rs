@@ -479,6 +479,12 @@ impl Index {
 pub struct LinkLabel {
     /// What the link says, naming the other session by its title.
     pub text: String,
+    /// What the link says of the other session, without naming it, so links saying the same can be listed together under it.
+    pub relation: String,
+    /// The other session's title.
+    pub title: String,
+    /// The agent in the other session the link names, if it names one.
+    pub agent: Option<String>,
     /// The other session, to go to.
     pub session: SessionId,
     /// Whether the link is recorded on the session it's shown beside, rather than on the other.
@@ -508,8 +514,18 @@ impl Index {
                 (LinkKind::CreatedBy, None) => format!("created by {title}"),
                 (LinkKind::Other(kind), _) => format!("{kind} {title}"),
             };
+            let relation = match &link.kind {
+                LinkKind::CreatedBy => "created by".to_owned(),
+                LinkKind::Other(kind) => kind.clone(),
+            };
             LinkLabel {
                 text,
+                relation,
+                title,
+                // Only a creation's text names the agent, so only it shows one.
+                agent: (link.kind == LinkKind::CreatedBy)
+                    .then(|| link.other_agent.clone())
+                    .flatten(),
                 session: link.session.clone(),
                 outgoing: true,
                 nests: link.kind == LinkKind::CreatedBy,
@@ -520,8 +536,15 @@ impl Index {
                 LinkKind::CreatedBy => format!("created {}", entry.title),
                 LinkKind::Other(kind) => format!("{} {kind} this", entry.title),
             };
+            let relation = match &link.kind {
+                LinkKind::CreatedBy => "created".to_owned(),
+                LinkKind::Other(kind) => format!("{kind} this"),
+            };
             LinkLabel {
                 text,
+                relation,
+                title: entry.title.clone(),
+                agent: None,
                 session: entry.id.clone(),
                 outgoing: false,
                 nests: link.kind == LinkKind::CreatedBy,

@@ -224,6 +224,10 @@ Each change to a streaming reply renders its Markdown again whole, which is chea
 
 On a phone-sized screen it shows one pane at a time, the sessions until one is picked and then that session, since the two side by side leave neither room to read.
 Picking a session adds to the browser's history, so going back returns to the sessions, where it would otherwise leave the page or close the installed app.
+A session's details, its agents, links and repositories, are in a sidebar down its right side rather than above its messages, so they don't push the conversation down as they grow.
+Its links are listed under a heading for each kind and direction, such as the session that created this one, naming each other session by its title alone.
+A button beside the title folds the sidebar away, and the page remembers which way it was left for every session, since whether it's wanted depends on the user and the screen more than on the session.
+On a phone there's no room for it beside the conversation, so it starts hidden in each session and slides over the messages when asked for, leaving the title and its button uncovered to hide it again.
 
 It's meant to be usable on a phone whose connection comes and goes, so it installs as a progressive web app and opens without a connection.
 A service worker keeps the page and its bundle, trying the network first because the files aren't versioned by name, so the UI is never older than the server whenever the server can be reached.
