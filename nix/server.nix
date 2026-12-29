@@ -33,6 +33,7 @@
           gzip
           less
           patch
+          python3
           util-linux
           which
           xz
