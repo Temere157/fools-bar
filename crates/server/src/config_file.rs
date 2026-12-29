@@ -10,6 +10,8 @@
 //! [providers.llama]
 //! kind = "openai"
 //! url = "http://127.0.0.1:8080/v1"
+//! # As many as llama-server's `--parallel`, so each session keeps its prompt cached in a slot of its own while it runs.
+//! slots = 1
 //!
 //! [providers.echo]
 //! kind = "echo"
@@ -96,6 +98,10 @@ pub struct EchoConfig {
     pub continues: bool,
     /// Whether it reasons before replying, like a reasoning model.
     pub reasons: bool,
+    /// How many replies it generates at once, standing in for a server with few slots; without it, every session's request is answered as it comes.
+    pub slots: Option<usize>,
+    /// How long, in seconds, a running session keeps its slot while another waits for one, before giving it up at the next chance, between replies or while a tool runs; 300 if left out.
+    pub share_after_secs: Option<u64>,
 }
 
 impl Default for EchoConfig {
@@ -106,6 +112,8 @@ impl Default for EchoConfig {
             word_delay_ms: 200,
             continues: true,
             reasons: false,
+            slots: None,
+            share_after_secs: None,
         }
     }
 }
@@ -127,6 +135,12 @@ pub struct OpenAiConfig {
     ///
     /// Without it, the key is read from the systemd credential named for the provider, `<name>-api-key`, if the unit passes one with `LoadCredential=`, and otherwise none is sent.
     pub api_key_file: Option<PathBuf>,
+    /// How many replies it generates at once; without it, every session's request is sent as it comes.
+    ///
+    /// For `llama-server`, its number of slots, `--parallel`: a session keeps a slot while it runs, through its tool calls, so its prompt stays cached rather than being evicted by another session's.
+    pub slots: Option<usize>,
+    /// How long, in seconds, a running session keeps its slot while another waits for one, before giving it up at the next chance, between replies or while a tool runs; 300 if left out.
+    pub share_after_secs: Option<u64>,
 }
 
 fn default_url() -> String {

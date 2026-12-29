@@ -29,7 +29,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::Config;
 use crate::agents::{self, Template, Templates};
-use crate::provider::{Part, Piece, Provider, Resume, ToolSpec, Turn, Unframe};
+use crate::provider::{Part, Piece, Provider, Resume, Slot, Slots, ToolSpec, Turn, Unframe};
 use crate::repositories::{self, Repositories};
 use crate::sandbox::Sandboxes;
 use crate::store::{Entry, Store};
@@ -108,6 +108,24 @@ struct Agent<'a> {
     system: String,
     tools: Vec<ToolSpec>,
     provider: &'a dyn Provider,
+    /// The slots its provider's replies take turns in, if it has few.
+    slots: Option<&'a Slots>,
+}
+
+/// A slot the session holds, of the provider named.
+struct Held<'a> {
+    provider: String,
+    slot: Slot<'a>,
+    /// Whether a reply has been started in it, before which it isn't given up, so sessions waiting for each other's slot can't keep handing it back and forth without replying.
+    used: bool,
+}
+
+/// Whether a session can go on to reply, having made sure it holds a slot.
+enum Holding {
+    Ready,
+    /// It waited, or was stopped while waiting, so the session is looked at again.
+    Again,
+    Shutdown,
 }
 
 /// The model's server refusing a reply outright.
@@ -148,6 +166,8 @@ impl SessionTask {
         let mut failures = 0;
         // The status of the last refusal and the user's last message when it came, and how many times in a row the model's server has refused that way.
         let mut refusals: Option<((u16, Option<String>), usize)> = None;
+        // Kept from reply to reply while the session runs, so its prompt stays cached in the provider's slot.
+        let mut slot: Option<Held<'_>> = None;
         loop {
             changed.borrow_and_update();
             catalogue.borrow_and_update();
@@ -201,8 +221,18 @@ impl SessionTask {
                 }
                 None => None,
             };
+            if let (Some(Pending::Reply | Pending::Unfinished(_)), Some(agent)) = (&pending, &agent)
+            {
+                self.set_status(SessionStatus::Running)?;
+                match self.hold_slot(&doc, agent, &mut slot).await? {
+                    Holding::Ready => {}
+                    Holding::Again => continue,
+                    Holding::Shutdown => return Ok(()),
+                }
+            }
             let ended = match (pending, agent) {
                 (None, _) | (_, None) => {
+                    slot = None;
                     self.set_status(SessionStatus::Idle)?;
                     tokio::select! {
                         () = self.shutdown.cancelled() => return Ok(()),
@@ -213,7 +243,7 @@ impl SessionTask {
                 }
                 (Some(Pending::Calls(reply)), Some(agent)) => {
                     self.set_status(SessionStatus::Running)?;
-                    self.run_calls(&doc, &agent, &reply).await?
+                    self.run_calls(&doc, &agent, &reply, &mut slot).await?
                 }
                 (Some(Pending::Reply), Some(agent)) => {
                     self.set_status(SessionStatus::Running)?;
@@ -283,6 +313,8 @@ impl SessionTask {
                         refusals = None;
                         continue;
                     }
+                    // Another session may as well use the slot while this one waits.
+                    slot = None;
                     failures += 1;
                     let delay = backoff(failures);
                     tracing::info!("session {}: resuming in {delay:?}", self.id);
@@ -338,12 +370,72 @@ impl SessionTask {
             .map(tools::spec)
             .collect();
         Ok(Agent {
+            slots: providers.slots(&template.model.provider),
             author: instance.author(),
             system: agents::system_prompt(&instance.id, &template),
             tools,
             template,
             provider,
         })
+    }
+
+    /// Makes sure the session holds one of the slots of `agent`'s provider, if it has any, before a reply.
+    ///
+    /// A slot it already holds is kept, unless it's been held long enough that another session waiting should have it, when it's given up and waited for again behind that session.
+    /// Once it's had to wait, the session is looked at again, since it may have changed meanwhile; a stop ends the wait.
+    async fn hold_slot<'a>(
+        &'a self,
+        doc: &Entry,
+        agent: &Agent<'a>,
+        slot: &mut Option<Held<'a>>,
+    ) -> anyhow::Result<Holding> {
+        let provider = &agent.template.model.provider;
+        let Some(slots) = agent.slots else {
+            *slot = None;
+            return Ok(Holding::Ready);
+        };
+        let mut requeued = false;
+        if let Some(held) = slot.as_mut() {
+            if &held.provider == provider && !(held.used && held.slot.wanted()) {
+                held.used = true;
+                return Ok(Holding::Ready);
+            }
+            if &held.provider == provider {
+                tracing::info!(
+                    "session {}: giving up its slot of provider {provider} to a session waiting",
+                    self.id
+                );
+                requeued = true;
+            }
+            *slot = None;
+        }
+        if slots.free() == 0 {
+            tracing::info!(
+                "session {}: waiting for a slot of provider {provider}",
+                self.id
+            );
+        }
+        let mut changed = doc.subscribe();
+        // A stop written since the session was last looked at, before subscribing, wouldn't show as a change.
+        if doc.read(schema::unhandled_stop) {
+            return Ok(Holding::Again);
+        }
+        let acquire = slots.acquire(requeued);
+        tokio::pin!(acquire);
+        loop {
+            tokio::select! {
+                () = self.shutdown.cancelled() => return Ok(Holding::Shutdown),
+                held = &mut acquire => {
+                    *slot = Some(Held { provider: provider.clone(), slot: held, used: false });
+                    return Ok(Holding::Again);
+                }
+                result = changed.changed() => {
+                    if result.is_err() || doc.read(schema::unhandled_stop) {
+                        return Ok(Holding::Again);
+                    }
+                }
+            }
+        }
     }
 
     /// Starts a new reply and generates it.
@@ -538,11 +630,14 @@ impl SessionTask {
     }
 
     /// Runs the calls of `reply` that haven't finished, in the order they were made, recording each result.
+    ///
+    /// The session keeps its `slot` while they run, for the reply after them, unless a tool runs past the time it's been held long enough that another session waiting should have it.
     async fn run_calls(
         &self,
         doc: &Entry,
         agent: &Agent<'_>,
         reply: &str,
+        slot: &mut Option<Held<'_>>,
     ) -> anyhow::Result<Ended> {
         let session = doc.read(Session::read)?;
         let calls = session
@@ -606,6 +701,14 @@ impl SessionTask {
                         tokio::select! {
                             () = self.shutdown.cancelled() => return Ok(Ended::Shutdown),
                             outcome = &mut run => break outcome,
+                            () = until_wanted(slot) => {
+                                tracing::info!(
+                                    "session {}: giving up its slot to a session waiting while call {} runs",
+                                    self.id,
+                                    call.id
+                                );
+                                *slot = None;
+                            }
                             result = changed.changed() => {
                                 if result.is_ok() && doc.read(schema::unhandled_stop) {
                                     return Ok(Ended::Stopped);
@@ -739,6 +842,14 @@ impl SessionTask {
     fn set_status(&self, status: SessionStatus) -> anyhow::Result<()> {
         self.index
             .change(|tx| schema::set_session_status(tx, &self.id, status))
+    }
+}
+
+/// Waits until `slot` is [wanted](Slot::wanted), or forever if the session holds none.
+async fn until_wanted(slot: &Option<Held<'_>>) {
+    match slot {
+        Some(held) => held.slot.until_wanted().await,
+        None => std::future::pending().await,
     }
 }
 

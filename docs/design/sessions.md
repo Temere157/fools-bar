@@ -63,6 +63,22 @@ Failures that may clear up on their own, such as the server being unreachable, s
 Besides the providers for models, an echo provider replies with the user's message word by word, for trying the clients out without a model.
 It can be set to either continue or start over, so both paths are tested, and to reason before replying, so clients can be tried with reasoning.
 
+## Sharing a provider's slots
+
+A model run locally can usually only generate a few replies at once: `llama-server` has a fixed number of slots, each keeping the prompt it last processed cached, so a request carrying on a conversation already in a slot only processes what's new.
+With more sessions running than slots, sending every session's request as it comes makes them take turns reply by reply, each evicting another's cache, so every reply processes its whole conversation again, which for a long conversation on a local machine can take far longer than generating the reply.
+
+So a provider can be configured with how many slots it has, and the server only sends it that many requests at once, handing slots out to sessions first come, first served.
+A session keeps the slot it's given for as long as it runs: through its tool calls and the replies after them, so its next request finds its conversation still cached.
+It gives the slot up once it goes idle, is stopped, or fails and waits to retry.
+A session with a long run of work would otherwise keep every other session waiting until it finished, so once it has held a slot for a while, five minutes by default, and another session is waiting, it gives the slot up at the next chance, before its next reply or while a tool runs, and waits for one again behind that session.
+A session that has just given its slot up doesn't count as waiting until it has waited that long too, or giving one slot to a newcomer would make the next holder give its slot to the session that gave way, and so on through every slot, evicting every cache for one new session.
+A session given a slot always starts a reply in it before giving it up, so sessions can't keep handing a slot back and forth without either replying.
+A session waiting for a slot is still shown as running, and the user stopping it takes it out of the queue.
+
+The server doesn't tell `llama-server` which slot to use; with no more requests at once than it has slots, it picks the idle slot whose cache best matches the request, which is the session's own.
+A provider without the setting gets every request as it comes, as one that serves many at once, such as a hosted API, should.
+
 ## Stopping
 
 The user can stop a session, cutting off whatever its agent is doing: the reply being written, the tool running, or a failed reply waiting to be retried.
@@ -232,6 +248,8 @@ A version that is newer but still readable, such as a schema that only added opt
 
 - Deleting sessions: nothing removes a session from the index, or a document from disk, yet.
 - Showing models: the configuration can set up several providers, each offering several models, and an agent's template chooses one, but clients only see the model each template uses, not the lists on offer.
+- Showing queued sessions: a session waiting for a slot is shown as running, so clients can't tell it from one that's replying.
+- Swapping slots: `llama-server` can save a slot's cache to disk and restore it, which would let a session given a slot back after sharing it carry on without processing its conversation again.
 - Showing failures: a reply that keeps failing in a way that may clear up, such as the model's server being unreachable, is retried forever, and the reason is only logged; clients see the session running with no progress.
 - Schema migrations: documents carry a version, and a client refuses a server whose schema differs from its own, but nothing migrates them.
 - The server saves to disk while holding a document's lock, on the async runtime's threads; that's fine for one user, but would want moving off the runtime if it shows up.
