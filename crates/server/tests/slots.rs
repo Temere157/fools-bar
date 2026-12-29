@@ -80,9 +80,19 @@ async fn keeps_a_slot_through_a_run_of_tool_calls() {
             (finished(&a, 4) && finished(&b, 2)).then_some(())
         })
         .await;
+    // Only replies with text count as new, not the call or its result.
+    let posted = client
+        .wait_for(|r| {
+            let index = Index::read(r.doc(&DocId::Index)?).ok()?;
+            let (a, b) = (index.get(&a)?, index.get(&b)?);
+            (a.status == SessionStatus::Idle && b.status == SessionStatus::Idle)
+                .then_some((a.posted, b.posted))
+        })
+        .await;
     server.stop().await;
 
     assert_eq!(a_when_b_started, Some(true));
+    assert_eq!(posted, (1, 1));
 }
 
 #[tokio::test(start_paused = true)]
@@ -124,12 +134,14 @@ async fn stopping_a_session_waiting_for_a_slot_stops_its_wait() {
         .wait_session(&a, |s| (s.messages.len() > 1).then_some(()))
         .await;
     client.post(&b, "m2", "hi").await;
-    client
+    // Shown as queued behind a, which is writing its reply in the slot.
+    let a_status = client
         .wait_for(|r| {
-            let entry = Index::read(r.doc(&DocId::Index)?).ok()?;
-            (entry.get(&b)?.status == SessionStatus::Running).then_some(())
+            let index = Index::read(r.doc(&DocId::Index)?).ok()?;
+            (index.get(&b)?.status == SessionStatus::Queued).then(|| index.get(&a).unwrap().status)
         })
         .await;
+    assert_eq!(a_status, SessionStatus::Streaming);
     client.stop(&b, "m3").await;
 
     // Idle again while a still holds the slot, so it left the queue rather than waiting its turn to finish off the stop.
@@ -168,7 +180,7 @@ async fn messages_written_while_waiting_for_a_slot_get_one_reply() {
     client
         .wait_for(|r| {
             let entry = Index::read(r.doc(&DocId::Index)?).ok()?;
-            (entry.get(&b)?.status == SessionStatus::Running).then_some(())
+            (entry.get(&b)?.status == SessionStatus::Queued).then_some(())
         })
         .await;
     client.post(&b, "m3", "second").await;

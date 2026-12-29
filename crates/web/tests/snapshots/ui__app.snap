@@ -7,7 +7,9 @@ expression: "harness.render(|| view! { <App/> }.into_any())"
 <nav>
 <h2>Sessions</h2>
 <ul class="sessions">
-<li class="">greeting<!>
+<li class="">
+<span class="activity idle">
+</span>greeting<!>
 </li>
 <!>
 </ul>

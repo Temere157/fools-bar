@@ -27,7 +27,7 @@ async fn replies_by_echoing() {
     client
         .wait_for(|r| {
             let index = Index::read(r.doc(&DocId::Index)?).ok()?;
-            (index.get(&session)?.status == SessionStatus::Running).then_some(())
+            (index.get(&session)?.status == SessionStatus::Streaming).then_some(())
         })
         .await;
     let messages = client.wait_idle(&session).await;
@@ -64,7 +64,11 @@ async fn replies_by_echoing() {
             (index.get(&session)?.status == SessionStatus::Idle).then_some(())
         })
         .await;
+    // The reply is new to the user until a client records them seeing it.
+    let entry = client.index().get(&session).cloned().unwrap();
     server.stop().await;
+    assert_eq!((entry.posted, entry.seen), (1, 0));
+    assert!(entry.unseen());
 }
 
 #[tokio::test(start_paused = true)]

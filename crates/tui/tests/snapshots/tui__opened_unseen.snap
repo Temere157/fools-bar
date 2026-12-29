@@ -1,0 +1,16 @@
+---
+source: crates/tui/tests/tui.rs
+expression: harness.screen()
+---
+"┌greeting────────────────────────────────────────┐"
+"│you     hello brave new world                   │"
+"│── new ──                                       │"
+"│default hello brave new world                   │"
+"│        echo · 4 tokens · 1.0 tok/s             │"
+"│                                                │"
+"│                                                │"
+"└────────────────────────────────────────────────┘"
+"┌message─────────────────────────────────────────┐"
+"│▏                                               │"
+"└────────────────────────────────────────────────┘"
+"connected · enter send · tab unfold · esc back    "

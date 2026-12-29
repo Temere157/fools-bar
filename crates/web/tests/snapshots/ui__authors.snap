@@ -10,7 +10,7 @@ expression: "harness.render(move ||\n{\n    view!\n    { <SessionView id=view_id
 <!>
 <!>
 <ol class="messages">
-<li class="message   system">
+<li class="message   system     first-new">
 <span class="who">system → other</span>
 <div class="body">
 <!>
@@ -58,6 +58,7 @@ Speed: 1.0 tokens/s
 Finish reason: stop" class="meta">echo · 1 token · 1.0 tok/s</div>
 </div>
 </li>
+<!>
 <!>
 </ol>
 <form class="post">

@@ -1,6 +1,8 @@
 //! The terminal client: a list of sessions, and a view of one where you post messages and watch the replies arrive.
 //!
 //! The sessions list shows the sessions an agent created under the session that created it, with any other links dim beside a session; a session's view starts with all its links, both ways.
+//! Each session's line starts with a dot showing what the server is doing with it, filled while it has messages the user hasn't seen, until it's opened.
+//! Opening one with messages unseen marks where they start, scrolled into view.
 //!
 //! A reasoning model's thinking is shown folded to one line above its reply, and tab unfolds all of it in every reply, as there is no per-message cursor to unfold just one.
 //! A reply's tool calls follow its text, each with its result, rendered by the tools crate's renderers, folded to a summary and unfolded by tab with the thinking.
@@ -37,6 +39,23 @@ use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, List, ListItem, ListState, Paragraph, Wrap};
 use ratatui::{DefaultTerminal, Frame};
+
+/// The dot a session's line in the list starts with, showing what the server is doing with it and whether it has messages the user hasn't seen.
+///
+/// As in the web UI, it's filled while there's something new and hollow otherwise, and its colour says what the server is doing: blue when idle, dim while queued, yellow while running, and green and blinking while writing a reply.
+/// An idle session with nothing new has none.
+fn status_marker(status: SessionStatus, unseen: bool) -> Span<'static> {
+    let dot = if unseen { "● " } else { "○ " };
+    match status {
+        SessionStatus::Idle if !unseen => Span::raw("  "),
+        SessionStatus::Idle => Span::raw(dot).fg(Color::Blue),
+        SessionStatus::Queued => Span::raw(dot).dim(),
+        SessionStatus::Running => Span::raw(dot).fg(Color::Yellow),
+        SessionStatus::Streaming => Span::raw(dot)
+            .fg(Color::Green)
+            .add_modifier(Modifier::SLOW_BLINK),
+    }
+}
 
 /// The sockets to try for an instance, in order: the user's service, then the system's.
 pub fn socket_candidates(instance: &str, runtime_dir: Option<&Path>) -> Vec<PathBuf> {
@@ -102,6 +121,12 @@ pub struct App {
     /// Whether replies' reasoning and tool calls are shown in full, rather than folded.
     unfold: bool,
     connected: bool,
+    /// The first message the user hadn't seen in the session on screen, when it was opened with some.
+    first_new: Option<String>,
+    /// Whether the session on screen has just been opened, and its new messages not yet found.
+    looking: bool,
+    /// Whether the view keeps the mark of where the new messages start on screen, rather than following the end, until the user types or something new arrives.
+    hold_mark: bool,
     quit: bool,
     /// Until when a Ctrl+C quits, after one that didn't.
     quit_armed: Option<Instant>,
@@ -122,6 +147,9 @@ impl App {
             error: None,
             unfold: false,
             connected: false,
+            first_new: None,
+            looking: false,
+            hold_mark: false,
             quit: false,
             quit_armed: None,
             sources,
@@ -156,7 +184,48 @@ impl App {
             self.input.clear();
             self.screen = Screen::Sessions { selected: 0 };
         }
+        self.mark_seen();
         Ok(())
+    }
+
+    /// Records that the user has seen the session on screen's new messages, and where they start if it's just been opened.
+    ///
+    /// One just opened waits until both it and the index are as up to date as the server's, as a copy behind either could put the mark in the wrong place.
+    /// Messages that arrive while the user is looking aren't marked, as they watched them come, and the first of them stops the view holding the mark in place, so it follows the end again.
+    fn mark_seen(&mut self) {
+        let Screen::Session { id } = &self.screen else {
+            return;
+        };
+        let id = id.clone();
+        let doc = DocId::Session(id.clone());
+        if self.looking && !(self.replica.synced(&DocId::Index) && self.replica.synced(&doc)) {
+            return;
+        }
+        let index = self.index();
+        let Some(entry) = index.get(&id) else {
+            return;
+        };
+        let Some(catch_up) = self
+            .replica
+            .loaded(&doc)
+            .then(|| Session::read(self.replica.doc(&doc)?).ok())
+            .flatten()
+            .and_then(|session| session.catch_up(entry))
+        else {
+            return;
+        };
+        if catch_up.seen > entry.seen {
+            self.replica.change(&DocId::Index, |tx| {
+                schema::mark_seen(tx, &id, catch_up.seen);
+            });
+            if !self.looking {
+                self.hold_mark = false;
+            }
+        }
+        if std::mem::take(&mut self.looking) {
+            self.hold_mark = catch_up.first_new.is_some();
+            self.first_new = catch_up.first_new;
+        }
     }
 
     fn index(&self) -> Index {
@@ -177,8 +246,12 @@ impl App {
 
     fn open_session(&mut self, id: SessionId) {
         self.replica.open(DocId::Session(id.clone()));
+        self.first_new = None;
+        self.looking = true;
+        self.hold_mark = false;
         self.input.clear();
         self.screen = Screen::Session { id };
+        self.mark_seen();
     }
 
     pub fn key(&mut self, key: KeyEvent) {
@@ -253,6 +326,8 @@ impl App {
             },
             Screen::Session { id } => {
                 let id = id.clone();
+                // Typing means the user has read on from the mark, or wants to see what they write.
+                self.hold_mark = false;
                 let help = self.help();
                 let names = match &help {
                     Some(Help::Names(names)) => names.as_slice(),
@@ -323,10 +398,7 @@ impl App {
         let Screen::Session { id } = &self.screen else {
             return None;
         };
-        let running = self
-            .index()
-            .get(id)
-            .is_some_and(|e| e.status == SessionStatus::Running);
+        let running = self.index().get(id).is_some_and(|e| e.status.working());
         let stopped = self
             .replica
             .doc(&DocId::Session(id.clone()))
@@ -494,15 +566,14 @@ impl App {
                     .tree()
                     .into_iter()
                     .map(|TreeEntry { entry, depth }| {
-                        let marker = match entry.status {
-                            SessionStatus::Running => "● ",
-                            SessionStatus::Idle => "  ",
-                        };
                         let nesting = match depth {
                             0 => String::new(),
                             depth => format!("{}└ ", "  ".repeat(depth - 1)),
                         };
-                        let mut line = vec![Span::raw(format!("{marker}{nesting}{}", entry.title))];
+                        let mut line = vec![
+                            status_marker(entry.status, entry.unseen()),
+                            Span::raw(format!("{nesting}{}", entry.title)),
+                        ];
                         let others = other_links(&index, entry, depth);
                         if !others.is_empty() {
                             line.push(Span::raw(format!("  {others}")).dim());
@@ -524,8 +595,9 @@ impl App {
                     .map(|e| e.title.clone())
                     .unwrap_or_default();
                 let doc = DocId::Session(id.clone());
-                let text = if !self.replica.loaded(&doc) {
-                    Text::from("loading…").dim()
+                // With the line the new messages start on, if they're marked.
+                let (text, marker) = if !self.replica.loaded(&doc) {
+                    (Text::from("loading…").dim(), None)
                 } else {
                     let session = self.replica.doc(&doc).and_then(|d| Session::read(d).ok());
                     let catalogue = self.catalogue();
@@ -537,22 +609,38 @@ impl App {
                         lines.push(Line::from(links.join(" · ")).dim());
                         lines.push(Line::default());
                     }
-                    lines.extend(message_lines(
+                    let (messages, marker) = message_lines(
                         session.as_ref(),
                         &catalogue,
                         &index,
                         self.unfold,
-                    ));
-                    Text::from(lines)
+                        self.first_new.as_deref(),
+                    );
+                    let before = lines.len();
+                    lines.extend(messages);
+                    // The copy shown may be one from before it was last left, so it says when there may be more to come.
+                    if self.connected && !self.replica.synced(&doc) {
+                        lines.push(Line::from("loading the latest messages…").dim().italic());
+                    }
+                    (Text::from(lines), marker.map(|m| before + m))
                 };
                 let height = main.height.saturating_sub(2);
                 let width = main.width.saturating_sub(2);
+                let above = marker.map(|marker| {
+                    Paragraph::new(Text::from(text.lines[..marker].to_vec()))
+                        .wrap(Wrap { trim: false })
+                        .line_count(width) as u16
+                });
                 let paragraph = Paragraph::new(text)
                     .wrap(Wrap { trim: false })
                     .block(Block::bordered().title(title));
-                // Keep the newest messages in view.
+                // Keep the newest messages in view, unless that would scroll past where the new ones start.
                 let lines = paragraph.line_count(width) as u16;
-                let paragraph = paragraph.scroll((lines.saturating_sub(height + 2), 0));
+                let mut scroll = lines.saturating_sub(height + 2);
+                if let Some(above) = above.filter(|_| self.hold_mark) {
+                    scroll = scroll.min(above);
+                }
+                let paragraph = paragraph.scroll((scroll, 0));
                 frame.render_widget(paragraph, main);
             }
         }
@@ -570,16 +658,19 @@ fn other_links(index: &Index, entry: &IndexEntry, depth: usize) -> String {
     labels.join(" · ")
 }
 
+/// The session's lines, with a marker before `first_new` if given, and which line that is.
 fn message_lines(
     session: Option<&Session>,
     catalogue: &Catalogue,
     index: &Index,
     unfold: bool,
-) -> Vec<Line<'static>> {
+    first_new: Option<&str>,
+) -> (Vec<Line<'static>>, Option<usize>) {
     let show_reasoning = unfold;
     let Some(session) = session else {
-        return vec![Line::from("this session can't be read").red()];
+        return (vec![Line::from("this session can't be read").red()], None);
     };
+    let mut marker = None;
     let names = Names::new(session, catalogue, index);
     let mut lines = Vec::new();
     for repository in &session.repositories {
@@ -600,6 +691,10 @@ fn message_lines(
         .unwrap_or(0);
     let indent = " ".repeat(width);
     for message in messages() {
+        if first_new == Some(message.id.as_str()) {
+            marker = Some(lines.len());
+            lines.push(Line::from("── new ──").cyan());
+        }
         let label = format!("{:width$}", names.speaker(message));
         let mut who = match message.author {
             Author::User => Span::raw(label).bold(),
@@ -680,7 +775,7 @@ fn message_lines(
             lines.push(Line::from(Span::raw(format!("{indent}{summary}")).dim()));
         }
     }
-    lines
+    (lines, marker)
 }
 
 /// A span a renderer styled by meaning, in the terminal's colours.

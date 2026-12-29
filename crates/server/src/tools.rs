@@ -4,8 +4,7 @@
 //! How clients show a tool's calls is kept apart, in the tools crate both clients share, so a tool removed from here keeps its renderer there.
 
 use fools_bar_protocol::schema::{
-    self, Author, Catalogue, Index, Instance, Link, LinkKind, MessageStatus, Session,
-    SessionStatus, ToolResult,
+    self, Author, Catalogue, Index, Instance, Link, LinkKind, MessageStatus, Session, ToolResult,
 };
 use fools_bar_protocol::{DocId, SessionId};
 use sha2::{Digest, Sha256};
@@ -260,11 +259,7 @@ impl Tool for ListSessionsTool {
                             .unwrap_or_default(),
                         id: entry.id.as_str().to_owned(),
                         title: entry.title,
-                        status: match entry.status {
-                            SessionStatus::Idle => "idle",
-                            SessionStatus::Running => "running",
-                        }
-                        .to_owned(),
+                        status: entry.status.as_str().to_owned(),
                     })
                     .collect(),
             };

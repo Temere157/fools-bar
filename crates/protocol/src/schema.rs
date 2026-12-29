@@ -1,6 +1,6 @@
 //! The layout of the documents, and the reads and edits clients and the server make to them.
 //!
-//! The index is a map from session id to an entry with the session's title, creation time and status, and its links to other sessions, keyed by their kind and the other session.
+//! The index is a map from session id to an entry with the session's title, creation time and status, how many of its messages the user is shown as new and how many of those they've seen, and its links to other sessions, keyed by their kind and the other session.
 //! The catalogue is a map from the name of each agent template the server offers to what clients show of it.
 //! A session's document holds the list of its messages, and once it has chosen them, its agents and its repositories.
 //! Each repository is a map under the name of its directory in the sandbox, holding the URL it's cloned from and the branch to start on, written by the client that adds it, and the commit it was cloned at or why it couldn't be, and what the session's agents have been told of it, written by the server.
@@ -12,7 +12,7 @@
 //! A notice that only informs is marked by its kind too, and asks nobody for a reply.
 //! Every message also holds its metadata: for a user's message, which client sent it and when the server first saw it, and for a reply, which model wrote it and what the provider reported about generating it.
 //!
-//! Each side writes only some fields, so the CRDT's merge never has to pick between two meanings: clients create sessions, choose their agents, add repositories and post user messages, and the server writes the catalogue, replies, statuses and what became of each repository.
+//! Each side writes only some fields, so the CRDT's merge never has to pick between two meanings: clients create sessions, choose their agents, add repositories, post user messages and record what the user has seen, and the server writes the catalogue, replies, statuses and what became of each repository.
 //! The documents still merge whatever either side writes; the split is a convention, not enforced.
 
 use std::fmt;
@@ -127,10 +127,23 @@ macro_rules! string_enum {
 }
 
 string_enum! {
-    /// Whether the server is working on a session.
+    /// What the server is doing with a session.
     SessionStatus {
+        /// Nothing: no one is owed a reply, or the session is held, such as by a stop.
         Idle = "idle",
+        /// Waiting for one of its provider's slots before replying.
+        Queued = "queued",
+        /// Working on it other than by generating a reply, such as running tools, or waiting to retry a failed reply.
         Running = "running",
+        /// Generating a reply.
+        Streaming = "streaming",
+    }
+}
+
+impl SessionStatus {
+    /// Whether the server is working on the session in any way, so there's something for the user to stop.
+    pub fn working(self) -> bool {
+        self != SessionStatus::Idle
     }
 }
 
@@ -279,8 +292,19 @@ pub struct IndexEntry {
     /// Milliseconds since the Unix epoch.
     pub created: i64,
     pub status: SessionStatus,
+    /// How many messages the session has that the user is [shown as new](Message::counts_as_new), written by the server.
+    pub posted: u64,
+    /// How many of them the user has seen, written by clients as the user looks at the session.
+    pub seen: u64,
     /// The session's links to other sessions, ordered by kind and then session.
     pub links: Vec<Link>,
+}
+
+impl IndexEntry {
+    /// Whether the session has messages the user hasn't seen.
+    pub fn unseen(&self) -> bool {
+        self.posted > self.seen
+    }
 }
 
 /// A relation between two sessions, recorded on the one it starts from.
@@ -370,6 +394,8 @@ impl Index {
                     status: get_string(doc, &obj, "status")
                         .and_then(|s| SessionStatus::parse(&s))
                         .unwrap_or(SessionStatus::Idle),
+                    posted: get_u64(doc, &obj, "posted").unwrap_or_default(),
+                    seen: get_u64(doc, &obj, "seen").unwrap_or_default(),
                     links: read_links(doc, &obj),
                 })
             })
@@ -576,6 +602,35 @@ pub fn set_session_status(tx: &mut impl Transactable, id: &SessionId, status: Se
         tx.put(&entry, "status", status.as_str())
             .expect("entry is a map");
     }
+}
+
+/// Sets how many messages a listed session has that the user is shown as new, doing nothing if it isn't listed or the count hasn't changed.
+pub fn set_session_posted(tx: &mut impl Transactable, id: &SessionId, posted: u64) {
+    let sessions = sessions_obj(tx);
+    if let Some(entry) = get_obj(tx, &sessions, id.as_str())
+        && get_u64(tx, &entry, "posted") != Some(posted)
+    {
+        tx.put(&entry, "posted", posted).expect("entry is a map");
+    }
+}
+
+/// Records that the user has seen a listed session's first `seen` new messages, doing nothing if it isn't listed or that's no more than already recorded.
+pub fn mark_seen(tx: &mut impl Transactable, id: &SessionId, seen: u64) {
+    let sessions = sessions_obj(tx);
+    if let Some(entry) = get_obj(tx, &sessions, id.as_str())
+        && get_u64(tx, &entry, "seen").unwrap_or_default() < seen
+    {
+        tx.put(&entry, "seen", seen).expect("entry is a map");
+    }
+}
+
+/// What a client records when the user sees a session's new messages, and where it shows they start.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CatchUp {
+    /// The count to record as [seen](IndexEntry::seen), which is no change if they'd seen everything.
+    pub seen: u64,
+    /// The first message the user hadn't seen, if there was one, which a client marks while the session stays on screen.
+    pub first_new: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -874,6 +929,30 @@ impl Metadata {
 }
 
 impl Session {
+    /// How many of the session's messages [count as new](Message::counts_as_new), as the index records.
+    pub fn posted(&self) -> u64 {
+        self.messages.iter().filter(|m| m.counts_as_new()).count() as u64
+    }
+
+    /// What a client showing this copy of the session should record of the user seeing it, given its entry in the index.
+    ///
+    /// It's nothing until the copy holds every message the index counts, as one stored while offline, or synced just behind the index, would otherwise have the user seeing messages they haven't been shown.
+    pub fn catch_up(&self, entry: &IndexEntry) -> Option<CatchUp> {
+        if self.posted() < entry.posted {
+            return None;
+        }
+        let first_new = self
+            .messages
+            .iter()
+            .filter(|m| m.counts_as_new())
+            .nth(entry.seen as usize)
+            .map(|m| m.id.clone());
+        Some(CatchUp {
+            seen: entry.posted,
+            first_new,
+        })
+    }
+
     /// Reads a session, skipping any message it can't make sense of.
     pub fn read(doc: &impl ReadDoc) -> Result<Self, SchemaError> {
         check_version(doc)?;
@@ -993,6 +1072,16 @@ impl Session {
 }
 
 impl Message {
+    /// Whether the user is shown the message as new until they've seen it: it's finished, has text, and isn't theirs or a tool's result.
+    ///
+    /// A reply that only makes calls, with no text, doesn't count, so a session working through calls doesn't show as new with each one.
+    pub fn counts_as_new(&self) -> bool {
+        self.author != Author::User
+            && self.status == MessageStatus::Complete
+            && self.result.is_none()
+            && !self.text.is_empty()
+    }
+
     /// When the message was sent, in milliseconds since the Unix epoch, by the server's clock where it has one.
     ///
     /// That is when the server first saw a user's message, falling back to when the client wrote it, and when the server wrote anyone else's.

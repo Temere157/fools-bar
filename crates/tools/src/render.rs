@@ -165,7 +165,8 @@ impl Renderer for ListSessionsRenderer {
         let running = details
             .sessions
             .iter()
-            .filter(|s| s.status == "running")
+            // Anything but idle is the server working on it: queued, running tools or writing a reply.
+            .filter(|s| s.status != "idle")
             .count();
         let mut summary = vec![span(
             Style::Muted,
@@ -182,7 +183,7 @@ impl Renderer for ListSessionsRenderer {
         if expanded {
             lines.extend(details.sessions.iter().map(|session| {
                 let mut line: Vec<Span> = vec![
-                    if session.status == "running" {
+                    if session.status != "idle" {
                         span(Style::Success, "● ")
                     } else {
                         span(Style::Plain, "  ")

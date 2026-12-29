@@ -25,13 +25,17 @@ pub fn start() {
     console_error_panic_hook::set_once();
     leptos::mount::mount_to_body(|| {
         let client = Client::new(Sources::browser());
+        // A page opened in the background hasn't been seen yet.
+        client.set_visible(document().visibility_state() == web_sys::VisibilityState::Visible);
         // Stored now and then rather than on every change, as a streaming reply changes many times a second, and when the page is hidden, since a phone may then close it without warning.
         set_interval(move || client.store(), std::time::Duration::from_secs(5));
         window_event_listener(leptos::ev::pagehide, move |_| client.store());
         window_event_listener(leptos::ev::visibilitychange, move |_| {
             client.store();
+            let visible = document().visibility_state() == web_sys::VisibilityState::Visible;
+            client.set_visible(visible);
             // A phone coming back to the page may have been waiting a long while to try again.
-            if document().visibility_state() == web_sys::VisibilityState::Visible {
+            if visible {
                 client.retry();
             }
         });

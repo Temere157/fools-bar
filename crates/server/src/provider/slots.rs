@@ -33,11 +33,6 @@ impl Slots {
         self.share_after
     }
 
-    /// How many slots are free right now.
-    pub(crate) fn free(&self) -> usize {
-        self.semaphore.available_permits()
-    }
-
     /// Waits for a slot, behind every session that started waiting earlier.
     ///
     /// A session waiting counts towards a slot being [wanted](Slot::wanted), unless it's `requeued`, having just given its own up, until it has waited [`Slots::share_after`] too.

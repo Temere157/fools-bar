@@ -1,0 +1,35 @@
+---
+source: crates/web/tests/ui.rs
+expression: "harness.render(|| view! { <App/> }.into_any())"
+---
+<div class="app">
+<aside>
+<nav>
+<h2>Sessions</h2>
+<ul class="sessions">
+<li class="">
+<span title="New messages" aria-label="New messages" class="activity idle new">
+</span>greeting<!>
+</li>
+<!>
+</ul>
+<form class="new-session">
+<input type="text" placeholder="New session title">
+<select title="Agent">
+<option value="default" selected>default</option>
+<!>
+</select>
+<button type="submit">Start</button>
+</form>
+</nav>
+<img class="logo" src="logo.svg" alt="fools-bar">
+</aside>
+<main>
+<p class="placeholder">Pick a session or start one.</p>
+</main>
+<footer class="status">
+<span class="state">connected</span>
+<!>
+<!--<() />-->
+</footer>
+</div>

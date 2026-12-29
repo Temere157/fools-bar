@@ -236,6 +236,53 @@ async fn shows_a_reply_as_it_streams_in() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn marks_sessions_streaming_and_with_new_messages() {
+    let dir = tempfile::tempdir().unwrap();
+    let (socket, shutdown) = start_server(dir.path(), false);
+    let mut harness = Harness::connect(&socket).await;
+
+    harness.keys("n").await;
+    harness.keys("greeting").await;
+    harness.key(KeyCode::Enter).await;
+    harness.keys("hello brave new world").await;
+    harness.key(KeyCode::Enter).await;
+    harness
+        .reply_is("hello brave ", MessageStatus::Streaming)
+        .await;
+    // Left while the reply streams, so it finishes unseen.
+    harness.key(KeyCode::Esc).await;
+    harness
+        .pump_until(|r| {
+            let index = Index::read(r.doc(&DocId::Index)?).ok()?;
+            (index.sessions.first()?.status == SessionStatus::Streaming).then_some(())
+        })
+        .await;
+    insta::assert_snapshot!("listed_streaming", harness.screen());
+
+    harness.wait_idle().await;
+    insta::assert_snapshot!("listed_unseen", harness.screen());
+
+    // Opening it sees the reply, which every client then shows as seen.
+    harness.key(KeyCode::Enter).await;
+    let seen = harness
+        .pump_until(|r| {
+            let entry = Index::read(r.doc(&DocId::Index)?)
+                .ok()?
+                .sessions
+                .first()?
+                .clone();
+            (!entry.unseen()).then_some(entry.seen)
+        })
+        .await;
+    assert_eq!(seen, 1);
+    // Marked where the messages it hadn't seen start, until it's left.
+    insta::assert_snapshot!("opened_unseen", harness.screen());
+    harness.key(KeyCode::Esc).await;
+    insta::assert_snapshot!("listed_seen", harness.screen());
+    shutdown.cancel();
+}
+
+#[tokio::test(start_paused = true)]
 async fn stops_a_session_with_a_command() {
     let dir = tempfile::tempdir().unwrap();
     let (socket, shutdown) = start_server(dir.path(), false);

@@ -11,7 +11,7 @@ The server sees the change through sync and acts on it.
 There is no request API besides sync, so every client, and anything added later, gets the same view of a session by the same means, and edits made while disconnected merge when the client reconnects.
 
 Each side writes different fields, so no merge has to choose between two meanings of a value.
-Clients create sessions and post the user's messages, and the server writes replies and statuses.
+Clients create sessions, post the user's messages and record what the user has seen, and the server writes replies and statuses.
 The documents would merge either way; the split is a convention, not enforced.
 
 Two replicas that each create the same document would otherwise give it two sets of root objects, and the merge would keep one set and hide whatever was written into the other.
@@ -74,7 +74,7 @@ It gives the slot up once it goes idle, is stopped, or fails and waits to retry.
 A session with a long run of work would otherwise keep every other session waiting until it finished, so once it has held a slot for a while, five minutes by default, and another session is waiting, it gives the slot up at the next chance, before its next reply or while a tool runs, and waits for one again behind that session.
 A session that has just given its slot up doesn't count as waiting until it has waited that long too, or giving one slot to a newcomer would make the next holder give its slot to the session that gave way, and so on through every slot, evicting every cache for one new session.
 A session given a slot always starts a reply in it before giving it up, so sessions can't keep handing a slot back and forth without either replying.
-A session waiting for a slot is still shown as running, and the user stopping it takes it out of the queue.
+A session waiting for a slot is shown as queued, and the user stopping it takes it out of the queue.
 Its reply isn't started until it has the slot, and it reads its conversation afresh then, so messages written while it waits are answered in one reply rather than one each.
 
 The server doesn't tell `llama-server` which slot to use; with no more requests at once than it has slots, it picks the idle slot whose cache best matches the request, which is the session's own.
@@ -105,6 +105,43 @@ A server from before stops would take one for an empty message and answer it.
 The schema version isn't raised for that, as it's written into every document's first change, which has to be the same on every replica; the web UI is always its server's own, so only a terminal client newer than its server can send one.
 
 Ctrl+C in the terminal client quits only when there's nothing to stop, and only if pressed twice in quick succession, so a press meant to stop a session that has just finished doesn't quit too.
+
+## What the sessions list shows
+
+With many sessions running at once, the user picks which to look at from the list, so each session's line says what the server is doing with it and whether it has anything new to read.
+
+The server records a status on each session's entry in the index, so the list can show it without opening every session:
+
+- Idle: no one is owed a reply, or the session is held, such as by a stop.
+- Queued: waiting for one of its provider's [slots](#sharing-a-providers-slots).
+- Running: working other than by writing a reply, such as running a tool, or waiting to retry a failed reply.
+- Streaming: a reply is being written, including while the model processes the prompt before its first token.
+
+A session has something new when it has messages the user hasn't seen: finished messages with text, by anyone but the user, other than tools' results, as those show with the calls they answer.
+A reply that only makes calls doesn't count, so a session working through calls doesn't show as new with each one.
+The server counts them and records the count on the entry, and a client records how many the user has seen on the same entry while the session is on screen, the web UI only while the page is shown.
+The session is new while the first count is ahead of the second.
+
+Both clients show the two together as one dot before the title, so the list stays quiet and a glance down one column reads every session.
+The dot is filled while the session is new and hollow otherwise, and its colour and motion say what the server is doing: blue and still when idle, dim and still while queued, amber and breathing slowly while running, and green and pulsing while streaming, while an idle session with nothing new has no dot.
+So a filled, still dot is a session that has finished and is waiting to be read.
+The terminal client can't animate, so it blinks the dot while streaming and otherwise goes by colour, and the web UI keeps the colours when the system asks for less motion.
+
+The seen count lives in the index rather than in each client, so reading a session on one device clears it on every other.
+It's a count rather than a time so it never compares the clocks of the server and a client, and each client copies the server's count rather than counting itself.
+A client only ever raises it, though two replicas raising it at once keep one of the two values, which at worst shows a session as new again until it's next opened.
+Sessions from before the counts were recorded have no seen count, so each shows as new once.
+
+Opening a session that has something new marks where the new messages start, before the first message counted that the user hadn't seen, and brings that into view so they're read from there rather than from the end.
+The client finds it when it records the user seeing them, from the seen count it replaces, and keeps it until the user leaves the session.
+It waits for its copies of the session and the index to be as up to date as the server's first, as a copy of either stored when the user last left would have it marking the wrong place, or the user seeing messages they haven't been shown, so while offline it marks nothing.
+After that it records messages seen as they arrive, once its copy of the session holds every one the index counts.
+Messages that arrive while the user looks on aren't marked, as they watched them come, but in the web UI a page shown again after being hidden marks where what arrived meanwhile starts.
+The terminal client can't be scrolled, so it holds the mark on screen only until the user types or something new arrives, then follows the end again, as it otherwise would.
+
+A session opens at the end of the copy the client already has, such as the one the web UI stored when the user last left it, rather than waiting on the server, and says it's loading the latest messages below them until its copy holds everything the server has.
+Once it does, it moves on to where the new messages start, which is below where it opened, or if there are none, to the end again, so it only ever moves forward.
+A page shown again with nothing new stays where the user left it.
 
 ## Reasoning
 
@@ -250,7 +287,6 @@ A version that is newer but still readable, such as a schema that only added opt
 
 - Deleting sessions: nothing removes a session from the index, or a document from disk, yet.
 - Showing models: the configuration can set up several providers, each offering several models, and an agent's template chooses one, but clients only see the model each template uses, not the lists on offer.
-- Showing queued sessions: a session waiting for a slot is shown as running, so clients can't tell it from one that's replying.
 - Swapping slots: `llama-server` can save a slot's cache to disk and restore it, which would let a session given a slot back after sharing it carry on without processing its conversation again.
 - Showing failures: a reply that keeps failing in a way that may clear up, such as the model's server being unreachable, is retried forever, and the reason is only logged; clients see the session running with no progress.
 - Schema migrations: documents carry a version, and a client refuses a server whose schema differs from its own, but nothing migrates them.

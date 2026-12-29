@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 use automerge::sync::{self, SyncDoc};
 use automerge::transaction::Transaction;
-use automerge::{Automerge, AutomergeError};
+use automerge::{Automerge, AutomergeError, ReadDoc};
 
 use crate::schema::new_doc;
 use crate::wire::{ClientMessage, Hello, Incompatible, ServerMessage};
@@ -168,6 +168,16 @@ impl Replica {
         self.docs
             .get(id)
             .is_some_and(|d| d.heard_from_server || d.whole)
+    }
+
+    /// Whether the copy holds everything the server last said it has of the document, on this connection, so it's as up to date as the server's.
+    pub fn synced(&self, id: &DocId) -> bool {
+        self.docs.get(id).is_some_and(|d| {
+            d.heard_from_server
+                && d.sync.their_heads.as_ref().is_some_and(|heads| {
+                    heads.iter().all(|h| d.doc.get_change_by_hash(h).is_some())
+                })
+        })
     }
 
     /// Edits an open document in one transaction and queues the change for the server.

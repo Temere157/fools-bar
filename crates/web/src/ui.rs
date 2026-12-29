@@ -106,9 +106,8 @@ fn Sessions(selected: RwSignal<Option<SessionId>>) -> impl IntoView {
                             let id = id.clone();
                             move || selected.with(|s| s.as_ref() == Some(&id))
                         };
-                        let running = move || {
-                            entry.with(|e| e.as_ref().is_some_and(|e| e.status == SessionStatus::Running))
-                        };
+                        let status = move || entry.with(|e| e.as_ref().map_or(SessionStatus::Idle, |e| e.status));
+                        let unseen = move || entry.with(|e| e.as_ref().is_some_and(|e| e.unseen()));
                         let created = depth > 0;
                         // Links its place in the list doesn't already show.
                         let links = Memo::new({
@@ -127,11 +126,11 @@ fn Sessions(selected: RwSignal<Option<SessionId>>) -> impl IntoView {
                         view! {
                             <li
                                 class:selected=is_selected
-                                class:running=running
                                 class:created=created
                                 style=created.then(|| format!("--depth: {depth}"))
                                 on:click=move |_| selected.set(Some(id.clone()))
                             >
+                                {move || status_marker(status(), unseen())}
                                 {move || entry.with(|e| e.as_ref().map(|e| e.title.clone()))}
                                 {move || links.with(|l| (!l.is_empty()).then(|| view! { " " <span class="links">{l.clone()}</span> }))}
                             </li>
@@ -169,6 +168,30 @@ fn Sessions(selected: RwSignal<Option<SessionId>>) -> impl IntoView {
             </form>
         </nav>
     }
+}
+
+/// The dot a session's line in the list starts with, showing what the server is doing with it and whether it has messages the user hasn't seen.
+///
+/// It's filled while there's something new and hollow otherwise, and its colour and animation say what the server is doing, so an idle session with nothing new has none; it says all of that when hovered.
+fn status_marker(status: SessionStatus, unseen: bool) -> impl IntoView {
+    let doing = match status {
+        SessionStatus::Idle => None,
+        SessionStatus::Queued => Some("Waiting for a model"),
+        SessionStatus::Running => Some("Running"),
+        SessionStatus::Streaming => Some("Writing a reply"),
+    };
+    let label = match (doing, unseen) {
+        (None, false) => None,
+        (None, true) => Some("New messages".to_owned()),
+        (Some(doing), false) => Some(doing.to_owned()),
+        (Some(doing), true) => Some(format!("{doing}, with new messages")),
+    };
+    let class = if unseen {
+        format!("activity {status} new")
+    } else {
+        format!("activity {status}")
+    };
+    view! { <span class=class title=label.clone() aria-label=label></span> }
 }
 
 /// A link to another session, going there through `on_open` if there's somewhere to go.
@@ -226,6 +249,27 @@ pub fn SessionView(
                 .unwrap_or_default()
         })
     });
+    // Where the messages the user hadn't seen start, marked until they leave the session.
+    let first_new = Memo::new({
+        let id = id.clone();
+        move |_| client.first_new(&id)
+    });
+    let loading_latest = Memo::new({
+        let id = id.clone();
+        move |_| client.connected.get() && !client.synced(&id)
+    });
+    // A session opens at the end of the copy there is, then once it's up to date at its end again if it has nothing new, as one with something new moves on to where that starts.
+    let messages = NodeRef::<leptos::html::Ol>::new();
+    Effect::new({
+        let id = id.clone();
+        move |_| {
+            if let Some(list) = messages.get()
+                && client.take_to_end(&id)
+            {
+                list.set_scroll_top(list.scroll_height());
+            }
+        }
+    });
     // Results are shown with the calls they answer, not as messages of their own.
     let message_ids = Memo::new(move |_| {
         session.with(|s| {
@@ -263,10 +307,7 @@ pub fn SessionView(
     let running = Memo::new({
         let id = id.clone();
         move |_| {
-            let running = client
-                .index()
-                .get(&id)
-                .is_some_and(|e| e.status == SessionStatus::Running);
+            let running = client.index().get(&id).is_some_and(|e| e.status.working());
             running && !session.with(|s| s.as_ref().is_some_and(Session::stopped))
         }
     });
@@ -435,12 +476,14 @@ pub fn SessionView(
                     }
                 }
             >
-                <ol class="messages">
+                <ol class="messages" node_ref=messages>
                     <For
                         each=move || message_ids.get()
                         key=String::clone
-                        children=move |message_id| view! { <MessageRow session names unsent message_id on_open/> }
+                        children=move |message_id| view! { <MessageRow session names unsent first_new message_id on_open/> }
                     />
+                    // The copy shown may be one stored when the session was last left, so it says when there may be more to come.
+                    {move || loading_latest.get().then(|| view! { <li class="loading-latest">"Loading the latest messages…"</li> })}
                 </ol>
             </Show>
             // A message posted to a copy that isn't whole wouldn't show, nor be stored if the page closed before it was sent.
@@ -563,10 +606,22 @@ fn MessageRow(
     session: Memo<Option<Session>>,
     names: Memo<Names>,
     unsent: Memo<Vec<String>>,
+    first_new: Memo<Option<String>>,
     message_id: String,
     on_open: Option<Callback<SessionId>>,
 ) -> impl IntoView {
     let client = expect_context::<Client>();
+    // The first message the user hadn't seen is marked, and brought into view as it is, so they're read from there.
+    let starts_new = {
+        let message_id = message_id.clone();
+        Memo::new(move |_| first_new.with(|f| f.as_ref() == Some(&message_id)))
+    };
+    let row = NodeRef::<leptos::html::Li>::new();
+    Effect::new(move |_| {
+        if let (true, Some(row)) = (starts_new.get(), row.get()) {
+            row.scroll_into_view_with_bool(true);
+        }
+    });
     let is_unsent = {
         let message_id = message_id.clone();
         Memo::new(move |_| unsent.with(|u| u.contains(&message_id)))
@@ -644,6 +699,8 @@ fn MessageRow(
             class:interrupted=move || status.get() == Some(MessageStatus::Interrupted)
             class:unsent=move || is_unsent.get()
             class:stop=move || stop.get()
+            class:first-new=move || starts_new.get()
+            node_ref=row
         >
             {who}
             <div class="body">
