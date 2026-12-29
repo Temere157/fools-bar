@@ -5,6 +5,7 @@
 //! The documents are the only record of what's left to do: a session where someone has written since its agent last did needs a reply, and one whose agent's last message is a reply still marked streaming was cut off.
 //! So starting up after a shutdown or crash needs no queue of its own: every session's task looks at its document and carries on from there.
 //! A reply whose generation fails is left the same way, and picked up again after a delay.
+//! Once the model's server has refused it with the same status several times in a row, the reply is given up on and the session held until the user writes, since another try would only be refused again.
 //!
 //! A reply that makes tool calls is followed by their results, each run in turn once the reply is finished, and the agent replies again once they all are.
 //! A result's message is written, marked streaming, before its tool runs, so a crash partway through leaves a sign: the call is run again if its tool is idempotent, and its result marked interrupted otherwise.
@@ -109,12 +110,22 @@ struct Agent<'a> {
     provider: &'a dyn Provider,
 }
 
+/// The model's server refusing a reply outright.
+struct Refusal {
+    status: u16,
+    error: String,
+}
+
 /// How a reply ended.
 enum Ended {
     Complete,
     Shutdown,
     /// The provider failed; the reply is left streaming, to be resumed like one a crash cut off.
-    Failed,
+    Failed {
+        reply: String,
+        /// What the model's server said, if it [refused](crate::provider::refused) the request outright.
+        refusal: Option<Refusal>,
+    },
     /// The user stopped the session; what was cut off is left streaming, for [`SessionTask::finish_stopped`] to finish off.
     Stopped,
 }
@@ -135,6 +146,8 @@ impl SessionTask {
         // A template that couldn't be read may be fixed, which shows in the catalogue.
         let mut catalogue = self.store.get(&DocId::Agents)?.subscribe();
         let mut failures = 0;
+        // The status of the last refusal and the user's last message when it came, and how many times in a row the model's server has refused that way.
+        let mut refusals: Option<((u16, Option<String>), usize)> = None;
         loop {
             changed.borrow_and_update();
             catalogue.borrow_and_update();
@@ -151,6 +164,9 @@ impl SessionTask {
                 session = doc.read(Session::read)?;
             }
             let mut pending = session.pending(&author);
+            if pending == Some(Pending::Reply) && gave_up(&session) {
+                pending = None;
+            }
             if pending == Some(Pending::Reply) && over_limit(&session, &author) {
                 if !limit_noticed(&session) {
                     tracing::info!(
@@ -240,9 +256,29 @@ impl SessionTask {
                 }
             };
             match ended {
-                Ended::Complete | Ended::Stopped => failures = 0,
+                Ended::Complete | Ended::Stopped => {
+                    failures = 0;
+                    refusals = None;
+                }
                 Ended::Shutdown => return Ok(()),
-                Ended::Failed => {
+                Ended::Failed { reply, refusal } => {
+                    // Refusals count by status alone, as the body may differ each time, such as by naming the request, and start again once the user writes, since the conversation they refused has changed.
+                    let key = refusal
+                        .as_ref()
+                        .map(|r| (r.status, last_from_user(&session)));
+                    refusals = match (key, refusals.take()) {
+                        (Some(key), Some((last, n))) if key == last => Some((key, n + 1)),
+                        (Some(key), _) => Some((key, 1)),
+                        (None, _) => None,
+                    };
+                    if let (Some(refusal), Some((_, n))) = (&refusal, &refusals)
+                        && *n >= REFUSALS
+                    {
+                        self.give_up(&doc, &reply, &refusal.error)?;
+                        failures = 0;
+                        refusals = None;
+                        continue;
+                    }
                     failures += 1;
                     let delay = backoff(failures);
                     tracing::info!("session {}: resuming in {delay:?}", self.id);
@@ -400,7 +436,13 @@ impl SessionTask {
                         self.id
                     );
                     self.interrupt(doc, reply, &mut unframe)?;
-                    return Ok(Ended::Failed);
+                    return Ok(Ended::Failed {
+                        reply: reply.to_owned(),
+                        refusal: crate::provider::refused(&e).map(|status| Refusal {
+                            status,
+                            error: format!("{e:#}"),
+                        }),
+                    });
                 }
                 None => {
                     let text = unframe.finish();
@@ -419,6 +461,44 @@ impl SessionTask {
         if !text.is_empty() {
             doc.change(|tx| schema::append_text(tx, reply, &text))?;
         }
+        Ok(())
+    }
+
+    /// Stops retrying `reply`, which the model's server has refused [`REFUSALS`] times in a row, lastly with `refusal`, and posts a notice saying why, which holds the session until the user writes.
+    ///
+    /// Like a reply the user stopped, it's kept as far as it got, without its calls, and one with no text yet is marked interrupted, leaving it out of the conversation.
+    fn give_up(&self, doc: &Entry, reply: &str, refusal: &str) -> anyhow::Result<()> {
+        let session = doc.read(Session::read)?;
+        let blank = session
+            .messages
+            .iter()
+            .find(|m| m.id == reply)
+            .is_none_or(|m| m.text.trim().is_empty());
+        tracing::warn!(
+            "session {}: giving up on reply {reply} after the model's server refused it {REFUSALS} times in a row",
+            self.id
+        );
+        let now = self.config.clock.now_ms();
+        doc.change(|tx| {
+            if blank {
+                schema::set_message_status(tx, reply, MessageStatus::Interrupted);
+            } else {
+                schema::clear_calls(tx, reply);
+                schema::set_finished(tx, reply, now);
+                schema::set_message_status(tx, reply, MessageStatus::Complete);
+            }
+            schema::push_message(
+                tx,
+                &schema::new_message_id(),
+                &Author::System(FAILURE_SOURCE.to_owned()),
+                &format!(
+                    "The model's server refused to reply {REFUSALS} times in a row, so this session has stopped trying until the user writes. It last said: {}",
+                    shorten(refusal)
+                ),
+                MessageStatus::Complete,
+                now,
+            );
+        })?;
         Ok(())
     }
 
@@ -504,7 +584,7 @@ impl SessionTask {
             };
             let outcome = match (tool, call.parsed_arguments()) {
                 (Err(error), _) => Err(error),
-                (Ok(_), None) => Err("the arguments aren't valid JSON".to_owned()),
+                (Ok(_), None) => Err(invalid_arguments(&session, reply)),
                 (Ok(tool), Some(arguments)) => {
                     let cx = tools::Context {
                         store: &self.store,
@@ -632,6 +712,66 @@ impl SessionTask {
     }
 }
 
+/// How many times in a row the model's server may refuse a reply with the same status before it's given up on, which with the [backoff] between tries takes about half a minute, so a moment's trouble isn't taken for a refusal.
+const REFUSALS: usize = 6;
+
+/// The part of the server that posts the notice saying a reply was given up on.
+const FAILURE_SOURCE: &str = "failure";
+
+/// How much of what the model's server said a notice holds, in bytes, since an error can quote much of the request.
+const SHORTENED: usize = 500;
+
+/// `text` cut to about [`SHORTENED`] bytes, on a character boundary, marked where it was cut.
+fn shorten(text: &str) -> String {
+    if text.len() <= SHORTENED {
+        return text.to_owned();
+    }
+    let end = text.floor_char_boundary(SHORTENED);
+    format!("{}… ({} more bytes)", &text[..end], text.len() - end)
+}
+
+/// The id of the user's last message, if they've written.
+fn last_from_user(session: &Session) -> Option<String> {
+    session
+        .messages
+        .iter()
+        .rfind(|m| m.author == Author::User)
+        .map(|m| m.id.clone())
+}
+
+/// Whether the session has given up on a reply since the user last wrote, holding it until they write again.
+fn gave_up(session: &Session) -> bool {
+    since_user(session)
+        .iter()
+        .any(|m| matches!(&m.author, Author::System(source) if source == FAILURE_SOURCE))
+}
+
+/// What a call of `reply` whose arguments aren't valid JSON is answered with, saying they were cut off if the reply stopped at the model's token limit, as one writing a long call can.
+fn invalid_arguments(session: &Session, reply: &str) -> String {
+    let cut_off = session
+        .messages
+        .iter()
+        .find(|m| m.id == reply)
+        .is_some_and(|m| m.metadata.report.finish_reason.as_deref() == Some("length"));
+    if cut_off {
+        "the reply reached the model's token limit while writing this call, so its arguments were cut off and it wasn't run; make the call again with less in it, such as by splitting a long file into several writes".to_owned()
+    } else {
+        "the arguments aren't valid JSON, so this wasn't run".to_owned()
+    }
+}
+
+/// `call` as a model is handed it back: arguments that aren't valid JSON, such as ones cut off partway, are handed back as an empty object, since APIs refuse a request holding a call whose arguments they can't parse, and the call's result says why it wasn't run.
+fn handed_back(call: &ToolCall) -> ToolCall {
+    let arguments = call.arguments.trim();
+    if !arguments.is_empty() && serde_json::from_str::<serde_json::Value>(arguments).is_ok() {
+        return call.clone();
+    }
+    ToolCall {
+        arguments: "{}".to_owned(),
+        ..call.clone()
+    }
+}
+
 /// What a tool cut off by the user stopping the session is answered with.
 const STOPPED_RUNNING: &str =
     "the user stopped the session while this was running, so it was cut off";
@@ -690,6 +830,7 @@ fn limit_noticed(session: &Session) -> bool {
 /// The conversation to hand a provider, as `agent` sees it: every message it can see but interrupted replies and `excluding`, with consecutive messages handed over as the same role joined.
 ///
 /// Replies are handed back without their reasoning, as reasoning models expect, and no agent is handed another's.
+/// Their calls are [handed back](handed_back) with arguments that will parse.
 /// Each finished result of a reply's tool calls follows the reply directly, in the order of the calls, since APIs expect them there, even if other messages were posted while the tools ran.
 ///
 /// A message from another session is followed by a note saying how to answer it, since the agent's reply stays in this session.
@@ -736,12 +877,12 @@ fn conversation(session: &Session, replying: &Agent<'_>, excluding: Option<&str>
         match turns.last_mut() {
             Some(turn) if turn.role == role && turn.result_of.is_none() => {
                 turn.parts.push(part);
-                turn.calls.extend(m.calls.iter().cloned());
+                turn.calls.extend(m.calls.iter().map(handed_back));
             }
             _ => turns.push(Turn {
                 role,
                 parts: vec![part],
-                calls: m.calls.clone(),
+                calls: m.calls.iter().map(handed_back).collect(),
                 result_of: None,
             }),
         }

@@ -183,6 +183,20 @@ pub trait Provider: Send + Sync + 'static {
     }
 }
 
+/// The status the model's server answered with, if `error`, from generating a reply, is it refusing the request outright, which another try is likely to meet the same way, rather than the server being unreachable, busy or cutting the reply off partway.
+///
+/// Statuses that ask for another try later, such as a server still loading its model or one that's overloaded, aren't refusals.
+pub(crate) fn refused(error: &anyhow::Error) -> Option<u16> {
+    match error.downcast_ref::<fools_bar_openai::Error>() {
+        Some(fools_bar_openai::Error::Status { status, .. })
+            if !matches!(status, 408 | 425 | 429 | 502 | 503 | 504) =>
+        {
+            Some(*status)
+        }
+        _ => None,
+    }
+}
+
 /// A tool as a model is offered it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ToolSpec {

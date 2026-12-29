@@ -29,6 +29,8 @@ pub enum Step {
     DropReasoning(&'static [&'static str]),
     /// Stream a call to the tool named first, its arguments in the pieces that follow, then say the reply is finished with tool calls.
     Call(&'static str, &'static [&'static str]),
+    /// Stream a call as [`Step::Call`] does, then say the reply is finished at the token limit, as when a model runs out of context partway through a call.
+    CutOffCall(&'static str, &'static [&'static str]),
     /// Stream the first pieces as the reply's text, then a call as [`Step::Call`] does.
     SayThenCall(
         &'static [&'static str],
@@ -113,6 +115,19 @@ async fn completions(
             .get(header::USER_AGENT)
             .map(|v| v.to_str().unwrap().to_owned()),
     });
+    // Like llama.cpp, a request is refused before anything is generated if any call it hands back has arguments that don't parse.
+    let messages = shared.requests.lock().unwrap().last().unwrap().body["messages"].clone();
+    let unparsed = messages
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|m| m["tool_calls"].as_array().into_iter().flatten())
+        .filter_map(|call| call["function"]["arguments"].as_str())
+        .any(|arguments| serde_json::from_str::<Value>(arguments).is_err());
+    if unparsed {
+        let error = json!({ "error": { "code": 500, "message": "Failed to parse tool call arguments as JSON" } });
+        return (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()).into_response();
+    }
     let step = shared
         .script
         .lock()
@@ -120,11 +135,12 @@ async fn completions(
         .pop_front()
         .expect("a request past the end of the script");
     let call = match step {
-        Step::Call(name, arguments) => Some((&[][..], name, arguments)),
-        Step::SayThenCall(text, name, arguments) => Some((text, name, arguments)),
+        Step::Call(name, arguments) => Some((&[][..], name, arguments, "tool_calls")),
+        Step::CutOffCall(name, arguments) => Some((&[][..], name, arguments, "length")),
+        Step::SayThenCall(text, name, arguments) => Some((text, name, arguments, "tool_calls")),
         _ => None,
     };
-    if let Some((text, name, arguments)) = call {
+    if let Some((text, name, arguments, finish_reason)) = call {
         let first = json!({ "tool_calls": [{
                 "index": 0,
                 "id": CALL_ID,
@@ -143,7 +159,7 @@ async fn completions(
                 chunk(delta, Value::Null)
             }))
             .chain([
-                chunk(json!({}), json!("tool_calls")),
+                chunk(json!({}), json!(finish_reason)),
                 "data: [DONE]\n\n".to_owned(),
             ])
             .collect();
@@ -155,7 +171,9 @@ async fn completions(
             .into_response();
     }
     let (reasoning, pieces, end): (&[&str], &[&str], _) = match step {
-        Step::Call(..) | Step::SayThenCall(..) => unreachable!("calls are answered above"),
+        Step::Call(..) | Step::CutOffCall(..) | Step::SayThenCall(..) => {
+            unreachable!("calls are answered above")
+        }
         Step::Status(status) => {
             return (StatusCode::from_u16(status).unwrap(), "scripted failure").into_response();
         }

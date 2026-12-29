@@ -174,6 +174,10 @@ On startup:
   Otherwise it isn't run again, since a command may have done half its work and running it twice may not be safe; its result is completed with what it had, marked as interrupted, and the model decides what to do about it.
 - A reply cut off while making its calls is continued or started over like any other reply, and its calls are run only once the reply is finished, so a call is never run on arguments the model hadn't finished writing.
 
+A finished reply can still hold arguments that aren't valid JSON, most often because the model reached its token limit partway through writing a long one.
+Such a call isn't run: its result is a failure saying why, and saying the arguments were cut off when the reply stopped at the limit, so the model can try again with less in one call.
+It's handed back to the model with an empty object for its arguments, since APIs such as llama.cpp's refuse a request holding arguments they can't parse, which would otherwise refuse every reply after it.
+
 [Stopping](sessions.md#stopping) a session stops its running tool too, but its result is completed with a failure saying the user stopped it, rather than marked interrupted as after a crash, so the model is told why.
 
 ## Still to do

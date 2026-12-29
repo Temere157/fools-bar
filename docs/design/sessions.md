@@ -54,6 +54,12 @@ A reply whose generation fails, because the model's server can't be reached, ref
 The session's task waits, longer after each failure in a row, then recovers it the same way, so there is one path for everything that stops a reply early.
 A cut-off reply with no text yet is started over in place, since there is nothing to keep.
 
+A server that refuses the request outright, with the same status each time, would refuse every retry too, so after six such refusals in a row, about half a minute of retrying, the reply is given up on, and a notice from the server saying what the model's server last said is posted after it.
+Refusals are counted by status rather than by what the server said, since that may name the request, and the count starts again when the user writes, since the conversation being refused has changed.
+The reply is finished off as a stopped one is: kept as far as it got, without its calls, or marked interrupted if it has no text yet.
+The notice holds the session, like a stop, until the user writes again.
+Failures that may clear up on their own, such as the server being unreachable, still loading its model or overloaded, are retried for as long as they last, and any of them between two refusals starts the count again.
+
 Besides the providers for models, an echo provider replies with the user's message word by word, for trying the clients out without a model.
 It can be set to either continue or start over, so both paths are tested, and to reason before replying, so clients can be tried with reasoning.
 
@@ -221,6 +227,6 @@ A version that is newer but still readable, such as a schema that only added opt
 
 - Deleting sessions: nothing removes a session from the index, or a document from disk, yet.
 - Showing models: the configuration can set up several providers, each offering several models, and an agent's template chooses one, but clients only see the model each template uses, not the lists on offer.
-- Showing failures: a reply that keeps failing, such as one the model's server refuses outright, is retried forever, and the reason is only logged; clients see the session running with no progress.
+- Showing failures: a reply that keeps failing in a way that may clear up, such as the model's server being unreachable, is retried forever, and the reason is only logged; clients see the session running with no progress.
 - Schema migrations: documents carry a version, and a client refuses a server whose schema differs from its own, but nothing migrates them.
 - The server saves to disk while holding a document's lock, on the async runtime's threads; that's fine for one user, but would want moving off the runtime if it shows up.
