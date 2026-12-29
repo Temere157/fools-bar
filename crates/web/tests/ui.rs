@@ -306,6 +306,10 @@ async fn marks_sessions_streaming_and_with_new_messages() {
     harness.client.set_visible(false);
     harness.client.open(&id);
     harness.flush().await;
+    // It starts at the end of the copy stored when it was left, saying the latest is on its way.
+    assert!(!harness.client.synced(&id));
+    assert!(harness.client.take_to_end(&id));
+    assert!(!harness.client.take_to_end(&id));
     // Its stored copy is from when it was left, mid-reply, so it waits for the rest.
     harness
         .pump_until(|r| (reply(r, &id)?.1 == MessageStatus::Complete).then_some(()))
@@ -314,6 +318,8 @@ async fn marks_sessions_streaming_and_with_new_messages() {
     harness.client.set_visible(true);
     harness.flush().await;
     assert!(!unseen(&harness.client));
+    // It moves on to where the new messages start rather than the end.
+    assert!(!harness.client.take_to_end(&id));
     // Marked where the messages it hadn't seen start, until it's left.
     let view_id = id.clone();
     insta::assert_snapshot!(

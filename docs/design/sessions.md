@@ -117,7 +117,6 @@ The server records a status on each session's entry in the index, so the list ca
 - Running: working other than by writing a reply, such as running a tool, or waiting to retry a failed reply.
 - Streaming: a reply is being written, including while the model processes the prompt before its first token.
 
-
 A session has something new when it has messages the user hasn't seen: finished messages with text, by anyone but the user, other than tools' results, as those show with the calls they answer.
 A reply that only makes calls doesn't count, so a session working through calls doesn't show as new with each one.
 The server counts them and records the count on the entry, and a client records how many the user has seen on the same entry while the session is on screen, the web UI only while the page is shown.
@@ -135,8 +134,14 @@ Sessions from before the counts were recorded have no seen count, so each shows 
 
 Opening a session that has something new marks where the new messages start, before the first message counted that the user hadn't seen, and brings that into view so they're read from there rather than from the end.
 The client finds it when it records the user seeing them, from the seen count it replaces, and keeps it until the user leaves the session.
-It waits for its copy of the session to hold every message the index counts first, as a copy stored when the user last left, or synced just behind the index, would have it marking the wrong place, or the user seeing messages they haven't been shown.
+It waits for its copies of the session and the index to be as up to date as the server's first, as a copy of either stored when the user last left would have it marking the wrong place, or the user seeing messages they haven't been shown, so while offline it marks nothing.
+After that it records messages seen as they arrive, once its copy of the session holds every one the index counts.
 Messages that arrive while the user looks on aren't marked, as they watched them come, but in the web UI a page shown again after being hidden marks where what arrived meanwhile starts.
+The terminal client can't be scrolled, so it holds the mark on screen only until the user types or something new arrives, then follows the end again, as it otherwise would.
+
+A session opens at the end of the copy the client already has, such as the one the web UI stored when the user last left it, rather than waiting on the server, and says it's loading the latest messages below them until its copy holds everything the server has.
+Once it does, it moves on to where the new messages start, which is below where it opened, or if there are none, to the end again, so it only ever moves forward.
+A page shown again with nothing new stays where the user left it.
 
 ## Reasoning
 

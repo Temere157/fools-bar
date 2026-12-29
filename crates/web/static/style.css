@@ -302,6 +302,13 @@ ul.links a {
     linear-gradient(var(--accent-tint), var(--accent-tint)) right center / calc(50% - 2rem) 2px no-repeat;
 }
 
+.loading-latest {
+  margin: 0.4rem 0.6rem;
+  color: var(--muted);
+  font-size: 0.85em;
+  font-style: italic;
+}
+
 .message {
   display: flex;
   gap: 0.75rem;

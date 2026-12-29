@@ -63,6 +63,10 @@ struct Inner {
     first_new: BTreeMap<SessionId, String>,
     /// The open sessions the user has just started looking at, by opening them or the page being shown again, whose new messages haven't yet been found.
     looking: BTreeSet<SessionId>,
+    /// The sessions in `looking` because they were just opened, rather than the page shown again.
+    opened: BTreeSet<SessionId>,
+    /// The open sessions to be scrolled to their end once: on opening, to the end of the copy there is, and again once found to have nothing new.
+    to_end: BTreeSet<SessionId>,
 }
 
 impl Inner {
@@ -86,6 +90,7 @@ impl Inner {
     /// Records that the user has seen the new messages of the sessions open on the page, if it's shown, and where they start in each just opened or shown again.
     ///
     /// Only a session on screen is open, so an open one is one the user is looking at.
+    /// One just looked at waits until both it and the index are as up to date as the server's, as a stored copy of either could otherwise put the mark in the wrong place, or record messages seen before they're found.
     /// Messages that arrive while the user is looking aren't marked, as they watched them come.
     fn mark_seen(&mut self) {
         if !self.visible {
@@ -98,37 +103,57 @@ impl Inner {
         else {
             return;
         };
-        let caught_up: Vec<_> = self
-            .replica
-            .open_docs()
-            .filter_map(|doc| {
-                let DocId::Session(id) = doc else {
-                    return None;
-                };
-                let session = self
-                    .replica
-                    .loaded(doc)
-                    .then(|| Session::read(self.replica.doc(doc)?).ok())??;
-                let entry = index.get(id)?;
-                Some((id.clone(), entry.seen, session.catch_up(entry)?))
-            })
-            .collect();
+        let index_synced = self.replica.synced(&DocId::Index);
+        let mut caught_up = Vec::new();
+        for doc in self.replica.open_docs() {
+            let DocId::Session(id) = doc else {
+                continue;
+            };
+            let looking = self.looking.contains(id);
+            if looking && !(index_synced && self.replica.synced(doc)) {
+                continue;
+            }
+            let Some(session) = self
+                .replica
+                .loaded(doc)
+                .then(|| Session::read(self.replica.doc(doc)?).ok())
+                .flatten()
+            else {
+                continue;
+            };
+            let Some(entry) = index.get(id) else {
+                continue;
+            };
+            if let Some(catch_up) = session.catch_up(entry) {
+                caught_up.push((id.clone(), entry.seen, looking, catch_up));
+            }
+        }
         let unseen: Vec<_> = caught_up
             .iter()
-            .filter(|(_, seen, catch_up)| catch_up.seen > *seen)
+            .filter(|(_, seen, _, catch_up)| catch_up.seen > *seen)
             .collect();
         if !unseen.is_empty() {
             self.replica.change(&DocId::Index, |tx| {
-                for (id, _, catch_up) in &unseen {
+                for (id, _, _, catch_up) in &unseen {
                     schema::mark_seen(tx, id, catch_up.seen);
                 }
             });
         }
-        for (id, _, catch_up) in caught_up {
-            if self.looking.remove(&id)
-                && let Some(first) = catch_up.first_new
-            {
-                self.first_new.insert(id, first);
+        for (id, _, looking, catch_up) in caught_up {
+            if !looking {
+                continue;
+            }
+            self.looking.remove(&id);
+            let opened = self.opened.remove(&id);
+            match catch_up.first_new {
+                Some(first) => {
+                    self.first_new.insert(id, first);
+                }
+                // Only on opening, as a page shown again with nothing new stays where the user left it.
+                None if opened => {
+                    self.to_end.insert(id);
+                }
+                None => {}
             }
         }
     }
@@ -195,6 +220,8 @@ impl Client {
             visible: true,
             first_new: BTreeMap::new(),
             looking: BTreeSet::new(),
+            to_end: BTreeSet::new(),
+            opened: BTreeSet::new(),
         };
         inner.open(DocId::Index);
         inner.open(DocId::Agents);
@@ -278,6 +305,8 @@ impl Client {
                     inner.stored.clear();
                     inner.first_new.clear();
                     inner.looking.clear();
+                    inner.to_end.clear();
+                    inner.opened.clear();
                     inner.open(DocId::Index);
                     inner.open(DocId::Agents);
                 }
@@ -340,10 +369,28 @@ impl Client {
             .with_value(|inner| inner.first_new.get(id).cloned())
     }
 
+    /// Whether the session was just opened, or just found to have nothing new, so should be scrolled to its end, which is only answered yes once.
+    ///
+    /// It rereads on every change, until the session has been looked at.
+    pub fn take_to_end(&self, id: &SessionId) -> bool {
+        self.version.track();
+        self.inner
+            .try_update_value(|inner| inner.to_end.remove(id))
+            .unwrap_or(false)
+    }
+
+    /// Whether the copy of the session is as up to date as the server's, which it can't be while disconnected.
+    pub fn synced(&self, id: &SessionId) -> bool {
+        self.with(|r| r.synced(&DocId::Session(id.clone())))
+    }
+
     pub fn open(&self, id: &SessionId) {
         self.update_inner(|inner| {
             inner.open(DocId::Session(id.clone()));
             inner.looking.insert(id.clone());
+            inner.opened.insert(id.clone());
+            // Shown from the end of what's there while the latest comes from the server.
+            inner.to_end.insert(id.clone());
             inner.mark_seen();
         });
     }
@@ -372,6 +419,8 @@ impl Client {
             inner.stored.remove(&doc);
             inner.first_new.remove(id);
             inner.looking.remove(id);
+            inner.to_end.remove(id);
+            inner.opened.remove(id);
         });
     }
 

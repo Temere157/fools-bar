@@ -125,6 +125,8 @@ pub struct App {
     first_new: Option<String>,
     /// Whether the session on screen has just been opened, and its new messages not yet found.
     looking: bool,
+    /// Whether the view keeps the mark of where the new messages start on screen, rather than following the end, until the user types or something new arrives.
+    hold_mark: bool,
     quit: bool,
     /// Until when a Ctrl+C quits, after one that didn't.
     quit_armed: Option<Instant>,
@@ -147,6 +149,7 @@ impl App {
             connected: false,
             first_new: None,
             looking: false,
+            hold_mark: false,
             quit: false,
             quit_armed: None,
             sources,
@@ -187,13 +190,17 @@ impl App {
 
     /// Records that the user has seen the session on screen's new messages, and where they start if it's just been opened.
     ///
-    /// Messages that arrive while the user is looking aren't marked, as they watched them come.
+    /// One just opened waits until both it and the index are as up to date as the server's, as a copy behind either could put the mark in the wrong place.
+    /// Messages that arrive while the user is looking aren't marked, as they watched them come, and the first of them stops the view holding the mark in place, so it follows the end again.
     fn mark_seen(&mut self) {
         let Screen::Session { id } = &self.screen else {
             return;
         };
         let id = id.clone();
         let doc = DocId::Session(id.clone());
+        if self.looking && !(self.replica.synced(&DocId::Index) && self.replica.synced(&doc)) {
+            return;
+        }
         let index = self.index();
         let Some(entry) = index.get(&id) else {
             return;
@@ -211,8 +218,12 @@ impl App {
             self.replica.change(&DocId::Index, |tx| {
                 schema::mark_seen(tx, &id, catch_up.seen);
             });
+            if !self.looking {
+                self.hold_mark = false;
+            }
         }
         if std::mem::take(&mut self.looking) {
+            self.hold_mark = catch_up.first_new.is_some();
             self.first_new = catch_up.first_new;
         }
     }
@@ -237,6 +248,7 @@ impl App {
         self.replica.open(DocId::Session(id.clone()));
         self.first_new = None;
         self.looking = true;
+        self.hold_mark = false;
         self.input.clear();
         self.screen = Screen::Session { id };
         self.mark_seen();
@@ -314,6 +326,8 @@ impl App {
             },
             Screen::Session { id } => {
                 let id = id.clone();
+                // Typing means the user has read on from the mark, or wants to see what they write.
+                self.hold_mark = false;
                 let help = self.help();
                 let names = match &help {
                     Some(Help::Names(names)) => names.as_slice(),
@@ -604,6 +618,10 @@ impl App {
                     );
                     let before = lines.len();
                     lines.extend(messages);
+                    // The copy shown may be one from before it was last left, so it says when there may be more to come.
+                    if self.connected && !self.replica.synced(&doc) {
+                        lines.push(Line::from("loading the latest messages…").dim().italic());
+                    }
                     (Text::from(lines), marker.map(|m| before + m))
                 };
                 let height = main.height.saturating_sub(2);
@@ -619,7 +637,7 @@ impl App {
                 // Keep the newest messages in view, unless that would scroll past where the new ones start.
                 let lines = paragraph.line_count(width) as u16;
                 let mut scroll = lines.saturating_sub(height + 2);
-                if let Some(above) = above {
+                if let Some(above) = above.filter(|_| self.hold_mark) {
                     scroll = scroll.min(above);
                 }
                 let paragraph = paragraph.scroll((scroll, 0));

@@ -24,6 +24,7 @@ expression: "harness.render(move || view! { <SessionView id=view_id/> }.into_any
 </ul>
 <ol class="messages">
 <!>
+<li class="loading-latest">Loading the latest messages…</li>
 </ol>
 <form class="post">
 <!>

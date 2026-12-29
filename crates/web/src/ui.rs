@@ -254,6 +254,22 @@ pub fn SessionView(
         let id = id.clone();
         move |_| client.first_new(&id)
     });
+    let loading_latest = Memo::new({
+        let id = id.clone();
+        move |_| client.connected.get() && !client.synced(&id)
+    });
+    // A session opens at the end of the copy there is, then once it's up to date at its end again if it has nothing new, as one with something new moves on to where that starts.
+    let messages = NodeRef::<leptos::html::Ol>::new();
+    Effect::new({
+        let id = id.clone();
+        move |_| {
+            if let Some(list) = messages.get()
+                && client.take_to_end(&id)
+            {
+                list.set_scroll_top(list.scroll_height());
+            }
+        }
+    });
     // Results are shown with the calls they answer, not as messages of their own.
     let message_ids = Memo::new(move |_| {
         session.with(|s| {
@@ -460,12 +476,14 @@ pub fn SessionView(
                     }
                 }
             >
-                <ol class="messages">
+                <ol class="messages" node_ref=messages>
                     <For
                         each=move || message_ids.get()
                         key=String::clone
                         children=move |message_id| view! { <MessageRow session names unsent first_new message_id on_open/> }
                     />
+                    // The copy shown may be one stored when the session was last left, so it says when there may be more to come.
+                    {move || loading_latest.get().then(|| view! { <li class="loading-latest">"Loading the latest messages…"</li> })}
                 </ol>
             </Show>
             // A message posted to a copy that isn't whole wouldn't show, nor be stored if the page closed before it was sent.
