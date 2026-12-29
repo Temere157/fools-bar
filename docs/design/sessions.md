@@ -156,6 +156,11 @@ Yew and Dioxus were turned down because they diff a virtual DOM instead, and Syc
 
 It shares the client's copies of the documents and its sync with the terminal client, so the two behave alike.
 
+It renders what agents write, their replies and reasoning, as Markdown, since that's what models write in, while the user's and the server's messages are shown as typed.
+A line break is kept as one, as chat apps keep it, rather than joining lines as a Markdown document would.
+A model may have been led by something it read to write anything, so its Markdown can't make the page do anything on its own: raw HTML is shown as text, links that could run script are left as their text, and images are shown as links rather than loaded, since loading one sends its address, which could carry anything the model saw, to whoever it names.
+Each change to a streaming reply renders its Markdown again whole, which is cheap at a reply's size, rather than editing only what changed.
+
 On a phone-sized screen it shows one pane at a time, the sessions until one is picked and then that session, since the two side by side leave neither room to read.
 Picking a session adds to the browser's history, so going back returns to the sessions, where it would otherwise leave the page or close the installed app.
 

@@ -28,7 +28,8 @@ expression: "harness.render(move || view! { <SessionView id=view_id/> }.into_any
 <div class="body">
 <!>
 <!--<() />-->
-<span class="text"> </span>
+<div class="text markdown">
+</div>
 <div class="tool">
 <div class="tool-line">
 <span class="styled-title bold">$</span>
@@ -56,11 +57,12 @@ Finish reason: tool_calls" class="meta">echo</div>
 <div class="body">
 <!>
 <!--<() />-->
-<span class="text">one
-two
-(exit status 1)
-
-(Finished at 2023-11-14T22:13:20Z.)</span>
+<div class="text markdown">
+<p>one<br />
+two<br />
+(exit status 1)</p>
+<p>(Finished at 2023-11-14T22:13:20Z.)</p>
+</div>
 <!>
 <!>
 <!--<() />-->

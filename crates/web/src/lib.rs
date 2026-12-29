@@ -5,6 +5,7 @@
 
 mod client;
 mod copies;
+mod markdown;
 mod ui;
 
 #[cfg(target_arch = "wasm32")]

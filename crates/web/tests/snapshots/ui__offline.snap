@@ -58,7 +58,9 @@ expression: "render(&owner, move ||\n{\n    view!\n    {\n        <App/><Session
 <div class="body">
 <!>
 <!--<() />-->
-<span class="text">pack light</span>
+<div class="text markdown">
+<p>pack light</p>
+</div>
 <!>
 <!>
 <!--<() />-->

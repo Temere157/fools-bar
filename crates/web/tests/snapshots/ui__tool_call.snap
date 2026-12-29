@@ -28,7 +28,8 @@ expression: "harness.render(move || view! { <SessionView id=view_id/> }.into_any
 <div class="body">
 <!>
 <!--<() />-->
-<span class="text"> </span>
+<div class="text markdown">
+</div>
 <div class="tool">
 <div class="tool-line">
 <span class="styled-title bold">list sessions</span>
@@ -54,9 +55,12 @@ Finish reason: tool_calls" class="meta">echo</div>
 <div class="body">
 <!>
 <!--<() />-->
-<span class="text">- 1Ajszg3RAw2: lister (running, agents: default, this session)
-
-(Finished at 2023-11-14T22:13:20Z.)</span>
+<div class="text markdown">
+<ul>
+<li>1Ajszg3RAw2: lister (running, agents: default, this session)</li>
+</ul>
+<p>(Finished at 2023-11-14T22:13:20Z.)</p>
+</div>
 <!>
 <!>
 <!--<() />-->

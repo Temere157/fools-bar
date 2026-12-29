@@ -515,6 +515,36 @@ async fn folds_a_reply_s_reasoning_away() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn renders_an_agent_s_markdown_and_shows_the_user_s_as_typed() {
+    let dir = tempfile::tempdir().unwrap();
+    let shutdown = start_server(dir.path(), false);
+    let mut harness = Harness::connect(dir.path()).await;
+
+    let id = harness.client.create_session("markdown", "default");
+    harness.client.open(&id);
+    harness.flush().await;
+    harness
+        .pump_until(|r| r.loaded(&DocId::Session(id.clone())).then_some(()))
+        .await;
+    // The echo provider replies with the same text, so the reply shows how an agent's Markdown is rendered.
+    harness.client.post(
+        &id,
+        "# Plan\n\n- **bold** and `code`\n- [docs](https://example.com) [bad](javascript:alert(1))\n\n```\nfn main() {}\n```\n\n<b>raw</b> ![cat](https://example.com/cat.png)",
+    );
+    harness.flush().await;
+    harness
+        .pump_until(|r| (reply(r, &id)?.1 == MessageStatus::Complete).then_some(()))
+        .await;
+    harness.wait_idle(&id).await;
+    let view_id = id.clone();
+    insta::assert_snapshot!(
+        "markdown",
+        harness.render(move || view! { <SessionView id=view_id/> }.into_any())
+    );
+    shutdown.cancel();
+}
+
+#[tokio::test(start_paused = true)]
 async fn shows_a_tool_call_with_its_result() {
     let dir = tempfile::tempdir().unwrap();
     let agents = dir.path().join("agents");

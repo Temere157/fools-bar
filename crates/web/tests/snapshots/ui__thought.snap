@@ -28,9 +28,13 @@ expression: "harness.render(move || view! { <SessionView id=view_id/> }.into_any
 <div class="body">
 <details class="reasoning">
 <summary>Thought</summary>
-<div class="reasoning-text">They want their words back, so I'll repeat them.</div>
+<div class="reasoning-text markdown">
+<p>They want their words back, so I'll repeat them.</p>
+</div>
 </details>
-<span class="text">hello world</span>
+<div class="text markdown">
+<p>hello world</p>
+</div>
 <!>
 <!>
 <!--<() />-->

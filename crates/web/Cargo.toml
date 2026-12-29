@@ -16,6 +16,10 @@ automerge = "0.12"
 fools-bar-protocol = { path = "../protocol" }
 fools-bar-tools = { path = "../tools" }
 leptos = "0.8"
+pulldown-cmark = { version = "0.13", default-features = false, features = [
+  "html",
+] }
+pulldown-cmark-escape = "0.11"
 
 # Natively the components are only rendered to HTML, by the tests.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
