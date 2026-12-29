@@ -89,6 +89,23 @@ So consecutive messages that are handed over as the same role are joined into on
 
 Only a message's text is handed over: no agent is handed another's reasoning, just as it isn't handed its own.
 
+### Tags a model copies
+
+A model that misreads the tags may write them in its reply: wrapping the whole reply in one, as if it had to say who wrote it, or carrying on past the end of its reply, closing a tag and opening another to write the next message as the user or another agent.
+The preamble asks for plain replies, but weaker models don't always follow it, and a tag left in is shown to the user and handed back on the next request as the agent's own text, where it reads as a message someone else wrote, so the model goes on to answer what it made up.
+
+So the server [takes the tags out](../../crates/server/src/provider/framing.rs) of a reply as it streams in.
+A tag opening the reply is dropped, and the reply's text ends at a tag that starts a line, opening or closing, or at a closing tag anywhere once an opening one was dropped.
+The model is stopped at an opening tag, or at any text after a closing one, since by then it's writing someone else's message, and stopping saves generating a made-up conversation until it runs out of tokens.
+Until then it's left to finish, as a model may close its tag and then call a tool, and the call is still its own.
+Tags inside a fenced code block are kept, as there they're being shown rather than used, such as by an agent working on the code that renders them, and so are tags mid-line in a reply that wasn't wrapped, as a model mentioning a tag in its prose.
+
+The cost is a reply that quotes tagged text at the start of its lines, such as another session's conversation read whole, which ends at the first tag.
+That was accepted, since such a quote handed back to the model on the next request would read as real messages anyway.
+
+Escaping the tags in a reply instead, as other authors' text is, was turned down: it keeps the model from mistaking them for real ones, but the made-up messages would still be shown to the user, and a wrapped reply would keep its tag.
+Stop sequences on the request were turned down too: not every API has them, and they can't tell a tag in a code block from one in prose.
+
 ## Trust
 
 Messages from different authors carry different authority, and a model should know which is which:

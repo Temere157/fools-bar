@@ -261,16 +261,23 @@ async fn reads_another_sessions_conversation() {
 
     let second_reply = &worker.messages[3].id;
     let id = to.as_str();
+    let result = sender.messages[2].result.as_ref().unwrap();
+    assert_eq!(
+        result.details,
+        json!({
+            "session": id,
+            "title": "worker",
+            "messages": [
+                { "id": second_reply, "from": "agent", "name": format!("{id}:default"), "text": "second", "time": 1_700_000_000_000_i64 },
+                { "id": "w3", "from": "user", "name": null, "text": "!call list_sessions {}", "time": 1_700_000_000_000_i64 },
+            ],
+            "earlier": true,
+        })
+    );
+    // The echo provider repeats what it's handed of the result, which holds message tags, so its reply ends at the first, as a model's would.
     assert_eq!(
         sender.messages[3].text,
-        format!(
-            "Session {id} (worker):\n\n\
-             <!-- id: {second_reply} -->\n\
-             <message from=\"agent\" name=\"{id}:default\" time=\"2023-11-14T22:13:20Z\">\nsecond\n</message>\n\n\
-             <!-- id: w3 -->\n\
-             <message from=\"user\" time=\"2023-11-14T22:13:20Z\">\n!call list_sessions {{}}\n</message>\n\n\
-             There are earlier messages: read them with `before` set to {second_reply}.\n\n(Finished at 2023-11-14T22:13:20Z.)"
-        )
+        format!("Session {id} (worker):\n\n<!-- id: {second_reply} -->")
     );
 }
 
