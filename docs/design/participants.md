@@ -27,7 +27,7 @@ A session holds instances of them, and an agent's id need only be unique within 
 An instance usually takes its template's name as its id, since a session usually has one of each; a second instance of the same template gets a suffix, such as `reviewer-2`.
 The id is kept separate from the template it came from, which the session's list of agents records, so a message keeps its author when the template changes or is removed.
 
-Outside its session an agent is named by a composite id, the session's id and the agent's joined by a colon, such as `3f2a…:reviewer`.
+Outside its session an agent is named by a composite id, the session's id and the agent's joined by a colon, such as `4Ndq…:reviewer`.
 That is how messages between sessions name their author, and how tools that let sessions talk will name who to send to.
 
 Ids unique across the server were turned down, since they'd make every session's agents depend on every other's.
@@ -61,7 +61,7 @@ Every message the agent didn't write is wrapped in a tag saying who did, the use
 Can you check the tests?
 </message>
 
-<message from="agent" name="3f2a…:reviewer" time="2026-12-28T06:12:03Z">
+<message from="agent" name="4Ndq…:reviewer" time="2026-12-28T06:12:03Z">
 The tests pass on my side.
 </message>
 

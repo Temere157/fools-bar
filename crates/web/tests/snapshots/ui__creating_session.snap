@@ -9,7 +9,7 @@ expression: "harness.render(move ||\n{\n    view!\n    { <SessionView id=view_id
 </header>
 <ul class="links">
 <li>
-<a href="" title="Open session 03030303030303030303030303030303">created helper</a>
+<a href="" title="Open session 1WDdz28FWo4">created helper</a>
 </li>
 <!>
 </ul>
@@ -30,9 +30,9 @@ expression: "harness.render(move ||\n{\n    view!\n    { <SessionView id=view_id
 </div>
 <div class="tool-line">
 <span class="styled-success">created </span>
-<a href="" title="Open session 03030303030303030303030303030303" class="styled-accent">helper</a>
+<a href="" title="Open session 1WDdz28FWo4" class="styled-accent">helper</a>
 <span class="styled-plain"> </span>
-<span class="styled-dim">03030303</span>
+<span class="styled-dim">1WDdz28F</span>
 <!>
 </div>
 <!>

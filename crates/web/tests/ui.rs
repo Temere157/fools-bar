@@ -123,7 +123,7 @@ fn new_client_reloading(
         let client = Client::new(Sources {
             session_id: Box::new(move || {
                 next += 1;
-                SessionId::from_bytes([next; 16])
+                SessionId::from_bytes([next; 8])
             }),
             now_ms: Box::new(|| 1_700_000_000_000),
             user_agent: Some("TestBrowser/1.0".to_owned()),
@@ -620,7 +620,7 @@ async fn shows_stored_sessions_and_takes_messages_while_offline() {
         })
         .await;
     // Another session, started elsewhere, that this page never opens while connected.
-    let elsewhere = SessionId::from_bytes([9; 16]);
+    let elsewhere = SessionId::from_bytes([9; 8]);
     harness.client.update(|r| {
         r.change(&DocId::Index, |tx| {
             schema::add_session(tx, &elsewhere, "elsewhere", 0)
@@ -918,7 +918,7 @@ async fn lists_created_sessions_under_their_creators() {
     let mut harness = Harness::connect(dir.path()).await;
 
     // Links are written by the server, as create_session will, and by later features of kinds this build doesn't know.
-    let ids: Vec<SessionId> = (1..=4).map(|n| SessionId::from_bytes([n; 16])).collect();
+    let ids: Vec<SessionId> = (1..=4).map(|n| SessionId::from_bytes([n; 8])).collect();
     harness.client.update(|r| {
         r.change(&DocId::Index, |tx| {
             for (id, title) in ids.iter().zip(["lead", "elsewhere", "helper", "fork"]) {
@@ -932,7 +932,7 @@ async fn lists_created_sessions_under_their_creators() {
             };
             schema::add_link(tx, &ids[2], &link(LinkKind::CreatedBy, &ids[0]));
             // A creator that isn't listed is shown beside the session it created instead.
-            let gone = SessionId::from_bytes([9; 16]);
+            let gone = SessionId::from_bytes([9; 8]);
             schema::add_link(tx, &ids[1], &link(LinkKind::CreatedBy, &gone));
             let forked = LinkKind::Other("forked-from".to_owned());
             schema::add_link(tx, &ids[3], &link(forked, &ids[2]));

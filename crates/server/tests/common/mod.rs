@@ -141,7 +141,7 @@ impl Client {
     }
 
     pub async fn create_session(&mut self, n: u8, title: &str) -> SessionId {
-        let id = SessionId::from_bytes([n; 16]);
+        let id = SessionId::from_bytes([n; 8]);
         self.replica.open(DocId::Session(id.clone()));
         self.replica.change(&DocId::Index, |tx| {
             schema::add_session(tx, &id, title, FixedClock.now_ms())

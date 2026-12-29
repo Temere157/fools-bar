@@ -424,7 +424,7 @@ mod tests {
     #[tokio::test]
     async fn passes_input_environment_and_separate_output() {
         let (_dir, sandboxes) = sandboxes();
-        let session = SessionId::from_bytes([1; 16]);
+        let session = SessionId::from_bytes([1; 8]);
         let finished = sandboxes
             .run(
                 &session,
@@ -456,7 +456,7 @@ mod tests {
     #[tokio::test]
     async fn kills_commands_past_their_timeout_keeping_their_output() {
         let (_dir, sandboxes) = sandboxes();
-        let session = SessionId::from_bytes([1; 16]);
+        let session = SessionId::from_bytes([1; 8]);
         let finished = sandboxes
             .run(
                 &session,
@@ -479,7 +479,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let sandboxes = Sandboxes::new(dir.path().to_owned(), None);
         let error = sandboxes
-            .run(&SessionId::from_bytes([1; 16]), command("true"))
+            .run(&SessionId::from_bytes([1; 8]), command("true"))
             .await
             .unwrap_err();
         assert_eq!(
@@ -490,7 +490,7 @@ mod tests {
 
     #[test]
     fn fills_in_commit_identities() {
-        let session = SessionId::from_bytes([1; 16]);
+        let session = SessionId::from_bytes([1; 8]);
         let commits = Commits {
             name: "{agent} (fools-bar)".to_owned(),
             email: "bot+{agent}-{session}@example.com".to_owned(),

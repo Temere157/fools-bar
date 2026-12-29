@@ -5,7 +5,7 @@ expression: harness.screen()
 "┌sessions────────────────────────────────────────┐"
 "│>   lead                                        │"
 "│    └ helper                                    │"
-"│    elsewhere  created by default in session 090│"
+"│    elsewhere  created by default in session 2We│"
 "│    fork  forked-from helper                    │"
 "│                                                │"
 "│                                                │"

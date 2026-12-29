@@ -67,7 +67,7 @@ fn app() -> App {
     App::new(Sources {
         session_id: Box::new(move || {
             next += 1;
-            SessionId::from_bytes([next; 16])
+            SessionId::from_bytes([next; 8])
         }),
         now_ms: Box::new(|| 1_700_000_000_000),
     })
@@ -150,7 +150,7 @@ impl Harness {
         text: &str,
         status: MessageStatus,
     ) {
-        let doc = DocId::Session(SessionId::from_bytes([1; 16]));
+        let doc = DocId::Session(SessionId::from_bytes([1; 8]));
         self.pump_until(|r| {
             let session = Session::read(r.doc(&doc)?).ok()?;
             let reply = session.messages.get(1)?;
@@ -320,7 +320,7 @@ async fn quits_with_a_command() {
     let session = harness
         .app
         .replica
-        .doc(&DocId::Session(SessionId::from_bytes([1; 16])));
+        .doc(&DocId::Session(SessionId::from_bytes([1; 8])));
     assert!(Session::read(session.unwrap()).unwrap().messages.is_empty());
     shutdown.cancel();
 }
@@ -339,8 +339,8 @@ async fn labels_each_message_by_who_wrote_it() {
     harness.reply_is("hi", MessageStatus::Complete).await;
 
     // Others' messages are posted by the server, as it will for agents in other sessions and its own notices.
-    let doc = DocId::Session(SessionId::from_bytes([1; 16]));
-    let builds = SessionId::from_bytes([2; 16]);
+    let doc = DocId::Session(SessionId::from_bytes([1; 8]));
+    let builds = SessionId::from_bytes([2; 8]);
     harness.app.replica.change(&DocId::Index, |tx| {
         schema::add_session(tx, &builds, "builds", 0)
     });
@@ -388,7 +388,7 @@ async fn adds_repositories_and_shows_how_they_stand() {
     }
 
     // What became of each is written by the server, once a command clones them in.
-    let doc = DocId::Session(SessionId::from_bytes([1; 16]));
+    let doc = DocId::Session(SessionId::from_bytes([1; 8]));
     harness.app.replica.change(&doc, |tx| {
         schema::set_repository_cloned(tx, "fools-bar", Ok("0123456789abcdef0123"));
         schema::set_repository_cloned(
@@ -427,7 +427,7 @@ async fn explains_commands_as_they_are_typed() {
     harness.keys("n").await;
     harness.keys("work").await;
     harness.key(KeyCode::Enter).await;
-    let doc = DocId::Session(SessionId::from_bytes([1; 16]));
+    let doc = DocId::Session(SessionId::from_bytes([1; 8]));
     harness.pump_until(|r| r.loaded(&doc).then_some(())).await;
     harness.keys("/").await;
     insta::assert_snapshot!("command_names", harness.screen());
@@ -495,7 +495,7 @@ async fn starts_a_session_with_the_chosen_agent() {
     harness.wait_idle().await;
     insta::assert_snapshot!("chosen_agent", harness.screen());
 
-    let doc = DocId::Session(SessionId::from_bytes([1; 16]));
+    let doc = DocId::Session(SessionId::from_bytes([1; 8]));
     let session = Session::read(harness.app.replica.doc(&doc).unwrap()).unwrap();
     assert_eq!(
         session.agents,
@@ -563,7 +563,7 @@ async fn shows_tool_calls_folded_until_tab() {
     harness.key(KeyCode::Enter).await;
     harness.keys("!call list_sessions").await;
     harness.key(KeyCode::Enter).await;
-    let doc = DocId::Session(SessionId::from_bytes([1; 16]));
+    let doc = DocId::Session(SessionId::from_bytes([1; 8]));
     harness
         .pump_until(|r| {
             let session = Session::read(r.doc(&doc)?).ok()?;
@@ -592,7 +592,7 @@ async fn shows_messages_sent_to_other_sessions() {
     let (socket, shutdown) = start_server_with_agents(dir.path(), false, Some(agents));
     let mut harness = Harness::connect(&socket).await;
 
-    let worker = SessionId::from_bytes([2; 16]);
+    let worker = SessionId::from_bytes([2; 8]);
     harness.app.replica.change(&DocId::Index, |tx| {
         schema::add_session(tx, &worker, "worker", 0)
     });
@@ -605,7 +605,7 @@ async fn shows_messages_sent_to_other_sessions() {
         ))
         .await;
     harness.key(KeyCode::Enter).await;
-    let doc = DocId::Session(SessionId::from_bytes([1; 16]));
+    let doc = DocId::Session(SessionId::from_bytes([1; 8]));
     harness
         .pump_until(|r| {
             let session = Session::read(r.doc(&doc)?).ok()?;
@@ -642,7 +642,7 @@ async fn shows_shell_commands_and_their_output() {
         .keys(r#"!call shell {"command": "printf 'one\\ntwo\\n'; exit 1"}"#)
         .await;
     harness.key(KeyCode::Enter).await;
-    let doc = DocId::Session(SessionId::from_bytes([1; 16]));
+    let doc = DocId::Session(SessionId::from_bytes([1; 8]));
     harness
         .pump_until(|r| {
             let session = Session::read(r.doc(&doc)?).ok()?;
@@ -717,7 +717,7 @@ async fn lists_created_sessions_under_their_creators() {
     let mut harness = Harness::connect(&socket).await;
 
     // Links are written by the server, as create_session will, and by later features of kinds this build doesn't know.
-    let ids: Vec<SessionId> = (1..=4).map(|n| SessionId::from_bytes([n; 16])).collect();
+    let ids: Vec<SessionId> = (1..=4).map(|n| SessionId::from_bytes([n; 8])).collect();
     harness.app.replica.change(&DocId::Index, |tx| {
         for (id, title) in ids.iter().zip(["lead", "elsewhere", "helper", "fork"]) {
             schema::add_session(tx, id, title, 0);
@@ -730,7 +730,7 @@ async fn lists_created_sessions_under_their_creators() {
         };
         schema::add_link(tx, &ids[2], &link(LinkKind::CreatedBy, &ids[0]));
         // A creator that isn't listed is shown beside the session it created instead.
-        let gone = SessionId::from_bytes([9; 16]);
+        let gone = SessionId::from_bytes([9; 8]);
         schema::add_link(tx, &ids[1], &link(LinkKind::CreatedBy, &gone));
         let forked = LinkKind::Other("forked-from".to_owned());
         schema::add_link(tx, &ids[3], &link(forked, &ids[2]));

@@ -135,7 +135,7 @@ async fn a_stop_while_idle_holds_messages_from_other_sessions() {
     let session = client.create_session(1, "first").await;
     client.stop(&session, "s1").await;
     let elsewhere =
-        fools_bar_protocol::schema::Author::in_session(&SessionId::from_bytes([2; 16]), "lead");
+        fools_bar_protocol::schema::Author::in_session(&SessionId::from_bytes([2; 8]), "lead");
     client
         .post_all(&session, &[("m1", elsewhere, None, "are you there?")])
         .await;

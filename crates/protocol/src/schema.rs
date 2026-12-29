@@ -460,11 +460,11 @@ pub struct LinkLabel {
 }
 
 impl Index {
-    /// A session's title, or the start of its id if it isn't listed.
+    /// A session's title, or its id if it isn't listed.
     pub fn title(&self, id: &SessionId) -> String {
         match self.get(id) {
             Some(entry) => entry.title.clone(),
-            None => format!("session {}", &id.as_str()[..8]),
+            None => format!("session {id}"),
         }
     }
 
@@ -1002,7 +1002,9 @@ fn find_message(tx: &impl ReadDoc, id: &str) -> Option<ObjId> {
 
 /// A new id for a message, unique within its session.
 pub fn new_message_id() -> String {
-    SessionId::random().as_str()[..16].to_owned()
+    let mut bytes = [0u8; 8];
+    getrandom::fill(&mut bytes).expect("no source of randomness");
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Appends a message by `author` to the end of the session.
@@ -1712,7 +1714,7 @@ impl Names {
                 .get(&id)
                 .map(|e| e.title.as_str())
                 .filter(|t| !t.is_empty())
-                .unwrap_or_else(|| &id.as_str()[..8]);
+                .unwrap_or_else(|| id.as_str());
             display.push((name.clone(), format!("{agent} in {title}")));
         }
         Self { display }
@@ -1748,7 +1750,7 @@ mod tests {
 
     #[test]
     fn reads_authors_from_roles_written_before_them() {
-        let id = DocId::Session(SessionId::from_bytes([1; 16]));
+        let id = DocId::Session(SessionId::from_bytes([1; 8]));
         let mut doc = new_doc(&id);
         let mut tx = doc.transaction();
         let list = messages_obj(&tx);
@@ -1779,7 +1781,7 @@ mod tests {
 
     #[test]
     fn lists_created_sessions_under_their_creators() {
-        let ids: Vec<SessionId> = (0..5).map(|n| SessionId::from_bytes([n; 16])).collect();
+        let ids: Vec<SessionId> = (0..5).map(|n| SessionId::from_bytes([n; 8])).collect();
         let mut doc = new_doc(&DocId::Index);
         let mut tx = doc.transaction();
         for (n, id) in ids.iter().enumerate() {
@@ -1792,7 +1794,7 @@ mod tests {
         add_link(
             &mut tx,
             &ids[1],
-            &created_by(&SessionId::from_bytes([9; 16])),
+            &created_by(&SessionId::from_bytes([9; 8])),
         );
         tx.commit();
         let index = Index::read(&doc).unwrap();
@@ -1815,8 +1817,8 @@ mod tests {
 
     #[test]
     fn lists_sessions_whose_creators_loop_at_the_top() {
-        let a = SessionId::from_bytes([1; 16]);
-        let b = SessionId::from_bytes([2; 16]);
+        let a = SessionId::from_bytes([1; 8]);
+        let b = SessionId::from_bytes([2; 8]);
         let mut doc = new_doc(&DocId::Index);
         let mut tx = doc.transaction();
         add_session(&mut tx, &a, "a", 0);
@@ -1831,8 +1833,8 @@ mod tests {
 
     #[test]
     fn merges_links_written_by_different_replicas() {
-        let id = SessionId::from_bytes([1; 16]);
-        let other = SessionId::from_bytes([2; 16]);
+        let id = SessionId::from_bytes([1; 8]);
+        let other = SessionId::from_bytes([2; 8]);
         let mut a = new_doc(&DocId::Index);
         let mut tx = a.transaction();
         add_session(&mut tx, &id, "s", 0);
@@ -1859,7 +1861,7 @@ mod tests {
 
     #[test]
     fn new_docs_merge_into_one() {
-        let id = DocId::Session(SessionId::from_bytes([1; 16]));
+        let id = DocId::Session(SessionId::from_bytes([1; 8]));
         let mut a = new_doc(&id);
         let mut b = new_doc(&id);
         let mut tx = a.transaction();
@@ -1915,7 +1917,7 @@ mod tests {
 
     #[test]
     fn records_what_became_of_a_repository() {
-        let id = DocId::Session(SessionId::from_bytes([1; 16]));
+        let id = DocId::Session(SessionId::from_bytes([1; 8]));
         let mut doc = new_doc(&id);
         let mut tx = doc.transaction();
         add_repository(&mut tx, "b", "https://h/b", Some("dev"));

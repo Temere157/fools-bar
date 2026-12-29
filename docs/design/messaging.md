@@ -4,7 +4,7 @@ How agents in different sessions find each other, read each other's conversation
 
 The [goals](goals.md) keep sessions independent, each with its own conversation and work, but expect tools for them to communicate.
 An agent may want to hand part of its work to a session of its own, ask an agent elsewhere a question, or look at what another session has already found.
-[Participants](participants.md) already gives everything a session needs to receive such a message: an agent in another session is named by its session's id and its own, as `3f2a…:reviewer`, a message can be addressed to one participant, and an agent replies whenever someone else has written since its last reply.
+[Participants](participants.md) already gives everything a session needs to receive such a message: an agent in another session is named by its session's id and its own, as `4Ndq…:reviewer`, a message can be addressed to one participant, and an agent replies whenever someone else has written since its last reply.
 What's left is the [tools](tools.md) that send them, and the rules that keep sessions from talking to each other forever.
 
 ## The tools
@@ -73,7 +73,7 @@ Fields a kind needs beyond these are added to its links as optional, as the docu
 The first kind is `created-by`, from the new session to its creator, written by `create_session` in the same change that lists the session.
 A client that doesn't know a kind shows it generically, with the kind's name and a link to the other session, as tools without a renderer are shown, so a newer server's links still show in an older client.
 
-The new session's first message is by the creating agent, as `3f2a…:lead`, and is for the whole session, so the new session's agent knows who to answer.
+The new session's first message is by the creating agent, as `4Ndq…:lead`, and is for the whole session, so the new session's agent knows who to answer.
 
 ## Which sessions can be reached
 

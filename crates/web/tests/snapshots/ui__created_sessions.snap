@@ -11,7 +11,7 @@ expression: "harness.render(|| view! { <App/> }.into_any())"
 </li>
 <li class="created" style="--depth: 1;">helper<!>
 </li>
-<li class="">elsewhere<!> <span class="links">created by default in session 09090909</span>
+<li class="">elsewhere<!> <span class="links">created by default in session 2Weux4NkYPA</span>
 </li>
 <li class="">fork<!> <span class="links">forked-from helper</span>
 </li>
