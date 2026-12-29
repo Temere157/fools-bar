@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use common::{Client, TestServer, http_get};
 use fools_bar_protocol::SessionId;
-use fools_bar_protocol::schema::{MessageStatus, Session};
+use fools_bar_protocol::schema::{Author, MessageStatus, Session};
 use fools_bar_server::{Commits, Echo, Providers, SandboxConfig};
 use serde_json::json;
 
@@ -99,23 +99,55 @@ fn start_with(dir: &Path, commits: Commits) -> TestServer {
     )
 }
 
-/// Has the agent run `command` with `shell`, returning what it was handed of the result, short of the line saying when it finished.
+/// Has the agent run `command` with `shell`, returning its output, trimmed, once the agent has replied to the result.
+///
+/// The output is read from the result itself, since the agent's echo answers the last thing it was handed, which may be a notice of a repository cloned for the command.
+/// Any repository added before it is noticed first, as a notice arriving after the command would be answered instead of it.
 async fn shell(client: &mut Client, session: &SessionId, command: &str) -> String {
+    client
+        .wait_session(session, |s| {
+            s.repositories
+                .iter()
+                .all(|r| !r.needs_notice())
+                .then_some(())
+        })
+        .await;
     let before = client.session(session).messages.len();
     let call = format!("!call shell {}", json!({ "command": command }));
     client.post(session, &format!("m{before}"), &call).await;
     let s: Session = client
         .wait_session(session, |s| {
             let last = s.messages.last()?;
-            (s.messages.len() == before + 4 && last.status != MessageStatus::Streaming)
-                .then(|| s.clone())
+            let result = s.messages[before..].iter().find_map(|m| m.result.as_ref());
+            (result.is_some()
+                && last.author == Author::Agent("default".to_owned())
+                && last.status == MessageStatus::Complete
+                && last.calls.is_empty())
+            .then(|| s.clone())
         })
         .await;
-    let text = &s.messages.last().unwrap().text;
-    // The line saying when the command finished is the same for every call under the fixed clock.
-    text.strip_suffix("\n\n(Finished at 2023-11-14T22:13:20Z.)")
-        .unwrap_or_else(|| panic!("no finishing time in {text:?}"))
-        .to_owned()
+    let result = s.messages[before..]
+        .iter()
+        .find_map(|m| m.result.as_ref())
+        .unwrap();
+    assert!(!result.failed, "{result:?}");
+    let output = result.details["output"].as_str().unwrap().trim();
+    if output.is_empty() {
+        "(no output)".to_owned()
+    } else {
+        output.to_owned()
+    }
+}
+
+/// What the session's agent has been told of its repositories, oldest first.
+fn notices(client: &Client, session: &SessionId) -> Vec<String> {
+    client
+        .session(session)
+        .messages
+        .into_iter()
+        .filter(|m| m.author == Author::System("repositories".to_owned()))
+        .map(|m| m.text)
+        .collect()
 }
 
 #[tokio::test]
@@ -143,6 +175,18 @@ async fn clones_repositories_in_and_serves_their_branches_as_patches() {
     assert_eq!(repository.name, "project");
     assert_eq!(repository.base.as_deref(), Some(main.as_str()));
     assert_eq!(repository.error, None);
+    // The agent is told of it once it's added, and once it's cloned.
+    assert_eq!(
+        notices(&client, &session),
+        [
+            format!(
+                "The repository project was added to this session, from {url}, its default branch. It will be cloned into /workspace/project before the next command runs."
+            ),
+            format!(
+                "The repository project, from {url}, its default branch, was cloned into /workspace/project at commit {main}."
+            ),
+        ]
+    );
 
     // The agent commits as itself.
     assert_eq!(
@@ -317,6 +361,18 @@ async fn records_why_a_repository_couldnt_be_cloned() {
         .clone()
         .unwrap();
     assert!(refused.contains("server's own state"), "{refused}");
+    let told = notices(&client, &session);
+    assert_eq!(told.len(), 6, "{told:#?}");
+    assert!(
+        told[3].starts_with("The repository a, from ssh://example.invalid/a.git, its default branch, couldn't be cloned into /workspace/a: only https:// and file:// repositories can be cloned"),
+        "{}",
+        told[3]
+    );
+    assert!(
+        told[5].ends_with("It won't be tried again unless the user adds it again."),
+        "{}",
+        told[5]
+    );
 
     // Added again once it's there, a repository that failed is tried again under its name.
     let url = upstream(dir.path());
@@ -331,6 +387,19 @@ async fn records_why_a_repository_couldnt_be_cloned() {
     let repositories = client.session(&session).repositories;
     assert_eq!(repositories.len(), 3);
     assert!(repositories[1].base.is_some(), "{:?}", repositories[1]);
+    // Added again, it's noticed afresh.
+    let told = notices(&client, &session);
+    assert_eq!(told.len(), 8, "{told:#?}");
+    assert!(
+        told[6].starts_with("The repository missing was added"),
+        "{}",
+        told[6]
+    );
+    assert!(
+        told[7].starts_with("The repository missing, from"),
+        "{}",
+        told[7]
+    );
     server.stop().await;
 }
 

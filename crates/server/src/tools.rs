@@ -580,6 +580,8 @@ struct CreateSessionArguments {
     agents: Vec<String>,
     #[serde(default)]
     repositories: Vec<RepositoryArgument>,
+    #[serde(default)]
+    inherit_repositories: bool,
 }
 
 impl Tool for CreateSessionTool {
@@ -591,7 +593,8 @@ impl Tool for CreateSessionTool {
         "Starts a new session, with its own agent and sandbox, to hand it a task, and returns its id. \
         Your message is its first, from you, so its agent knows who to answer; it can see none of your session, so the message should say everything the task needs. \
         If its agent has the send_message tool, it can answer with a message back to you, which arrives here as a new message, so don't wait for an answer in this call; otherwise, read its session with read_session to see how it went. \
-        Repositories given are cloned into its sandbox before its first command."
+        Repositories given are cloned into its sandbox before its first command. \
+        `inherit_repositories` gives it every repository of this session too, from the same URL and branch, under the same names, leaving out any that couldn't be cloned."
     }
 
     fn parameters(&self) -> Json {
@@ -617,6 +620,10 @@ impl Tool for CreateSessionTool {
                     },
                     "description": "Repositories to clone into its sandbox.",
                 },
+                "inherit_repositories": {
+                    "type": "boolean",
+                    "description": "Whether to give it this session's repositories too, before any listed in `repositories`. They start from the branch this session started from, not from your commits.",
+                },
             },
             "required": ["title", "message"],
         })
@@ -640,6 +647,26 @@ impl Tool for CreateSessionTool {
             let Author::Agent(creator) = cx.agent else {
                 return Err("only an agent can create a session".to_owned());
             };
+            // One that couldn't be cloned here would only fail again there.
+            let inherited: Vec<_> = if arguments.inherit_repositories {
+                read_session(cx.store, cx.session)?
+                    .repositories
+                    .into_iter()
+                    .filter(|r| r.error.is_none())
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            // A repository given that's already inherited, from the same URL and branch, isn't given twice.
+            let given: Vec<RepositoryArgument> = arguments
+                .repositories
+                .into_iter()
+                .filter(|g| {
+                    !inherited
+                        .iter()
+                        .any(|r| r.url == g.url && r.branch == g.branch)
+                })
+                .collect();
             let id = SessionId::from_bytes(
                 cx.derive("session")[..8]
                     .try_into()
@@ -692,7 +719,15 @@ impl Tool for CreateSessionTool {
                         if !agents.is_empty() {
                             schema::set_agents(tx, &agents);
                         }
-                        for repository in &arguments.repositories {
+                        for repository in &inherited {
+                            schema::add_repository(
+                                tx,
+                                &repository.name,
+                                &repository.url,
+                                repository.branch.as_deref(),
+                            );
+                        }
+                        for repository in &given {
                             schema::add_repository_at(
                                 tx,
                                 &repository.url,
@@ -727,11 +762,17 @@ impl Tool for CreateSessionTool {
                     .map_err(|e| format!("couldn't list the session: {e:#}"))?;
             }
 
+            // Read from the new session, since the caller's repositories may have changed since a run that a crash cut off wrote it.
+            let repositories = read_session(cx.store, &id)?
+                .repositories
+                .into_iter()
+                .map(|r| r.url)
+                .collect();
             let details = CreateSession {
                 id: id.as_str().to_owned(),
                 title: arguments.title,
                 agents: arguments.agents,
-                repositories: arguments.repositories.into_iter().map(|r| r.url).collect(),
+                repositories,
             };
             Ok(serde_json::to_value(details).expect("details serialize"))
         }

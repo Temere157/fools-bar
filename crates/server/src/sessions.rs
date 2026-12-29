@@ -30,7 +30,7 @@ use tokio_util::sync::CancellationToken;
 use crate::Config;
 use crate::agents::{self, Template, Templates};
 use crate::provider::{Part, Piece, Provider, Resume, ToolSpec, Turn, Unframe};
-use crate::repositories::Repositories;
+use crate::repositories::{self, Repositories};
 use crate::sandbox::Sandboxes;
 use crate::store::{Entry, Store};
 use crate::tools::{self, Tool};
@@ -161,6 +161,10 @@ impl SessionTask {
             }
             // Read again once stamped, so the reply is handed the times the messages will keep.
             if self.stamp_received(&doc, &author)? {
+                session = doc.read(Session::read)?;
+            }
+            // Before replying, so the reply knows of every repository the session has.
+            if self.notice_repositories(&doc)? {
                 session = doc.read(Session::read)?;
             }
             let mut pending = session.pending(&author);
@@ -706,6 +710,32 @@ impl SessionTask {
         Ok(!unreceived.is_empty())
     }
 
+    /// Tells the session's agents how each of its repositories stands, where that has changed since they were last told, returning whether there was anything to tell.
+    ///
+    /// Each notice is posted in the same change that records it was, decided from the document as that change finds it, so none is posted twice, and one added again is noticed afresh.
+    fn notice_repositories(&self, doc: &Entry) -> anyhow::Result<bool> {
+        let now = self.config.clock.now_ms();
+        doc.change(|tx| {
+            let changed: Vec<_> = Session::read(&*tx)
+                .map(|s| s.repositories)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|r| r.needs_notice())
+                .collect();
+            for repository in &changed {
+                schema::push_informing_notice(
+                    tx,
+                    &schema::new_message_id(),
+                    repositories::NOTICE_SOURCE,
+                    &repositories::notice(repository),
+                    now,
+                );
+                schema::set_repository_noticed(tx, &repository.name, repository.current_state());
+            }
+            !changed.is_empty()
+        })
+    }
+
     fn set_status(&self, status: SessionStatus) -> anyhow::Result<()> {
         self.index
             .change(|tx| schema::set_session_status(tx, &self.id, status))
@@ -814,7 +844,7 @@ fn over_limit(session: &Session, agent: &Author) -> bool {
     let messages = since_user(session);
     let theirs = messages
         .iter()
-        .filter(|m| m.visible_to(agent) && &m.author != agent && !is_limit_notice(m));
+        .filter(|m| m.visible_to(agent) && &m.author != agent && !m.informs && !is_limit_notice(m));
     let answering_another_session = theirs
         .clone()
         .next_back()

@@ -142,6 +142,8 @@ A message addressed to an agent only asks that agent for a reply.
 An agent needs to reply when any message it can see, by another author, follows its own last one.
 For a session with only the user and its agent, that is the same as replying to the user's last message.
 
+A notice from the server that only informs, such as one [telling agents](repositories.md#telling-agents) about a repository, is the exception: it's marked as asking for no reply, so it doesn't start a reply the user didn't ask for, and the agent is handed it with the rest of the conversation when something else does.
+
 ## Storing it
 
 The author and recipient were added as optional fields, without changing the schema version.
@@ -158,8 +160,6 @@ The model that wrote a reply stays in the line under it.
 
 These are notes for when each is built.
 
-- System notices arrive with the first feature that needs one.
-  A notice that only informs should be marked as needing no reply, so it doesn't start a reply the user didn't ask for.
 - Before a session has a second agent, the rule for replying has to change, or two agents would answer each other forever.
   The plan is for an agent to reply only to the user's messages and to messages addressed to it, and for the server to stop answering between agents after a few exchanges with no message from the user.
 - A message addressed to one agent should only ask that agent for a reply, which the rule above gives once agents other than the default exist.

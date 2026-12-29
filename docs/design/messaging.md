@@ -21,6 +21,7 @@ None of them runs anything in a sandbox.
   It's addressed to the session as a whole, with no recipient, and can be addressed to one of the session's agents instead.
   It refuses a session that doesn't exist, an agent the session doesn't have, and the caller's own session, where a message is just a reply.
 - `create_session` starts a session with a title, a first message from the calling agent, and optionally its agents and repositories, and returns its id.
+  The repositories can be given by URL, and as all of the calling session's too, as [repositories](repositories.md#passing-them-on) describes.
   The new session gets its own sandbox, created on its first command as every session's is.
 
 Reading a session's files was left out: the [sandboxes](sandboxes.md) keep sessions' work apart, and getting work from one session to another is better done through its commits, as [below](#still-to-do).
