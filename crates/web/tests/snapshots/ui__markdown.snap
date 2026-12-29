@@ -1,0 +1,78 @@
+---
+source: crates/web/tests/ui.rs
+expression: "harness.render(move || view! { <SessionView id=view_id/> }.into_any())"
+---
+<section class="session">
+<header>
+<!>
+<h2>markdown</h2>
+</header>
+<!>
+<!>
+<ol class="messages">
+<li class="message user">
+<span class="who">you</span>
+<div class="body">
+<!>
+<!--<() />-->
+<span class="text"># Plan
+
+- **bold** and `code`
+- [docs](https://example.com) [bad](javascript:alert(1))
+
+```
+fn main() {}
+```
+
+&lt;b&gt;raw&lt;/b&gt; ![cat](https://example.com/cat.png)</span>
+<!>
+<!>
+<!--<() />-->
+<!>
+<!--<() />-->
+</div>
+</li>
+<li class="message  assistant">
+<span class="who">default</span>
+<div class="body">
+<!>
+<!--<() />-->
+<div class="text markdown">
+<h1>Plan</h1>
+<ul>
+<li>
+<strong>bold</strong> and <code>code</code>
+</li>
+<li>
+<a href="https://example.com" target="_blank" rel="noopener noreferrer">docs</a> bad</li>
+</ul>
+<pre>
+<code>fn main() {}
+</code>
+</pre>
+<p>&lt;b&gt;raw&lt;/b&gt; <a href="https://example.com/cat.png" target="_blank" rel="noopener noreferrer">cat</a>
+</p>
+</div>
+<!>
+<!>
+<!--<() />-->
+<div title="Model: default / echo
+Prompt tokens: 16
+Generated tokens: 10
+Prompt time: 1.00 s
+Generation time: 10.00 s
+Speed: 1.0 tokens/s
+Finish reason: stop" class="meta">echo · 10 tokens · 1.0 tok/s</div>
+</div>
+</li>
+<!>
+</ol>
+<form class="post">
+<!>
+<!--<() />-->
+<input type="text" placeholder="Message" role="combobox" aria-autocomplete="list" aria-controls="command-help" aria-expanded="false">
+<button type="submit">Send</button>
+<!>
+<!--<() />-->
+</form>
+</section>

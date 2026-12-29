@@ -28,7 +28,9 @@ expression: "harness.render(move || view! { <SessionView id=view_id/> }.into_any
 <div class="body">
 <!>
 <!--<() />-->
-<span class="text">hello brave </span>
+<div class="text markdown">
+<p>hello brave</p>
+</div>
 <!>
 <!>
 <!--<() />-->

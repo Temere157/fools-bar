@@ -28,7 +28,9 @@ expression: "harness.render(move ||\n{\n    view!\n    { <SessionView id=view_id
 <div class="body">
 <!>
 <!--<() />-->
-<span class="text">done</span>
+<div class="text markdown">
+<p>done</p>
+</div>
 <!>
 <!>
 <!--<() />-->
@@ -41,7 +43,9 @@ expression: "harness.render(move ||\n{\n    view!\n    { <SessionView id=view_id
 <div class="body">
 <!>
 <!--<() />-->
-<span class="text">done</span>
+<div class="text markdown">
+<p>done</p>
+</div>
 <!>
 <!>
 <!--<() />-->

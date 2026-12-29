@@ -297,13 +297,17 @@ a.who {
   text-decoration: underline dotted;
 }
 
-.message.streaming .text::after {
+/* Markdown's text ends in its last block, so a mark after the text goes there, or stands alone while there's no text yet. */
+.message.streaming .text:not(.markdown)::after,
+.message.streaming .markdown.text:empty::after,
+.message.streaming .markdown.text > :last-child::after {
   content: "…";
   color: var(--muted);
 }
 
 /* The summary already shows the reply is coming while the model thinks. */
-.reasoning.thinking + .text::after {
+.message.streaming .reasoning.thinking + .markdown.text:empty::after,
+.message.streaming .reasoning.thinking + .markdown.text > :last-child::after {
   content: none;
 }
 
@@ -311,8 +315,142 @@ a.who {
   color: var(--muted);
 }
 
-.message.interrupted .text::after {
+.message.interrupted .text:not(.markdown)::after,
+.message.interrupted .markdown.text:empty::after,
+.message.interrupted .markdown.text > :last-child::after {
   content: " (interrupted)";
+}
+
+/* Markdown lays itself out in blocks, so only code keeps the text's own line breaks. */
+.markdown {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.markdown > :first-child,
+.markdown blockquote > :first-child {
+  margin-top: 0;
+}
+
+.markdown > :last-child,
+.markdown blockquote > :last-child {
+  margin-bottom: 0;
+}
+
+.markdown p,
+.markdown ul,
+.markdown ol,
+.markdown pre,
+.markdown blockquote,
+.markdown table {
+  margin: 0.5em 0;
+}
+
+.markdown h1,
+.markdown h2,
+.markdown h3,
+.markdown h4,
+.markdown h5,
+.markdown h6 {
+  font-size: 1em;
+  font-weight: var(--semibold);
+  color: var(--strong);
+  margin: 0.8em 0 0.4em;
+}
+
+.markdown h1 {
+  font-size: 1.25em;
+}
+
+.markdown h2 {
+  font-size: 1.1em;
+}
+
+.markdown ul,
+.markdown ol {
+  padding-left: 1.5em;
+}
+
+.markdown li > p {
+  margin: 0.25em 0;
+}
+
+/* A task list's checkboxes stand in for the bullets. */
+.markdown li:has(> input[type="checkbox"]) {
+  list-style: none;
+}
+
+.markdown li > input[type="checkbox"] {
+  margin: 0 0.4em 0 -1.4em;
+  vertical-align: middle;
+}
+
+.markdown a {
+  color: var(--accent);
+}
+
+.markdown code {
+  font-family: ui-monospace, monospace;
+  font-size: 0.9em;
+  background: var(--shade-2);
+  border-radius: 0.25rem;
+  padding: 0.1em 0.3em;
+}
+
+.markdown .raw {
+  white-space: pre-wrap;
+}
+
+.markdown pre {
+  white-space: pre;
+  overflow-x: auto;
+  background: var(--shade-2);
+  border-radius: 0.375rem;
+  padding: 0.4rem 0.6rem;
+}
+
+.markdown pre code {
+  background: none;
+  padding: 0;
+  font-size: 0.9em;
+}
+
+.markdown blockquote {
+  color: var(--muted);
+  background: var(--shade);
+  border-radius: 0.375rem;
+  padding: 0.3rem 0.6rem;
+  margin-left: 0;
+  margin-right: 0;
+}
+
+.markdown table {
+  border-collapse: collapse;
+  display: block;
+  overflow-x: auto;
+}
+
+.markdown th,
+.markdown td {
+  padding: 0.2rem 0.6rem;
+  text-align: left;
+}
+
+.markdown th {
+  font-weight: var(--semibold);
+  color: var(--strong);
+  background: var(--shade-2);
+}
+
+.markdown tr:nth-child(even) td {
+  background: var(--shade);
+}
+
+.markdown hr {
+  border: none;
+  height: 1px;
+  background: var(--shade-3);
+  margin: 0.8em 0;
 }
 
 /* The user stopping the session reads as a note in the conversation, not something they said. */

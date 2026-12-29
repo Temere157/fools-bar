@@ -9,6 +9,7 @@ use fools_bar_tools::State;
 use fools_bar_tools::styled::Line;
 use leptos::prelude::*;
 
+use crate::markdown;
 use crate::{Client, Reconnect};
 
 #[component]
@@ -590,6 +591,8 @@ fn MessageRow(
         })
     });
     let author = Memo::new(move |_| message.with(|m| m.as_ref().map(|m| m.author.clone())));
+    // Agents write Markdown, while the user's and the server's text is shown as it was typed.
+    let is_agent = move || author.with(|a| matches!(a, Some(Author::Agent(_))));
     let speaker = move || {
         message.with(|m| {
             m.as_ref()
@@ -635,7 +638,7 @@ fn MessageRow(
         <li
             class="message"
             class:user=move || author.with(|a| matches!(a, Some(Author::User)))
-            class:assistant=move || author.with(|a| matches!(a, Some(Author::Agent(_))))
+            class:assistant=is_agent
             class:system=move || author.with(|a| matches!(a, Some(Author::System(_))))
             class:streaming=move || status.get() == Some(MessageStatus::Streaming)
             class:interrupted=move || status.get() == Some(MessageStatus::Interrupted)
@@ -648,12 +651,19 @@ fn MessageRow(
                 <Show when=move || reasoning.with(|r| !r.is_empty())>
                     <details class="reasoning" class:thinking=thinking>
                         <summary>{move || if thinking() { "Thinking" } else { "Thought" }}</summary>
-                        <div class="reasoning-text">{move || reasoning.get()}</div>
+                        <div class="reasoning-text markdown" inner_html=move || markdown::to_html(&reasoning.get())></div>
                     </details>
                 </Show>
-                <span class="text">
-                    {move || if stop.get() { STOPPED.to_owned() } else { text.get().unwrap_or_default() }}
-                </span>
+                {move || if is_agent() {
+                    view! { <div class="text markdown" inner_html=move || markdown::to_html(&text.get().unwrap_or_default())></div> }.into_any()
+                } else {
+                    view! {
+                        <span class="text">
+                            {move || if stop.get() { STOPPED.to_owned() } else { text.get().unwrap_or_default() }}
+                        </span>
+                    }
+                    .into_any()
+                }}
                 <For
                     each=move || call_ids.get()
                     key=String::clone
