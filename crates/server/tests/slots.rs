@@ -149,3 +149,33 @@ async fn stopping_a_session_waiting_for_a_slot_stops_its_wait() {
     assert_eq!(b.messages.len(), 2, "{:?}", b.messages);
     assert!(b.messages[1].metadata.received.is_some());
 }
+
+#[tokio::test(start_paused = true)]
+async fn messages_written_while_waiting_for_a_slot_get_one_reply() {
+    let dir = tempfile::tempdir().unwrap();
+    let providers = one_slot(Duration::from_secs(3600));
+    let server = TestServer::with_agents(dir.path(), providers, Some(agents(dir.path())));
+    let mut client = Client::connect(&server.socket).await;
+    let a = client.create_session(1, "a").await;
+    let b = client.create_session(2, "b").await;
+    client
+        .post(&a, "m1", "one two three four five six seven eight nine ten")
+        .await;
+    client
+        .wait_session(&a, |s| (s.messages.len() > 1).then_some(()))
+        .await;
+    client.post(&b, "m2", "first").await;
+    client
+        .wait_for(|r| {
+            let entry = Index::read(r.doc(&DocId::Index)?).ok()?;
+            (entry.get(&b)?.status == SessionStatus::Running).then_some(())
+        })
+        .await;
+    client.post(&b, "m3", "second").await;
+    client.post(&b, "m4", "third").await;
+    let messages = client.wait_idle(&b).await;
+    server.stop().await;
+
+    let texts: Vec<_> = messages.iter().map(|(_, _, t)| t.as_str()).collect();
+    assert_eq!(texts, ["first", "second", "third", "third"]);
+}
