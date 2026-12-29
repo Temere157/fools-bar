@@ -117,9 +117,6 @@ pub struct Export {
     /// What the agent said it holds.
     #[serde(default)]
     pub description: Option<String>,
-    /// Where the server serves it as a patch, relative to the server's root.
-    #[serde(default)]
-    pub patch: String,
 }
 
 /// The commits `import` brought into a repository of the session from another session's export.
@@ -147,9 +144,6 @@ pub struct Import {
     /// Its commits, oldest first.
     #[serde(default)]
     pub commits: Vec<Commit>,
-    /// Where the server serves it as a patch, relative to the server's root.
-    #[serde(default)]
-    pub patch: String,
 }
 
 /// A commit, as a list of them shows it.

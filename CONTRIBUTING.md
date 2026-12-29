@@ -65,8 +65,8 @@ The server's package and the devshell point the server at bubblewrap, which crea
 Bubblewrap requires unprivileged user namespaces, which some distributions restrict.
 Ubuntu, for example, restricts them through AppArmor, so bubblewrap needs a profile that allows them.
 Typing `/repository <url> [branch]` in a session in either client adds a repository to be cloned into the next command's sandbox.
-Opening `/sessions/<session>/repositories/<name>.patch` extracts the branch checked out there as a patch.
-An agent with the `export` tool hands a branch on as `/sessions/<session>/exports/<id>.patch`, which agents with `import` can bring into their own sessions.
+Opening `/api/sessions/<session>/repositories/<name>.patch` extracts the branch checked out there as a patch.
+An agent with the `export` tool hands a branch on as `/api/sessions/<session>/exports/<id>.patch`, which agents with `import` can bring into their own sessions.
 
 Replies come from the echo provider unless a configuration file supplied with `--config` configures other providers and selects the default model.
 Here, that model is served by `llama-server` on its usual port:

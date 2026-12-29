@@ -130,5 +130,8 @@ pub fn decode_server(bytes: &[u8]) -> Result<ServerMessage, DecodeError> {
     decode(bytes)
 }
 
+/// The path everything the server serves besides the web UI is under, so it can serve the UI's page at every other path, as the UI's own pages.
+pub const API_PATH: &str = "/api";
+
 /// The path the server serves the sync WebSocket on.
-pub const SYNC_PATH: &str = "/sync";
+pub const SYNC_PATH: &str = "/api/sync";

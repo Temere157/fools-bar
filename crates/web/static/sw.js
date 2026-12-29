@@ -31,14 +31,20 @@ self.addEventListener("fetch", (event) => {
   if (request.method !== "GET" || new URL(request.url).origin !== self.location.origin) {
     return;
   }
-  const cached = () => caches.match(request, { ignoreSearch: true });
+  // Every path but those the server serves under `api/` is the UI's page, as a session's page is, so they share one copy, which opens a session offline that was never opened at its own path.
+  const isPage =
+    request.mode === "navigate" && !request.url.startsWith(new URL("api/", self.location.href).href);
+  const key = isPage ? new URL("./", self.location.href).href : request;
+  const cached = () => caches.match(key, { ignoreSearch: true });
   event.respondWith(
     fetch(request)
       .then(async (response) => {
+        // A page's copy must be the page, not a file of the UI's opened in a tab of its own.
+        const fits = !isPage || (response.headers.get("content-type") || "").startsWith("text/html");
         // A redirect is likely the proxy's sign-in page, which mustn't stand in for the UI later.
-        if (response.ok && !response.redirected) {
+        if (response.ok && !response.redirected && fits) {
           const copy = response.clone();
-          caches.open(CACHE).then((cache) => cache.put(request, copy));
+          caches.open(CACHE).then((cache) => cache.put(key, copy));
         }
         // A proxy whose server is down answers with an error of its own, which the copy is more use than; its other answers, such as asking to sign in, still go through.
         if (response.status >= 500) {

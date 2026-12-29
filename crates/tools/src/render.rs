@@ -1,6 +1,7 @@
 //! Rendering a call and its result, by the tool's own renderer if there is one, and the generic one otherwise.
 
-use fools_bar_protocol::schema::{MessageStatus, ToolCall, ToolResult};
+use fools_bar_protocol::SessionId;
+use fools_bar_protocol::schema::{MessageStatus, ToolCall, ToolResult, export_patch_path};
 use serde_json::Value as Json;
 
 use crate::details::{
@@ -519,10 +520,7 @@ impl Renderer for ExportRenderer {
             ),
             span(Style::Accent, details.id.clone()),
         ];
-        if !details.patch.is_empty() {
-            summary.push(span(Style::Muted, " · "));
-            summary.push(page(Style::Accent, "patch", details.patch.clone()));
-        }
+        summary.extend(patch_link(&details.session, &details.id));
         let mut lines = vec![summary];
         if let Some(description) = &details.description {
             lines.push(vec![span(Style::Dim, first_line(description))]);
@@ -565,15 +563,23 @@ impl Renderer for ImportRenderer {
             Style::Muted,
             format!(" into {} as {}", details.repository, details.reference),
         ));
-        if !details.patch.is_empty() {
-            summary.push(span(Style::Muted, " · "));
-            summary.push(page(Style::Accent, "patch", details.patch.clone()));
-        }
+        summary.extend(patch_link(&details.session, &details.export));
         let mut lines = vec![summary];
         if expanded {
             lines.extend(commit_lines(&details.commits));
         }
         Some(lines)
+    }
+}
+
+/// A link to the patch of the export `id` of `session`, after a separator, worked out from them rather than recorded so the server's paths can move.
+fn patch_link(session: &str, id: &str) -> Vec<Span> {
+    match SessionId::parse(session) {
+        Ok(session) if !id.is_empty() => vec![
+            span(Style::Muted, " · "),
+            page(Style::Accent, "patch", export_patch_path(&session, id)),
+        ],
+        _ => Vec::new(),
     }
 }
 
@@ -779,14 +785,13 @@ mod tests {
             tool: "export".to_owned(),
             details: json!({
                 "id": "0123abcd",
-                "session": "s",
+                "session": "1Ajszg3RAw2",
                 "repository": "project",
                 "branch": "dev",
                 "base": "aaaa",
                 "tip": "bbbb",
                 "commits": [{ "id": "0123456789abcdef", "subject": "second" }],
                 "description": "the fix",
-                "patch": "sessions/s/exports/0123abcd.patch",
             }),
             failed: false,
         };
@@ -803,7 +808,7 @@ mod tests {
         let patch = lines[1].last().unwrap();
         assert_eq!(
             patch.href.as_deref(),
-            Some("sessions/s/exports/0123abcd.patch")
+            Some("api/sessions/1Ajszg3RAw2/exports/0123abcd.patch")
         );
         assert_eq!(
             text(&render(&call, Some(&result), State::Complete, true))[3],
@@ -817,7 +822,7 @@ mod tests {
             call: "c1".to_owned(),
             tool: "import".to_owned(),
             details: json!({
-                "session": "0123456789abcdef",
+                "session": "1Ajszg3RAw2",
                 "title": "fixing",
                 "export": "0123abcd",
                 "repository": "project",
@@ -826,19 +831,18 @@ mod tests {
                     { "id": "0123456789abcdef", "subject": "one" },
                     { "id": "fedcba9876543210", "subject": "two" },
                 ],
-                "patch": "sessions/0123456789abcdef/exports/0123abcd.patch",
             }),
             failed: false,
         };
         let call = call(
             "import",
-            r#"{"session": "0123456789abcdef", "export": "0123abcd"}"#,
+            r#"{"session": "1Ajszg3RAw2", "export": "0123abcd"}"#,
         );
         assert_eq!(
             text(&render(&call, Some(&result), State::Complete, true)),
             [
-                "import 0123abcd from 01234567",
-                "imported 2 commits from fixing 01234567 into project as imports/0123abcd · patch",
+                "import 0123abcd from 1Ajszg3R",
+                "imported 2 commits from fixing 1Ajszg3R into project as imports/0123abcd · patch",
                 "0123456789ab one",
                 "fedcba987654 two",
             ]

@@ -8,8 +8,10 @@ expression: "harness.render(|| view! { <App/> }.into_any())"
 <h2>Sessions</h2>
 <ul class="sessions">
 <li class="">
+<a href="sessions/1Ajszg3RAw2" title="Open session 1Ajszg3RAw2">
 <span title="New messages" aria-label="New messages" class="activity idle new">
 </span>greeting<!>
+</a>
 </li>
 <!>
 </ul>

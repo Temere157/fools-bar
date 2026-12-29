@@ -200,7 +200,7 @@ async fn clones_repositories_in_and_serves_their_branches_as_patches() {
     );
     let (status, patch) = http_get(
         &server.socket,
-        &format!("/sessions/{session}/repositories/project.patch"),
+        &format!("/api/sessions/{session}/repositories/project.patch"),
     )
     .await;
     assert_eq!(status, 200, "{}", String::from_utf8_lossy(&patch));
@@ -229,7 +229,7 @@ async fn clones_repositories_in_and_serves_their_branches_as_patches() {
     .await;
     let (status, patch) = http_get(
         &server.socket,
-        &format!("/sessions/{session}/repositories/project/idle.patch"),
+        &format!("/api/sessions/{session}/repositories/project/idle.patch"),
     )
     .await;
     assert_eq!((status, patch.as_slice()), (200, &b""[..]));
@@ -240,7 +240,7 @@ async fn clones_repositories_in_and_serves_their_branches_as_patches() {
     ] {
         let (status, _) = http_get(
             &server.socket,
-            &format!("/sessions/{session}/repositories/{path}"),
+            &format!("/api/sessions/{session}/repositories/{path}"),
         )
         .await;
         assert_eq!(status, expected, "{path}");
@@ -248,7 +248,7 @@ async fn clones_repositories_in_and_serves_their_branches_as_patches() {
     let unknown = SessionId::from_bytes([9; 8]);
     let (status, _) = http_get(
         &server.socket,
-        &format!("/sessions/{unknown}/repositories/project.patch"),
+        &format!("/api/sessions/{unknown}/repositories/project.patch"),
     )
     .await;
     assert_eq!(status, 404);
@@ -287,7 +287,7 @@ async fn pulls_nothing_out_of_a_sandbox_but_the_branch_asked_for() {
     );
     let (status, patch) = http_get(
         &server.socket,
-        &format!("/sessions/{session}/repositories/project.patch"),
+        &format!("/api/sessions/{session}/repositories/project.patch"),
     )
     .await;
     let patch = String::from_utf8_lossy(&patch);

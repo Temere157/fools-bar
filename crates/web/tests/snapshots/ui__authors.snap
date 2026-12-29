@@ -43,12 +43,12 @@ expression: "harness.render(move ||\n{\n    view!\n    { <SessionView id=view_id
 </div>
 </li>
 <li class="message  assistant">
-<a href="" title="Open builds" class="who remote">reviewer<span class="mark" aria-hidden="true">↗</span>
+<a href="sessions/1LUkzM5qLs3" title="Open builds" class="who remote">reviewer<span aria-hidden="true" class="mark">↗</span>
 </a>
 <div class="body">
 <div class="source">
 <span class="from">from</span>
-<a href="" title="builds" class="title">builds</a>
+<a href="sessions/1LUkzM5qLs3" title="builds" class="title">builds</a>
 <!>
 </div>
 <!>
@@ -64,12 +64,12 @@ expression: "harness.render(move ||\n{\n    view!\n    { <SessionView id=view_id
 </div>
 </li>
 <li class="message  assistant">
-<a href="" title="Open builds" class="who remote">reviewer<span class="mark" aria-hidden="true">↗</span>
+<a href="sessions/1LUkzM5qLs3" title="Open builds" class="who remote">reviewer<span aria-hidden="true" class="mark">↗</span>
 </a>
 <div class="body">
 <div class="source">
 <span class="from">from</span>
-<a href="" title="builds" class="title">builds</a>
+<a href="sessions/1LUkzM5qLs3" title="builds" class="title">builds</a>
 <span class="to">→ other</span>
 </div>
 <!>

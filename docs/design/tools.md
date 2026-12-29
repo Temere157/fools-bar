@@ -120,6 +120,8 @@ Details will be writable while the tool runs, not just when it ends, which is ho
 
 As [participants](participants.md#handing-messages-to-a-model) describes, the tool's code on the server also renders what the model is handed from the details: every message's tags are built from its stored fields rather than stored as text.
 That rendering is where the model's view differs from the user's: a shell command's output has its colours stripped and is cut beyond a limit, and an edit is a line saying it was made rather than the diff.
+The server's URLs, such as where it serves a patch, are left out of it: they are for the clients, which can change them along with the server, while a model would repeat a URL it was once handed long after it moved, and has no way to open one anyway.
+The model is told only that the user can see the thing, naming it by the ids its tools take.
 It is deterministic, so a conversation is handed over the same way on every request and the provider's cache holds.
 Changing it changes how past results are handed over from the next reply, the same trade [templates](agents.md#templates-are-read-live) make: a fix applies everywhere at once, and a model rereading a past result may see it slightly differently from when it first did.
 
@@ -128,6 +130,7 @@ Much of it would repeat the details, storing a shell command's output twice, and
 What a reply was generated from can still be recovered, since the code that renders it is in git, as the template is.
 
 The details' type is defined once, in code both the server and the clients build, so the tool that writes them and the renderer that reads them cannot disagree.
+Details do not hold the server's URLs either, since they are stored for good while the server's paths can move: a renderer works out a link from the ids the details hold.
 They are stored in the document like everything else, so a session read later, or by another client, renders the same.
 A renderer has to read details written by older versions of its tool, so their fields are added as optional, as the document's own are.
 

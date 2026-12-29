@@ -22,12 +22,10 @@ thread_local! {
     static COUNTDOWN: Cell<Option<IntervalHandle>> = const { Cell::new(None) };
 }
 
-/// The sync URL, relative to the page, so the UI works behind a proxy that serves it under a path.
+/// The sync URL, relative to the UI's root, so the UI works behind a proxy that serves it under a path.
 fn sync_url() -> Option<String> {
-    let location = window().location();
-    let url =
-        web_sys::Url::new_with_base(SYNC_PATH.trim_start_matches('/'), &location.href().ok()?)
-            .ok()?;
+    let root = crate::route::root()?;
+    let url = web_sys::Url::new_with_base(SYNC_PATH.trim_start_matches('/'), &root.href()).ok()?;
     url.set_protocol(if url.protocol() == "https:" {
         "wss:"
     } else {

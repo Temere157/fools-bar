@@ -1,5 +1,5 @@
 # Drives the web UI in headless Chromium against the packaged server, run under socket activation.
-# It covers what the native tests can't: the WebAssembly bundle, the page, and the browser's WebSocket, including reconnecting after the server is killed mid-reply, opening the page again from the service worker once it's gone, trying again straight away when asked, and not bringing the stored sessions back to a server whose state was wiped.
+# It covers what the native tests can't: the WebAssembly bundle, the page, and the browser's WebSocket, including reconnecting after the server is killed mid-reply, opening a session at its own URL, opening the page again from the service worker once it's gone, trying again straight away when asked, and not bringing the stored sessions back to a server whose state was wiped.
 import os
 import re
 import shutil
@@ -103,6 +103,11 @@ try:
     replies = [e.text for e in driver.find_elements(By.CSS_SELECTOR, ".message.assistant .text")]
     assert replies == ["one two three four five six"], replies
 
+    # The session has its own URL, at which the server serves the page, which opens on the session.
+    assert re.fullmatch(rf"http://{ADDRESS}/sessions/\w+", driver.current_url), driver.current_url
+    driver.refresh()
+    wait.until(lambda _: text_of(".message.assistant .text") == "one two three four five six")
+
     # With the server gone, the page still opens from the service worker's copy, showing the session as last stored.
     driver.execute_async_script("navigator.serviceWorker.ready.then(() => arguments[0]())")
     server.send_signal(signal.SIGKILL)
@@ -116,6 +121,7 @@ try:
     # Going back leaves the session for the list rather than leaving the page.
     driver.back()
     wait.until(lambda _: text_of(".placeholder") == "Pick a session or start one.")
+    assert driver.current_url == f"http://{ADDRESS}/", driver.current_url
 
     # The server comes back with its state wiped: the page sets its copies aside rather than merging them into the new state.
     # It's been failing long enough to wait a while before the next try, which the button brings forward.
