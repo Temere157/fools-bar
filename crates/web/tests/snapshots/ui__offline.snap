@@ -48,6 +48,7 @@ expression: "render(&owner, move ||\n{\n    view!\n    {\n        <App/><Session
 <span class="who">you</span>
 <div class="body">
 <!>
+<!>
 <!--<() />-->
 <span class="text">pack light</span>
 <!>
@@ -60,6 +61,7 @@ expression: "render(&owner, move ||\n{\n    view!\n    {\n        <App/><Session
 <li class="message  assistant">
 <span class="who">default</span>
 <div class="body">
+<!>
 <!>
 <!--<() />-->
 <div class="text markdown">
@@ -80,6 +82,7 @@ Finish reason: stop" class="meta">echo · 2 tokens · 1.0 tok/s</div>
 <li class="message user     unsent">
 <span class="who">you</span>
 <div class="body">
+<!>
 <!>
 <!--<() />-->
 <span class="text">and an umbrella</span>

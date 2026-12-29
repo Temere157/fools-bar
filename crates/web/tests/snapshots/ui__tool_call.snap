@@ -14,6 +14,7 @@ expression: "harness.render(move || view! { <SessionView id=view_id/> }.into_any
 <span class="who">you</span>
 <div class="body">
 <!>
+<!>
 <!--<() />-->
 <span class="text">!call list_sessions</span>
 <!>
@@ -26,6 +27,7 @@ expression: "harness.render(move || view! { <SessionView id=view_id/> }.into_any
 <li class="message  assistant">
 <span class="who">default</span>
 <div class="body">
+<!>
 <!>
 <!--<() />-->
 <div class="text markdown">
@@ -53,6 +55,7 @@ Finish reason: tool_calls" class="meta">echo</div>
 <li class="message  assistant">
 <span class="who">default</span>
 <div class="body">
+<!>
 <!>
 <!--<() />-->
 <div class="text markdown">

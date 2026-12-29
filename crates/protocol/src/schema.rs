@@ -1861,6 +1861,10 @@ pub fn set_catalogue(tx: &mut impl Transactable, agents: &[AgentInfo]) {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Names {
     display: Vec<(String, String)>,
+    /// The titles of the sessions that agents in other sessions are in, by the agent's full name.
+    origins: Vec<(String, String)>,
+    /// The session's agent, when it has only one, which needn't be named as a message's recipient.
+    only_agent: Option<String>,
 }
 
 impl Names {
@@ -1873,6 +1877,7 @@ impl Names {
                 Some((agent.id.clone(), name))
             })
             .collect();
+        let mut origins: Vec<(String, String)> = Vec::new();
         let others = session
             .messages
             .iter()
@@ -1891,8 +1896,17 @@ impl Names {
                 .filter(|t| !t.is_empty())
                 .unwrap_or_else(|| id.as_str());
             display.push((name.clone(), format!("{agent} in {title}")));
+            origins.push((name.clone(), title.to_owned()));
         }
-        Self { display }
+        let only_agent = match session.agents.as_slice() {
+            [agent] => Some(agent.id.clone()),
+            _ => None,
+        };
+        Self {
+            display,
+            origins,
+            only_agent,
+        }
     }
 
     pub fn label<'a>(&'a self, author: &'a Author) -> &'a str {
@@ -1906,14 +1920,37 @@ impl Names {
         }
     }
 
-    /// Who wrote the message, and who it's for if it's addressed to one participant, such as `system → Reviewer`.
+    /// The title of the session an agent in another session is in, or `None` for any other author.
+    pub fn origin(&self, author: &Author) -> Option<&str> {
+        let Author::Agent(id) = author else {
+            return None;
+        };
+        self.origins
+            .iter()
+            .find(|(agent, _)| agent == id)
+            .map(|(_, title)| title.as_str())
+    }
+
+    /// An author's name without the session it's in, such as `reviewer` for `reviewer in builds`.
+    pub fn short_label<'a>(&'a self, author: &'a Author) -> &'a str {
+        match author.session() {
+            Some((_, agent)) if self.origin(author).is_some() => agent,
+            _ => self.label(author),
+        }
+    }
+
+    /// Who the message is for, if it's addressed to one participant other than the session's only agent, who it plainly goes to.
+    pub fn recipient<'a>(&'a self, message: &'a Message) -> Option<&'a str> {
+        let recipient = message.recipient.as_ref()?;
+        let obvious =
+            matches!(recipient, Author::Agent(id) if self.only_agent.as_ref() == Some(id));
+        (!obvious).then(|| self.label(recipient))
+    }
+
+    /// Who wrote the message, and who it's for if [`Names::recipient`] names them, such as `system → Reviewer`.
     pub fn speaker(&self, message: &Message) -> String {
-        match &message.recipient {
-            Some(recipient) => format!(
-                "{} → {}",
-                self.label(&message.author),
-                self.label(recipient)
-            ),
+        match self.recipient(message) {
+            Some(recipient) => format!("{} → {recipient}", self.label(&message.author)),
             None => self.label(&message.author).to_owned(),
         }
     }

@@ -14,6 +14,7 @@ expression: "harness.render(move || view! { <SessionView id=view_id/> }.into_any
 <span class="who">you</span>
 <div class="body">
 <!>
+<!>
 <!--<() />-->
 <span class="text">hello brave new world</span>
 <!>
@@ -26,6 +27,7 @@ expression: "harness.render(move || view! { <SessionView id=view_id/> }.into_any
 <li class="message  assistant">
 <span class="who">default</span>
 <div class="body">
+<!>
 <!>
 <!--<() />-->
 <div class="text markdown">
@@ -40,6 +42,7 @@ expression: "harness.render(move || view! { <SessionView id=view_id/> }.into_any
 <li class="message user      stop">
 <span class="who">you</span>
 <div class="body">
+<!>
 <!>
 <!--<() />-->
 <span class="text">Stopped the session</span>

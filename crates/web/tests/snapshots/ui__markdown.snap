@@ -14,6 +14,7 @@ expression: "harness.render(move || view! { <SessionView id=view_id/> }.into_any
 <span class="who">you</span>
 <div class="body">
 <!>
+<!>
 <!--<() />-->
 <span class="text"># Plan
 
@@ -35,6 +36,7 @@ fn main() {}
 <li class="message  assistant">
 <span class="who">default</span>
 <div class="body">
+<!>
 <!>
 <!--<() />-->
 <div class="text markdown">

@@ -372,9 +372,44 @@ ul.links a {
   font-weight: normal;
 }
 
-/* An agent in another session links to its session. */
-a.who {
+/* An agent in another session is named with the session it's in on a line above its text, which links to that session and is cut short when long, its title showing it in full. */
+.message .source {
+  display: flex;
+  gap: 0.4em;
+  font-size: 0.85em;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.message .source .title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+  color: inherit;
+}
+
+/* Hangs into the gap after the column, so the name wraps as if it weren't there. */
+.message .who .mark {
+  display: inline-block;
+  width: 0;
+  margin-left: 0.1em;
+}
+
+a.who,
+.message .source a.title {
   text-decoration: underline dotted;
+}
+
+.message .source .from {
+  flex: none;
+}
+
+/* The recipient gives way only once the title is cut as short as it goes. */
+.message .source .to {
+  flex: 0 1000 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* Markdown's text ends in its last block, so a mark after the text goes there, or stands alone while there's no text yet. */

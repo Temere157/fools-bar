@@ -14,6 +14,7 @@ expression: "harness.render(move ||\n{\n    view!\n    { <SessionView id=view_id
 <span class="who">system → other</span>
 <div class="body">
 <!>
+<!>
 <!--<() />-->
 <span class="text">a reminder</span>
 <!>
@@ -24,8 +25,14 @@ expression: "harness.render(move ||\n{\n    view!\n    { <SessionView id=view_id
 </div>
 </li>
 <li class="message  assistant">
-<a href="" title="Open session 1LUkzM5qLs3" class="who">reviewer in builds</a>
+<a href="" title="Open builds" class="who remote">reviewer<span class="mark" aria-hidden="true">↗</span>
+</a>
 <div class="body">
+<div class="source">
+<span class="from">from</span>
+<a href="" title="builds" class="title">builds</a>
+<!>
+</div>
 <!>
 <!--<() />-->
 <div class="text markdown">
@@ -39,8 +46,30 @@ expression: "harness.render(move ||\n{\n    view!\n    { <SessionView id=view_id
 </div>
 </li>
 <li class="message  assistant">
+<a href="" title="Open builds" class="who remote">reviewer<span class="mark" aria-hidden="true">↗</span>
+</a>
+<div class="body">
+<div class="source">
+<span class="from">from</span>
+<a href="" title="builds" class="title">builds</a>
+<span class="to">→ other</span>
+</div>
+<!>
+<!--<() />-->
+<div class="text markdown">
+<p>over to you</p>
+</div>
+<!>
+<!>
+<!--<() />-->
+<!>
+<!--<() />-->
+</div>
+</li>
+<li class="message  assistant">
 <span class="who">default</span>
 <div class="body">
+<!>
 <!>
 <!--<() />-->
 <div class="text markdown">
