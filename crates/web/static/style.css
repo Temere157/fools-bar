@@ -280,6 +280,28 @@ ul.links a {
   padding: 0;
 }
 
+/* Where the messages the user hadn't seen start: a soft accent label between two tinted rules, in the room above the first of them. */
+.message.first-new {
+  position: relative;
+  margin-top: 1.9rem;
+  scroll-margin-top: 2rem;
+}
+
+.message.first-new::before {
+  content: "New";
+  position: absolute;
+  left: 0.6rem;
+  right: 0.6rem;
+  top: -1.45rem;
+  text-align: center;
+  color: var(--accent);
+  font-size: 0.8em;
+  font-weight: var(--semibold);
+  white-space: normal;
+  background: linear-gradient(var(--accent-tint), var(--accent-tint)) left center / calc(50% - 2rem) 2px no-repeat,
+    linear-gradient(var(--accent-tint), var(--accent-tint)) right center / calc(50% - 2rem) 2px no-repeat;
+}
+
 .message {
   display: flex;
   gap: 0.75rem;

@@ -624,6 +624,15 @@ pub fn mark_seen(tx: &mut impl Transactable, id: &SessionId, seen: u64) {
     }
 }
 
+/// What a client records when the user sees a session's new messages, and where it shows they start.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CatchUp {
+    /// The count to record as [seen](IndexEntry::seen), which is no change if they'd seen everything.
+    pub seen: u64,
+    /// The first message the user hadn't seen, if there was one, which a client marks while the session stays on screen.
+    pub first_new: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Session {
     pub messages: Vec<Message>,
@@ -923,6 +932,25 @@ impl Session {
     /// How many of the session's messages [count as new](Message::counts_as_new), as the index records.
     pub fn posted(&self) -> u64 {
         self.messages.iter().filter(|m| m.counts_as_new()).count() as u64
+    }
+
+    /// What a client showing this copy of the session should record of the user seeing it, given its entry in the index.
+    ///
+    /// It's nothing until the copy holds every message the index counts, as one stored while offline, or synced just behind the index, would otherwise have the user seeing messages they haven't been shown.
+    pub fn catch_up(&self, entry: &IndexEntry) -> Option<CatchUp> {
+        if self.posted() < entry.posted {
+            return None;
+        }
+        let first_new = self
+            .messages
+            .iter()
+            .filter(|m| m.counts_as_new())
+            .nth(entry.seen as usize)
+            .map(|m| m.id.clone());
+        Some(CatchUp {
+            seen: entry.posted,
+            first_new,
+        })
     }
 
     /// Reads a session, skipping any message it can't make sense of.

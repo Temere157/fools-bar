@@ -249,6 +249,11 @@ pub fn SessionView(
                 .unwrap_or_default()
         })
     });
+    // Where the messages the user hadn't seen start, marked until they leave the session.
+    let first_new = Memo::new({
+        let id = id.clone();
+        move |_| client.first_new(&id)
+    });
     // Results are shown with the calls they answer, not as messages of their own.
     let message_ids = Memo::new(move |_| {
         session.with(|s| {
@@ -459,7 +464,7 @@ pub fn SessionView(
                     <For
                         each=move || message_ids.get()
                         key=String::clone
-                        children=move |message_id| view! { <MessageRow session names unsent message_id on_open/> }
+                        children=move |message_id| view! { <MessageRow session names unsent first_new message_id on_open/> }
                     />
                 </ol>
             </Show>
@@ -583,10 +588,22 @@ fn MessageRow(
     session: Memo<Option<Session>>,
     names: Memo<Names>,
     unsent: Memo<Vec<String>>,
+    first_new: Memo<Option<String>>,
     message_id: String,
     on_open: Option<Callback<SessionId>>,
 ) -> impl IntoView {
     let client = expect_context::<Client>();
+    // The first message the user hadn't seen is marked, and brought into view as it is, so they're read from there.
+    let starts_new = {
+        let message_id = message_id.clone();
+        Memo::new(move |_| first_new.with(|f| f.as_ref() == Some(&message_id)))
+    };
+    let row = NodeRef::<leptos::html::Li>::new();
+    Effect::new(move |_| {
+        if let (true, Some(row)) = (starts_new.get(), row.get()) {
+            row.scroll_into_view_with_bool(true);
+        }
+    });
     let is_unsent = {
         let message_id = message_id.clone();
         Memo::new(move |_| unsent.with(|u| u.contains(&message_id)))
@@ -664,6 +681,8 @@ fn MessageRow(
             class:interrupted=move || status.get() == Some(MessageStatus::Interrupted)
             class:unsent=move || is_unsent.get()
             class:stop=move || stop.get()
+            class:first-new=move || starts_new.get()
+            node_ref=row
         >
             {who}
             <div class="body">

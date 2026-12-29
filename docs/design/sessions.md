@@ -133,6 +133,11 @@ It's a count rather than a time so it never compares the clocks of the server an
 A client only ever raises it, though two replicas raising it at once keep one of the two values, which at worst shows a session as new again until it's next opened.
 Sessions from before the counts were recorded have no seen count, so each shows as new once.
 
+Opening a session that has something new marks where the new messages start, before the first message counted that the user hadn't seen, and brings that into view so they're read from there rather than from the end.
+The client finds it when it records the user seeing them, from the seen count it replaces, and keeps it until the user leaves the session.
+It waits for its copy of the session to hold every message the index counts first, as a copy stored when the user last left, or synced just behind the index, would have it marking the wrong place, or the user seeing messages they haven't been shown.
+Messages that arrive while the user looks on aren't marked, as they watched them come, but in the web UI a page shown again after being hidden marks where what arrived meanwhile starts.
+
 ## Reasoning
 
 A reasoning model thinks before it writes its reply, and the reply records that thinking alongside its text rather than in it.

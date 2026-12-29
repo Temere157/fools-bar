@@ -3,7 +3,7 @@
 use fools_bar_protocol::schema::{
     self, Author, Catalogue, DEFAULT_AGENT, Index, Instance, MessageStatus, Session,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use automerge::ChangeHash;
@@ -59,6 +59,10 @@ struct Inner {
     stored: BTreeMap<DocId, Vec<ChangeHash>>,
     /// Whether the page is shown, so what's on it is being seen.
     visible: bool,
+    /// The first message the user hadn't seen in each open session, when it was opened, or the page shown again, with some.
+    first_new: BTreeMap<SessionId, String>,
+    /// The open sessions the user has just started looking at, by opening them or the page being shown again, whose new messages haven't yet been found.
+    looking: BTreeSet<SessionId>,
 }
 
 impl Inner {
@@ -79,9 +83,10 @@ impl Inner {
         }
     }
 
-    /// Records that the user has seen the new messages of the sessions open on the page, if it's shown.
+    /// Records that the user has seen the new messages of the sessions open on the page, if it's shown, and where they start in each just opened or shown again.
     ///
     /// Only a session on screen is open, so an open one is one the user is looking at.
+    /// Messages that arrive while the user is looking aren't marked, as they watched them come.
     fn mark_seen(&mut self) {
         if !self.visible {
             return;
@@ -93,23 +98,39 @@ impl Inner {
         else {
             return;
         };
-        let unseen: Vec<_> = self
+        let caught_up: Vec<_> = self
             .replica
             .open_docs()
-            .filter_map(|doc| match doc {
-                DocId::Session(id) => index.get(id).filter(|e| e.unseen()),
-                _ => None,
+            .filter_map(|doc| {
+                let DocId::Session(id) = doc else {
+                    return None;
+                };
+                let session = self
+                    .replica
+                    .loaded(doc)
+                    .then(|| Session::read(self.replica.doc(doc)?).ok())??;
+                let entry = index.get(id)?;
+                Some((id.clone(), entry.seen, session.catch_up(entry)?))
             })
-            .map(|e| (e.id.clone(), e.posted))
             .collect();
-        if unseen.is_empty() {
-            return;
+        let unseen: Vec<_> = caught_up
+            .iter()
+            .filter(|(_, seen, catch_up)| catch_up.seen > *seen)
+            .collect();
+        if !unseen.is_empty() {
+            self.replica.change(&DocId::Index, |tx| {
+                for (id, _, catch_up) in &unseen {
+                    schema::mark_seen(tx, id, catch_up.seen);
+                }
+            });
         }
-        self.replica.change(&DocId::Index, |tx| {
-            for (id, posted) in &unseen {
-                schema::mark_seen(tx, id, *posted);
+        for (id, _, catch_up) in caught_up {
+            if self.looking.remove(&id)
+                && let Some(first) = catch_up.first_new
+            {
+                self.first_new.insert(id, first);
             }
-        });
+        }
     }
 
     /// Stores the open documents that changed since they were last stored.
@@ -172,6 +193,8 @@ impl Client {
             retry: Rc::new(|| {}),
             stored: BTreeMap::new(),
             visible: true,
+            first_new: BTreeMap::new(),
+            looking: BTreeSet::new(),
         };
         inner.open(DocId::Index);
         inner.open(DocId::Agents);
@@ -253,6 +276,8 @@ impl Client {
                         }
                     }
                     inner.stored.clear();
+                    inner.first_new.clear();
+                    inner.looking.clear();
                     inner.open(DocId::Index);
                     inner.open(DocId::Agents);
                 }
@@ -308,9 +333,17 @@ impl Client {
         })
     }
 
+    /// The first message the user hadn't seen when they opened the session, if it had any, for as long as it stays open.
+    pub fn first_new(&self, id: &SessionId) -> Option<String> {
+        self.version.track();
+        self.inner
+            .with_value(|inner| inner.first_new.get(id).cloned())
+    }
+
     pub fn open(&self, id: &SessionId) {
         self.update_inner(|inner| {
             inner.open(DocId::Session(id.clone()));
+            inner.looking.insert(id.clone());
             inner.mark_seen();
         });
     }
@@ -318,6 +351,13 @@ impl Client {
     /// Sets whether the page is shown, marking the sessions on it seen when it comes back.
     pub fn set_visible(&self, visible: bool) {
         self.update_inner(|inner| {
+            if visible && !inner.visible {
+                let open = inner.replica.open_docs().filter_map(|doc| match doc {
+                    DocId::Session(id) => Some(id.clone()),
+                    _ => None,
+                });
+                inner.looking = open.collect();
+            }
             inner.visible = visible;
             inner.mark_seen();
         });
@@ -330,6 +370,8 @@ impl Client {
             let doc = DocId::Session(id.clone());
             inner.replica.close(&doc);
             inner.stored.remove(&doc);
+            inner.first_new.remove(id);
+            inner.looking.remove(id);
         });
     }
 

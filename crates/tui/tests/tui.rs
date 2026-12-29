@@ -275,6 +275,8 @@ async fn marks_sessions_streaming_and_with_new_messages() {
         })
         .await;
     assert_eq!(seen, 1);
+    // Marked where the messages it hadn't seen start, until it's left.
+    insta::assert_snapshot!("opened_unseen", harness.screen());
     harness.key(KeyCode::Esc).await;
     insta::assert_snapshot!("listed_seen", harness.screen());
     shutdown.cancel();
