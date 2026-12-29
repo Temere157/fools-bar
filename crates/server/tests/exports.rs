@@ -192,8 +192,9 @@ async fn keeps_an_export_as_it_was_and_serves_it_as_a_patch() {
         details["commits"],
         json!([{ "id": tip, "subject": "second" }])
     );
+    // Where it's served isn't recorded, so the server's paths can move.
+    assert_eq!(details.get("patch"), None);
     let path = format!("api/sessions/{session}/exports/{id}.patch");
-    assert_eq!(details["patch"], path.as_str());
 
     // The session records it for clients.
     let exports = client.session(&session).exports;

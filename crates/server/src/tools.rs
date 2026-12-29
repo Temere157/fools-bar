@@ -890,7 +890,6 @@ impl Tool for ExportTool {
                 .and_then(|doc| doc.change(|tx| schema::add_export(tx, &record)))
                 .map_err(|e| format!("couldn't record the export: {e:#}"))?;
             let details = Export {
-                patch: record.patch_path(cx.session),
                 id,
                 session: cx.session.as_str().to_owned(),
                 repository: repository.name.clone(),
@@ -908,7 +907,7 @@ impl Tool for ExportTool {
     fn for_model(&self, details: &Json) -> Option<String> {
         let details: Export = serde_json::from_value(details.clone()).ok()?;
         Some(format!(
-            "Exported {} commit(s) of {}, branch {}, after {}, as export {} of session {}:\n{}\n\nThe user can read it as a patch at /{}. An agent in another session working on the same repository can bring these commits in with the import tool, given session {} and export {}.",
+            "Exported {} commit(s) of {}, branch {}, after {}, as export {} of session {}:\n{}\n\nThe user can read it as a patch. An agent in another session working on the same repository can bring these commits in with the import tool, given session {} and export {}.",
             details.commits.len(),
             details.repository,
             details.branch,
@@ -916,7 +915,6 @@ impl Tool for ExportTool {
             details.id,
             details.session,
             commit_list(&details.commits),
-            details.patch,
             details.session,
             details.id,
         ))
@@ -983,7 +981,6 @@ impl Tool for ImportTool {
                 .await
                 .map_err(|e| format!("{e:#}"))?;
             let details = Import {
-                patch: export.patch_path(&from),
                 session: from.as_str().to_owned(),
                 title,
                 export: export.id,
