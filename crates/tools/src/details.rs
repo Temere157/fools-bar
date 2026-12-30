@@ -161,6 +161,85 @@ pub struct Commit {
     pub subject: String,
 }
 
+/// What `fetch` read of a URL: what was fetched, and the part of it read.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Fetch {
+    /// The URL asked for.
+    pub url: String,
+    /// Where it was fetched from, after redirects.
+    #[serde(default)]
+    pub final_url: String,
+    #[serde(default)]
+    pub status: u16,
+    /// The `Content-Type` it was served with, or empty if it had none.
+    #[serde(default)]
+    pub content_type: String,
+    /// The size of the body, as fetched.
+    #[serde(default)]
+    pub bytes: u64,
+    /// When it was fetched, in milliseconds since the Unix epoch.
+    #[serde(default)]
+    pub fetched_at: i64,
+    /// Whether it came from the cache rather than being fetched for this call.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cached: bool,
+    /// The id of the download in the server's cache.
+    #[serde(default)]
+    pub download: String,
+    /// What it was read as: `markdown` for HTML converted, `json`, `text`, or `binary` if it isn't text and so wasn't shown.
+    #[serde(default)]
+    pub form: String,
+    /// The page's title, if it's HTML with one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// How many lines the whole text has.
+    #[serde(default)]
+    pub lines: u64,
+    /// The first line read, counting from 1, or 0 if none were.
+    #[serde(default)]
+    pub first: u64,
+    /// The last line read, or 0 if none were.
+    #[serde(default)]
+    pub last: u64,
+    /// The pattern searched for, if the text was searched rather than read in order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pattern: Option<String>,
+    /// How many lines matched the pattern, of which those shown may be fewer.
+    #[serde(default)]
+    pub matches: u64,
+    /// What was read: the lines from `first` to `last`, or the matching lines with those around them, each numbered, groups apart separated by `--`.
+    #[serde(default)]
+    pub text: String,
+}
+
+/// What `download` wrote to the sandbox.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Download {
+    /// The URL asked for.
+    pub url: String,
+    /// Where it was fetched from, after redirects.
+    #[serde(default)]
+    pub final_url: String,
+    #[serde(default)]
+    pub status: u16,
+    #[serde(default)]
+    pub content_type: String,
+    #[serde(default)]
+    pub bytes: u64,
+    /// When it was fetched, in milliseconds since the Unix epoch.
+    #[serde(default)]
+    pub fetched_at: i64,
+    /// Whether it came from the cache rather than being fetched for this call.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cached: bool,
+    /// The id of the download in the server's cache.
+    #[serde(default)]
+    pub download: String,
+    /// The absolute path in the sandbox it was written to.
+    #[serde(default)]
+    pub path: String,
+}
+
 /// The details of a call that failed before or instead of its tool saying anything of its own.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Failure {
@@ -202,6 +281,16 @@ impl Shell {
             (None, Some(signal)) => Some(format!("killed by signal {signal}")),
             (None, None) => Some("ended without an exit status".to_owned()),
         }
+    }
+}
+
+/// A number of bytes, as a person reads it.
+pub fn size(bytes: u64) -> String {
+    const KIB: u64 = 1024;
+    match bytes {
+        b if b < KIB => format!("{b} B"),
+        b if b < KIB * KIB => format!("{:.1} KiB", b as f64 / KIB as f64),
+        b => format!("{:.1} MiB", b as f64 / (KIB * KIB) as f64),
     }
 }
 

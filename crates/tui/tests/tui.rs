@@ -52,6 +52,7 @@ fn start_server_with_agents(
         ),
         agents_dir: agents,
         sandbox: SandboxConfig::from_env(),
+        fetch: Default::default(),
         clock: Box::new(FixedClock),
     };
     tokio::spawn(fools_bar_server::run(

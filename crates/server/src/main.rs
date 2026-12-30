@@ -90,6 +90,7 @@ async fn run() -> anyhow::Result<()> {
         .check()
         .context("in the configuration's [commits]")?;
     let commits = config_file.commits.clone();
+    let fetch = config_file.fetch.clone();
     let providers = providers(config_file)?;
     let agents_dir = agents_dir(&args);
     let listeners = listeners()?;
@@ -127,6 +128,7 @@ async fn run() -> anyhow::Result<()> {
         providers,
         agents_dir,
         sandbox,
+        fetch,
         clock: Box::new(SystemClock),
     };
     fools_bar_server::run(config, listeners, shutdown).await

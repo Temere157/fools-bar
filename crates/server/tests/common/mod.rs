@@ -88,6 +88,7 @@ impl TestServer {
             providers,
             agents_dir: agents,
             sandbox,
+            fetch: Default::default(),
             clock: Box::new(FixedClock),
         };
         let task = tokio::spawn(fools_bar_server::run(

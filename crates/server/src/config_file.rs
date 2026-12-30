@@ -24,6 +24,15 @@
 //! name = "{agent}"
 //! email = "{agent}@{session}.fools-bar.invalid"
 //! trailers = ["Fools-Bar-Session: {session}"]
+//!
+//! # How agents' fetches from the web are limited.
+//! [fetch]
+//! # How old, in seconds, a cached download can be before it's fetched again.
+//! max_age_secs = 86400
+//! # The largest body fetched, in bytes.
+//! max_bytes = 67108864
+//! timeout_secs = 60
+//! user_agent = "fools-bar"
 //! ```
 //!
 //! Without a file the server runs just the echo provider, as `echo`, and its default is that provider's `echo` model.
@@ -32,7 +41,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use fools_bar_server::Commits;
+use fools_bar_server::{Commits, FetchConfig};
 use serde::Deserialize;
 
 #[derive(Debug, Deserialize)]
@@ -45,6 +54,9 @@ pub struct ConfigFile {
     /// Who agents' commits are by, and the trailers they end with; each has a default.
     #[serde(default)]
     pub commits: Commits,
+    /// How agents' fetches from the web are limited; each has a default.
+    #[serde(default)]
+    pub fetch: FetchConfig,
 }
 
 impl Default for ConfigFile {
@@ -60,6 +72,7 @@ impl Default for ConfigFile {
             )]
             .into(),
             commits: Commits::default(),
+            fetch: FetchConfig::default(),
         }
     }
 }

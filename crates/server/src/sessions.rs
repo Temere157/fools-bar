@@ -34,6 +34,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::Config;
 use crate::agents::{self, Template, Templates};
+use crate::fetch::Fetches;
 use crate::provider::{Part, Piece, Provider, Resume, Slot, Slots, ToolSpec, Turn, Unframe};
 use crate::repositories::{self, Repositories};
 use crate::sandbox::Sandboxes;
@@ -48,6 +49,7 @@ pub async fn supervise(
     templates: Arc<Templates>,
     sandboxes: Arc<Sandboxes>,
     repositories: Arc<Repositories>,
+    fetches: Arc<Fetches>,
     config: Arc<Config>,
     shutdown: CancellationToken,
 ) {
@@ -122,6 +124,7 @@ pub async fn supervise(
                 templates: templates.clone(),
                 sandboxes: sandboxes.clone(),
                 repositories: repositories.clone(),
+                fetches: fetches.clone(),
                 config: config.clone(),
                 shutdown: cancel.clone(),
             };
@@ -188,6 +191,7 @@ struct SessionTask {
     templates: Arc<Templates>,
     sandboxes: Arc<Sandboxes>,
     repositories: Arc<Repositories>,
+    fetches: Arc<Fetches>,
     config: Arc<Config>,
     shutdown: CancellationToken,
 }
@@ -875,6 +879,7 @@ impl SessionTask {
                         store: &self.store,
                         sandboxes: &self.sandboxes,
                         repositories: &self.repositories,
+                        fetches: &self.fetches,
                         session: &self.id,
                         agent: &agent.author,
                         call: &call.id,

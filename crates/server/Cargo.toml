@@ -16,11 +16,16 @@ anyhow = "1"
 automerge = "0.12"
 axum = { version = "0.8", features = ["ws"] }
 clap = { version = "4", features = ["derive", "env"] }
+dom_smoothie = "0.20"
 fools-bar-openai = { path = "../openai" }
 fools-bar-protocol = { path = "../protocol" }
 fools-bar-tools = { path = "../tools" }
 futures = "0.3"
+htmd = "0.8"
 listenfd = "1"
+percent-encoding = "2"
+regex = "1"
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 serde = { version = "1", features = ["derive"] }
 serde-saphyr = "3"
 serde_json = "1"
