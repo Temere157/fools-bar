@@ -264,7 +264,8 @@ pub fn system_prompt(id: &str, template: &Template) -> String {
         format!(
             "{preamble}\n\n\
             Your replies stay in this session, so an agent in another session doesn't see them. \
-            To answer one, send your answer to its session with send_message."
+            To answer one, send your answer to its session with send_message. \
+            An answer to a message you send arrives here as a new message, which starts a new reply of yours, so don't wait for it, such as by sleeping or polling with a command: once you've nothing else to do, end your reply."
         )
     } else {
         preamble

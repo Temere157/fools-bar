@@ -41,6 +41,8 @@ Sending to a session will therefore keep working without the sender needing to k
 Addressing one agent is for when the sender does know, such as when answering the agent that asked.
 If that agent wants the sender to see its answer, it sends a message back, which wakes the sender in turn.
 Its reply in its own session stays there, something a model is unlikely to expect, so the agent is reminded wherever it would act on such a message: the preamble of an agent with `send_message` says so, the tool's description explains how to answer, and every message from another session is handed over followed by a server notice naming the session and agent to answer with the tool.
+An agent that has sent a message may also not expect the answer to wake it, and wait for it instead, such as by sleeping in `shell`, which holds a [slot](sessions.md#sharing-a-providers-slots) the answer may need.
+So the same preamble and the descriptions of `send_message` and `create_session` tell it that the answer starts a new reply, and to end its reply rather than wait once it has nothing else to do.
 The notice is rendered when the conversation is handed over, not stored, just as the tags are not, so it is the same on every request and changes everywhere at once if its wording changes.
 
 This keeps every exchange in the documents.

@@ -463,7 +463,7 @@ impl Tool for SendMessageTool {
         "Sends a message to another session, from you, which its agents see as from your session and you. \
         It's for the whole session unless you name one of its agents. \
         This is how to answer a message from an agent in another session: what you write in your own session doesn't reach it. \
-        An answer comes back to you as a new message from that session, not as this tool's result."
+        An answer comes back to you as a new message from that session, not as this tool's result, and starts a new reply of yours, so there's no need to wait for it: once you've nothing else to do, end your reply."
     }
 
     fn parameters(&self) -> Json {
@@ -590,7 +590,7 @@ impl Tool for CreateSessionTool {
     fn description(&self) -> &'static str {
         "Starts a new session, with its own agent and sandbox, to hand it a task, and returns its id. \
         Your message is its first, from you, so its agent knows who to answer; it can see none of your session, so the message should say everything the task needs. \
-        If its agent has the send_message tool, it can answer with a message back to you, which arrives here as a new message, so don't wait for an answer in this call; otherwise, read its session with read_session to see how it went. \
+        If its agent has the send_message tool, it can answer with a message back to you, which arrives here as a new message and starts a new reply of yours, so don't wait for an answer, in this call or by sleeping; otherwise, read its session with read_session to see how it went. \
         Repositories given are cloned into its sandbox before its first command. \
         `inherit_repositories` gives it every repository of this session too, from the same URL and branch, under the same names, leaving out any that couldn't be cloned."
     }

@@ -417,7 +417,7 @@ impl SessionTask {
         if doc.read(schema::unhandled_stop) {
             return Ok(Holding::Again);
         }
-        let acquire = slots.acquire(requeued);
+        let acquire = slots.acquire(&self.id, requeued);
         tokio::pin!(acquire);
         // Shown as queued only if it has to wait, which polling once tells.
         if let std::task::Poll::Ready(held) = futures::poll!(acquire.as_mut()) {
@@ -433,6 +433,12 @@ impl SessionTask {
             "session {}: waiting for a slot of provider {provider}",
             self.id
         );
+        // Kept up to date while it waits, as messages from other sessions can arrive meanwhile.
+        let owed = |doc: &Entry| {
+            let session = doc.read(Session::read).ok();
+            session.map_or_else(Vec::new, |s| answering(&s, &agent.author))
+        };
+        let mut _owing = slots.owe(owed(doc));
         loop {
             tokio::select! {
                 () = self.shutdown.cancelled() => return Ok(Holding::Shutdown),
@@ -444,6 +450,7 @@ impl SessionTask {
                     if result.is_err() || doc.read(schema::unhandled_stop) {
                         return Ok(Holding::Again);
                     }
+                    _owing = slots.owe(owed(doc));
                 }
             }
         }
@@ -642,7 +649,7 @@ impl SessionTask {
 
     /// Runs the calls of `reply` that haven't finished, in the order they were made, recording each result.
     ///
-    /// The session keeps its `slot` while they run, for the reply after them, unless a tool runs past the time it's been held long enough that another session waiting should have it.
+    /// The session keeps its `slot` while they run, for the reply after them, unless a tool runs past the time it's been held long enough that another session waiting should have it, or runs a while when a session waiting is to answer this one, as the tool may be waiting for that answer.
     async fn run_calls(
         &self,
         doc: &Entry,
@@ -708,11 +715,14 @@ impl SessionTask {
                     // Dropping the tool's future stops it, killing any command it runs.
                     let run = tool.run(cx, arguments);
                     tokio::pin!(run);
+                    let running = tokio::time::Instant::now();
                     loop {
                         tokio::select! {
-                            () = self.shutdown.cancelled() => return Ok(Ended::Shutdown),
+                            // A tool that's done gives its result rather than the slot.
+                            biased;
                             outcome = &mut run => break outcome,
-                            () = until_wanted(slot) => {
+                            () = self.shutdown.cancelled() => return Ok(Ended::Shutdown),
+                            () = until_wanted(slot, running) => {
                                 tracing::info!(
                                     "session {}: giving up its slot to a session waiting while call {} runs",
                                     self.id,
@@ -856,10 +866,10 @@ impl SessionTask {
     }
 }
 
-/// Waits until `slot` is [wanted](Slot::wanted), or forever if the session holds none.
-async fn until_wanted(slot: &Option<Held<'_>>) {
+/// Waits until the session should give `slot` up while a tool that started `running` runs, as [`Slot::until_wanted`] decides, or forever if the session holds none.
+async fn until_wanted(slot: &Option<Held<'_>>, running: tokio::time::Instant) {
     match slot {
-        Some(held) => held.slot.until_wanted().await,
+        Some(held) => held.slot.until_wanted(running).await,
         None => std::future::pending().await,
     }
 }
@@ -948,6 +958,26 @@ const LIMIT: usize = 10;
 
 /// The part of the server that posts the notice saying a session has stopped at the [`LIMIT`].
 const LIMIT_SOURCE: &str = crate::provider::MESSAGING;
+
+/// The other sessions whose messages `agent` is to answer: those it can see from their agents since its last reply.
+fn answering(session: &Session, agent: &Author) -> Vec<SessionId> {
+    let start = session
+        .messages
+        .iter()
+        // Its tools' results are written as its own, but aren't replies.
+        .rposition(|m| {
+            &m.author == agent && m.status == MessageStatus::Complete && m.result.is_none()
+        })
+        .map_or(0, |at| at + 1);
+    let mut sessions: Vec<SessionId> = session.messages[start..]
+        .iter()
+        .filter(|m| m.visible_to(agent))
+        .filter_map(|m| m.author.session().map(|(session, _)| session))
+        .collect();
+    sessions.sort();
+    sessions.dedup();
+    sessions
+}
 
 /// The messages since the user last wrote in the session, or all of them if the user never has.
 fn since_user(session: &Session) -> &[Message] {
