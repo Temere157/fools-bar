@@ -111,6 +111,8 @@ struct Agent<'a> {
     provider: &'a dyn Provider,
     /// The slots its provider's replies take turns in, if it has few.
     slots: Option<&'a Slots>,
+    /// How many tokens its model's context holds, if its provider says.
+    context: Option<u64>,
 }
 
 /// A slot the session holds, of the provider named.
@@ -374,6 +376,7 @@ impl SessionTask {
             .collect();
         Ok(Agent {
             slots: providers.slots(&template.model.provider),
+            context: providers.context(&template.model.provider),
             author: instance.author(),
             system: agents::system_prompt(&instance.id, &template),
             tools,
@@ -486,8 +489,13 @@ impl SessionTask {
     ) -> anyhow::Result<Ended> {
         let template = &agent.template;
         let model = &template.model;
+        let context = schema::Context {
+            window: agent.context,
+            chars: crate::provider::measure(&agent.system, &agent.tools, conversation, prefill),
+        };
         doc.change(|tx| {
-            schema::start_metadata(tx, reply, &template.name, &model.provider, &model.model)
+            schema::start_metadata(tx, reply, &template.name, &model.provider, &model.model);
+            schema::record_context(tx, reply, &context)
         })?;
         let mut pieces = agent.provider.generate(
             &model.model,

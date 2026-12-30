@@ -40,8 +40,9 @@ async fn replies_by_echoing() {
         ]
     );
     // The echo provider counts words as tokens, and takes a second before the first and for each one.
+    let metadata = client.session(&session).messages[1].metadata.clone();
     assert_eq!(
-        client.session(&session).messages[1].metadata,
+        metadata,
         Metadata {
             provider: Some("default".to_owned()),
             model: Some("test".to_owned()),
@@ -55,6 +56,8 @@ async fn replies_by_echoing() {
                 generation_ms: Some(3000.0),
                 ..Report::default()
             },
+            // What the prompt is made of is checked against a model's server, which is handed the same.
+            context: metadata.context.clone(),
             ..Metadata::default()
         }
     );

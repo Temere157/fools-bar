@@ -12,6 +12,8 @@
 //! url = "http://127.0.0.1:8080/v1"
 //! # As many as llama-server's `--parallel`, so each session keeps its prompt cached in a slot of its own while it runs.
 //! slots = 1
+//! # How many tokens each slot's context holds, so clients can show how much of it replies fill.
+//! context = 32768
 //!
 //! [providers.echo]
 //! kind = "echo"
@@ -102,6 +104,8 @@ pub struct EchoConfig {
     pub slots: Option<usize>,
     /// How long, in seconds, a running session keeps its slot while another waits for one, before giving it up at the next chance, between replies or while a tool runs; 300 if left out.
     pub share_after_secs: Option<u64>,
+    /// How many tokens it pretends its models' context holds, so clients can be tried showing how much of it replies fill.
+    pub context: Option<u64>,
 }
 
 impl Default for EchoConfig {
@@ -114,6 +118,7 @@ impl Default for EchoConfig {
             reasons: false,
             slots: None,
             share_after_secs: None,
+            context: None,
         }
     }
 }
@@ -141,6 +146,10 @@ pub struct OpenAiConfig {
     pub slots: Option<usize>,
     /// How long, in seconds, a running session keeps its slot while another waits for one, before giving it up at the next chance, between replies or while a tool runs; 300 if left out.
     pub share_after_secs: Option<u64>,
+    /// How many tokens its models' context holds, so clients can show how much of it each reply fills.
+    ///
+    /// For `llama-server`, the context each of its slots gets, which its `/slots` endpoint gives as `n_ctx`.
+    pub context: Option<u64>,
 }
 
 fn default_url() -> String {

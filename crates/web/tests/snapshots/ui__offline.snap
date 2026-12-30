@@ -65,6 +65,27 @@ expression: "render(&owner, move ||\n{\n    view!\n    {\n        <App/><Session
 <!>
 </ul>
 <!>
+<h3>Context</h3>
+<div title="Each kind's share of the prompt is estimated from its characters" class="context">
+<!>
+<div class="total">2 tokens</div>
+<div aria-hidden="true" class="bar">
+<span title="Instructions: 2 · 100%" class="segment instructions" style="width:100.000%;">
+</span>
+<!>
+</div>
+<ul class="kinds">
+<li>
+<span aria-hidden="true" class="swatch instructions">
+</span>
+<span class="kind">Instructions</span>
+<span class="count">2</span>
+<span class="share">100%</span>
+</li>
+<!>
+</ul>
+</div>
+<!>
 <!>
 </aside>
 <ol class="messages">
@@ -97,6 +118,7 @@ expression: "render(&owner, move ||\n{\n    view!\n    {\n        <App/><Session
 <div title="Model: default / echo
 Prompt tokens: 2
 Generated tokens: 2
+Context: 4 tokens
 Prompt time: 1.00 s
 Generation time: 2.00 s
 Speed: 1.0 tokens/s

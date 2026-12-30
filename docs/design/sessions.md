@@ -196,7 +196,20 @@ A report only comes with a finished reply, so one cut off and continued in place
 Each attempt at generating a reply starts its metadata afresh, so a report never mixes attempts, and a reply the server started over keeps the model it was cut off from.
 The echo provider reports too, counting words as tokens, so clients can be tried with metadata.
 
-Clients show a short line under each finished reply: its model, how many tokens it generated and how fast, and why it stopped if not because it was done.
+Clients show a short line under each finished reply: its model, how many tokens it generated and how fast, how much of the model's context it filled, and why it stopped if not because it was done.
+
+## Context usage
+
+A model's context is the most a conversation can grow to before the model can't be handed it, so the user can see how full each agent's context is and what fills it.
+The server records, with each reply, what the prompt it was generated from was made of: the agent's instructions, the tools it's offered, the user's messages, other agents', the server's notices, the agent's own replies and tool calls, and the results of its calls.
+Providers count only the prompt as a whole, so the server measures each kind in characters, on the text as it's handed over, tags and all, and clients share the prompt's tokens out between them by those.
+That makes each kind's count an estimate, though together they add up to the prompt's count, while the total, the prompt with the reply, is as the provider reported it.
+Characters were chosen over asking the model's server to count each kind, which llama.cpp can do, as that's a request per kind for every reply, and other APIs have no way to.
+How many tokens a model's context holds is set on its provider in the configuration, as APIs don't say, and is recorded with the reply so it reads the same if the configuration changes.
+Without it, clients show how many tokens were used but not what share of the whole that is.
+
+The web UI's sidebar shows the prompt of the latest finished reply of each agent: how much of the context it filled, a bar split by kind, spanning the whole context where its size is known, and the kinds under it with their counts and shares in columns that line up.
+The reply's own tokens are left out, as the line under it already gives them.
 
 ## Session ids
 

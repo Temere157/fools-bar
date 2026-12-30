@@ -348,6 +348,7 @@ async fn reminds_the_model_how_to_answer_another_session() {
         provider: Box::new(OpenAi::new(&llama.url, None, true).unwrap()),
         models: None,
         slots: None,
+        context: None,
     };
     let default = ModelRef {
         provider: "llama".to_owned(),

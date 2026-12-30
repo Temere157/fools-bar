@@ -34,6 +34,7 @@ expression: "harness.render(move ||\n{\n    view!\n    { <SessionView id=view_id
 </ul>
 <!>
 <!>
+<!>
 </aside>
 <ol class="messages">
 <li class="message  assistant">

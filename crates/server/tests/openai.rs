@@ -6,7 +6,8 @@ use common::llama::{COMPLETION_ID, FINGERPRINT, FakeLlama, Step};
 use common::{Client, TestServer};
 use fools_bar_protocol::DocId;
 use fools_bar_protocol::schema::{
-    Author, Index, MessageStatus, Metadata, Report, Role, SessionStatus,
+    Author, Context, ContextKind, ContextUsage, Index, MessageStatus, Metadata, Report, Role,
+    SessionStatus,
 };
 use fools_bar_server::{ModelRef, OpenAi, ProviderEntry, Providers};
 use serde_json::{Value, json};
@@ -50,6 +51,7 @@ async fn streams_a_reply() {
                 provider: Box::new(provider),
                 models: Some(vec!["gemma".to_owned(), "qwen".to_owned()]),
                 slots: None,
+                context: Some(32_768),
             },
         )],
         ModelRef {
@@ -82,6 +84,7 @@ async fn streams_a_reply() {
     let mut body = requests[0].body.clone();
     let system = body["messages"].as_array_mut().unwrap().remove(0);
     assert_eq!(system["role"], "system");
+    let system_chars = system["content"].as_str().unwrap().chars().count() as u64;
     assert_eq!(
         body,
         json!({
@@ -109,9 +112,31 @@ async fn streams_a_reply() {
                 template: Some("default".to_owned()),
                 finished: Some(1_700_000_000_000),
                 report: fake_report(3),
+                // The context is measured on the text as it's handed over, the user's message in its tag.
+                context: Context {
+                    window: Some(32_768),
+                    chars: vec![
+                        (ContextKind::Instructions, system_chars),
+                        (ContextKind::User, 63),
+                    ],
+                },
                 ..Metadata::default()
             }
         ]
+    );
+    // The prompt's 7 tokens are shared out by characters, the system prompt being far the longer.
+    assert_eq!(
+        metadata[1].context_usage(),
+        Some(ContextUsage {
+            used: 10,
+            window: Some(32_768),
+            kinds: vec![(ContextKind::Instructions, 7), (ContextKind::User, 0)],
+            reply: 3,
+        })
+    );
+    assert_eq!(
+        metadata[1].summary(),
+        "qwen · 3 tokens · 12.0 tok/s · 10/32.8k context"
     );
 }
 

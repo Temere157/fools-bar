@@ -33,6 +33,7 @@ fn one_slot_of(echo: Echo, share_after: Duration) -> Providers {
         provider: Box::new(echo),
         models: Some(vec!["test".to_owned()]),
         slots: Some(Slots::new(1, share_after)),
+        context: None,
     };
     let default = ModelRef {
         provider: "default".to_owned(),

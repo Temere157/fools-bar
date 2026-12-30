@@ -25,6 +25,36 @@ expression: "harness.render(move || view! { <SessionView id=view_id/> }.into_any
 <!>
 </ul>
 <!>
+<h3>Context</h3>
+<div title="Each kind's share of the prompt is estimated from its characters" class="context">
+<!>
+<div class="total">16 tokens</div>
+<div aria-hidden="true" class="bar">
+<span title="Instructions: 13 · 81%" class="segment instructions" style="width:81.250%;">
+</span>
+<span title="User: 3 · 19%" class="segment user" style="width:18.750%;">
+</span>
+<!>
+</div>
+<ul class="kinds">
+<li>
+<span aria-hidden="true" class="swatch instructions">
+</span>
+<span class="kind">Instructions</span>
+<span class="count">13</span>
+<span class="share">81%</span>
+</li>
+<li>
+<span aria-hidden="true" class="swatch user">
+</span>
+<span class="kind">User</span>
+<span class="count">3</span>
+<span class="share">19%</span>
+</li>
+<!>
+</ul>
+</div>
+<!>
 <!>
 </aside>
 <ol class="messages">
@@ -79,6 +109,7 @@ fn main() {}
 <div title="Model: default / echo
 Prompt tokens: 16
 Generated tokens: 10
+Context: 26 tokens
 Prompt time: 1.00 s
 Generation time: 10.00 s
 Speed: 1.0 tokens/s

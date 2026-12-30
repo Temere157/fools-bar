@@ -25,6 +25,63 @@ expression: "harness.render(move || view! { <SessionView id=view_id/> }.into_any
 <!>
 </ul>
 <!>
+<h3>Context</h3>
+<div title="Each kind's share of the prompt is estimated from its characters" class="context">
+<!>
+<div class="total">28 tokens</div>
+<div aria-hidden="true" class="bar">
+<span title="Instructions: 15 · 54%" class="segment instructions" style="width:53.571%;">
+</span>
+<span title="Tools: 9 · 32%" class="segment tools" style="width:32.143%;">
+</span>
+<span title="User: 2 · 7%" class="segment user" style="width:7.143%;">
+</span>
+<span title="Tool calls: 1 · 4%" class="segment calls" style="width:3.571%;">
+</span>
+<span title="Tool results: 1 · 4%" class="segment results" style="width:3.571%;">
+</span>
+<!>
+</div>
+<ul class="kinds">
+<li>
+<span aria-hidden="true" class="swatch instructions">
+</span>
+<span class="kind">Instructions</span>
+<span class="count">15</span>
+<span class="share">54%</span>
+</li>
+<li>
+<span aria-hidden="true" class="swatch tools">
+</span>
+<span class="kind">Tools</span>
+<span class="count">9</span>
+<span class="share">32%</span>
+</li>
+<li>
+<span aria-hidden="true" class="swatch user">
+</span>
+<span class="kind">User</span>
+<span class="count">2</span>
+<span class="share">7%</span>
+</li>
+<li>
+<span aria-hidden="true" class="swatch calls">
+</span>
+<span class="kind">Tool calls</span>
+<span class="count">1</span>
+<span class="share">4%</span>
+</li>
+<li>
+<span aria-hidden="true" class="swatch results">
+</span>
+<span class="kind">Tool results</span>
+<span class="count">1</span>
+<span class="share">4%</span>
+</li>
+<!>
+</ul>
+</div>
+<!>
 <!>
 </aside>
 <ol class="messages">
@@ -94,6 +151,7 @@ Finish reason: tool_calls" class="meta">echo</div>
 <div title="Model: default / echo
 Prompt tokens: 28
 Generated tokens: 17
+Context: 45 tokens
 Prompt time: 1.00 s
 Generation time: 17.00 s
 Speed: 1.0 tokens/s
