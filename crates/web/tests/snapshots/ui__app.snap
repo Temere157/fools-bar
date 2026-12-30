@@ -6,6 +6,8 @@ expression: "harness.render(|| view! { <App/> }.into_any())"
 <aside>
 <nav>
 <h2>Sessions</h2>
+<div class="session-list">
+<img class="logo" src="logo.svg" alt="fools-bar">
 <ul class="sessions">
 <li class="">
 <a href="sessions/1Ajszg3RAw2" title="Open session 1Ajszg3RAw2">
@@ -15,6 +17,7 @@ expression: "harness.render(|| view! { <App/> }.into_any())"
 </li>
 <!>
 </ul>
+</div>
 <form class="new-session">
 <input type="text" placeholder="New session title">
 <select title="Agent">
@@ -24,7 +27,6 @@ expression: "harness.render(|| view! { <App/> }.into_any())"
 <button type="submit">Start</button>
 </form>
 </nav>
-<img class="logo" src="logo.svg" alt="fools-bar">
 </aside>
 <main>
 <p class="placeholder">Pick a session or start one.</p>
