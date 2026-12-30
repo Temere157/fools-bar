@@ -1027,6 +1027,11 @@ fn context_view(label: Option<String>, usage: ContextUsage) -> impl IntoView {
         ),
         None => format!("{} tokens", short_count(prompt)),
     };
+    let title = if usage.exact {
+        "Each kind's share of the prompt was counted by the model's tokenizer"
+    } else {
+        "Each kind's share of the prompt is estimated from its characters"
+    };
     let parts: Vec<(&'static str, &'static str, u64)> = usage
         .kinds
         .iter()
@@ -1055,7 +1060,7 @@ fn context_view(label: Option<String>, usage: ContextUsage) -> impl IntoView {
         })
         .collect_view();
     view! {
-        <div class="context" title="Each kind's share of the prompt is estimated from its characters">
+        <div class="context" title=title>
             {label.map(|label| view! { <div class="agent">{label}</div> })}
             <div class="total">{total}</div>
             <div class="bar" aria-hidden="true">{segments}</div>

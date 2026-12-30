@@ -55,7 +55,12 @@ struct Shared {
     models: Vec<String>,
     script: Mutex<VecDeque<Step>>,
     requests: Mutex<Vec<Request>>,
+    /// The paths of requests to the server's own endpoints, oldest first.
+    native: Mutex<Vec<String>>,
 }
+
+/// The context size the fake says each slot has.
+pub const N_CTX: u64 = 4096;
 
 pub struct FakeLlama {
     /// The base URL to give the provider.
@@ -77,19 +82,122 @@ impl FakeLlama {
             models: models.iter().map(|m| (*m).to_owned()).collect(),
             script: Mutex::new(script.into_iter().collect()),
             requests: Mutex::default(),
+            native: Mutex::default(),
         });
         let router = Router::new()
             .route("/v1/models", get(list_models))
             .route("/v1/chat/completions", post(completions))
+            .route("/props", get(props))
+            .route("/apply-template", post(apply_template))
+            .route("/tokenize", post(tokenize))
+            // As llama-swap passes them on to the server running the model.
+            .route("/upstream/{model}/props", get(props))
+            .route("/upstream/{model}/apply-template", post(apply_template))
+            .route("/upstream/{model}/tokenize", post(tokenize))
             .with_state(shared.clone());
         tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         Self { url, shared }
+    }
+
+    /// The paths of the requests to the server's own endpoints so far, oldest first.
+    pub fn native_requests(&self) -> Vec<String> {
+        self.shared.native.lock().unwrap().clone()
     }
 
     /// The requests received so far, oldest first.
     pub fn requests(&self) -> Vec<Request> {
         self.shared.requests.lock().unwrap().clone()
     }
+}
+
+async fn props(State(shared): State<Arc<Shared>>, uri: axum::http::Uri) -> Response {
+    shared.native.lock().unwrap().push(uri.path().to_owned());
+    axum::Json(json!({ "default_generation_settings": { "n_ctx": N_CTX } })).into_response()
+}
+
+/// Lays a conversation out as a made-up chat template would: each message between its role's special token and `<|end|>`, the tools after the system prompt, and the assistant's token at the end to prompt a reply unless the conversation ends with the assistant's message.
+pub fn template(request: &Value) -> String {
+    let mut prompt = String::new();
+    for message in request["messages"].as_array().unwrap() {
+        let role = message["role"].as_str().unwrap();
+        prompt.push_str(&format!(
+            "<|{role}|>\n{}",
+            message["content"].as_str().unwrap()
+        ));
+        for call in message["tool_calls"].as_array().into_iter().flatten() {
+            // Like llama.cpp's templates, the arguments are parsed and written out again, with spaces after separators.
+            let arguments: Value =
+                serde_json::from_str(call["function"]["arguments"].as_str().unwrap()).unwrap();
+            let arguments = arguments
+                .to_string()
+                .replace("\":", "\": ")
+                .replace(",\"", ", \"");
+            prompt.push_str(&format!(
+                "\n<|call|>{} {arguments}",
+                call["function"]["name"].as_str().unwrap()
+            ));
+        }
+        prompt.push_str("<|end|>\n");
+        if role == "system"
+            && let Some(tools) = request["tools"].as_array()
+        {
+            prompt.push_str(&format!(
+                "<|tools|>\n{}<|end|>\n",
+                Value::from(tools.clone())
+            ));
+        }
+    }
+    let last = request["messages"].as_array().unwrap().last().unwrap();
+    if last["role"] != "assistant" {
+        prompt.push_str("<|assistant|>\n");
+    }
+    prompt
+}
+
+/// Splits text as the fake's tokenizer does: a special token such as `<|end|>`, a run of whitespace, or a run of anything else, is a token.
+pub fn tokens(text: &str) -> Vec<&str> {
+    let mut tokens = Vec::new();
+    let mut rest = text;
+    while let Some(first) = rest.chars().next() {
+        let len = if rest.starts_with("<|")
+            && let Some(end) = rest.find("|>")
+        {
+            end + 2
+        } else {
+            let space = first.is_whitespace();
+            let after = first.len_utf8();
+            rest[after..]
+                .find(|c: char| c.is_whitespace() != space || c == '<' && !space)
+                .map_or(rest.len(), |at| after + at)
+        };
+        tokens.push(&rest[..len]);
+        rest = &rest[len..];
+    }
+    tokens
+}
+
+async fn apply_template(
+    State(shared): State<Arc<Shared>>,
+    uri: axum::http::Uri,
+    axum::Json(request): axum::Json<Value>,
+) -> Response {
+    shared.native.lock().unwrap().push(uri.path().to_owned());
+    axum::Json(json!({ "prompt": template(&request) })).into_response()
+}
+
+async fn tokenize(
+    State(shared): State<Arc<Shared>>,
+    uri: axum::http::Uri,
+    axum::Json(request): axum::Json<Value>,
+) -> Response {
+    shared.native.lock().unwrap().push(uri.path().to_owned());
+    assert_eq!(request["with_pieces"], true);
+    let pieces: Vec<Value> = tokens(request["content"].as_str().unwrap())
+        .into_iter()
+        .enumerate()
+        .map(|(id, piece)| json!({ "id": id, "piece": piece }))
+        .collect();
+    axum::Json(json!({ "tokens": pieces })).into_response()
 }
 
 async fn list_models(State(shared): State<Arc<Shared>>) -> Response {

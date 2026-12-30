@@ -15,7 +15,7 @@ use futures::stream::BoxStream;
 
 pub use echo::{ECHO_REASONING, Echo};
 pub(crate) use framing::Unframe;
-pub use openai::OpenAi;
+pub use openai::{Native, OpenAi};
 pub(crate) use slots::Slot;
 pub use slots::Slots;
 
@@ -90,27 +90,47 @@ pub fn measure(
     prefill: &str,
 ) -> Vec<(ContextKind, u64)> {
     let mut chars = [0u64; ContextKind::ALL.len()];
-    let mut add = |kind: ContextKind, text: &str| {
-        let at = ContextKind::ALL
-            .iter()
-            .position(|k| *k == kind)
-            .expect("every kind is listed");
-        chars[at] += text.chars().count() as u64;
-    };
-    add(ContextKind::Instructions, system);
+    for (kind, text) in segments(system, tools, conversation, prefill) {
+        chars[kind_index(kind)] += text.chars().count() as u64;
+    }
+    ContextKind::ALL
+        .into_iter()
+        .zip(chars)
+        .filter(|(_, n)| *n > 0)
+        .collect()
+}
+
+/// Where `kind` is in [`ContextKind::ALL`].
+pub(crate) fn kind_index(kind: ContextKind) -> usize {
+    ContextKind::ALL
+        .iter()
+        .position(|k| *k == kind)
+        .expect("every kind is listed")
+}
+
+/// The pieces of text the prompt for a reply is made of, each with its kind, in the order they're handed over.
+///
+/// Each message's text is as the model is handed it, and a tool is given by its name, description and schema.
+pub(crate) fn segments(
+    system: &str,
+    tools: &[ToolSpec],
+    conversation: &[Turn],
+    prefill: &str,
+) -> Vec<(ContextKind, String)> {
+    let mut segments = vec![(ContextKind::Instructions, system.to_owned())];
     for tool in tools {
-        add(ContextKind::Tools, &tool.name);
-        add(ContextKind::Tools, &tool.description);
-        add(ContextKind::Tools, &tool.parameters.to_string());
+        segments.push((ContextKind::Tools, tool.name.clone()));
+        segments.push((ContextKind::Tools, tool.description.clone()));
+        segments.push((ContextKind::Tools, tool.parameters.to_string()));
     }
     for turn in conversation {
         if turn.result_of.is_some() {
-            add(ContextKind::Results, &turn.render());
+            segments.push((ContextKind::Results, turn.render()));
             continue;
         }
         for part in &turn.parts {
             match turn.role {
-                Role::Assistant => add(ContextKind::Replies, &part.text),
+                Role::Assistant => segments.push((ContextKind::Replies, part.text.clone())),
                 Role::User => {
                     let kind = match &part.author {
                         Author::User => ContextKind::User,
@@ -119,24 +139,30 @@ pub fn measure(
                         Author::System(source) if source == TOOLS_SOURCE => ContextKind::Results,
                         Author::System(_) => ContextKind::Server,
                     };
-                    add(kind, &part.wrapped());
+                    segments.push((kind, part.wrapped()));
                     if let Some(note) = part.note() {
-                        add(ContextKind::Server, &note);
+                        segments.push((ContextKind::Server, note));
                     }
                 }
             }
         }
         for call in &turn.calls {
-            add(ContextKind::Calls, &call.name);
-            add(ContextKind::Calls, &call.arguments);
+            segments.push((ContextKind::Calls, call.name.clone()));
+            segments.push((ContextKind::Calls, call.arguments.clone()));
         }
     }
-    add(ContextKind::Replies, prefill);
-    ContextKind::ALL
-        .into_iter()
-        .zip(chars)
-        .filter(|(_, n)| *n > 0)
-        .collect()
+    segments.push((ContextKind::Replies, prefill.to_owned()));
+    segments.retain(|(_, text)| !text.is_empty());
+    segments
+}
+
+/// What a provider counted of the prompt for a reply.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Counted {
+    /// How many tokens the model's context holds.
+    pub window: Option<u64>,
+    /// How many of the prompt's tokens were of each kind, or empty if it couldn't count them.
+    pub tokens: Vec<(ContextKind, u64)>,
 }
 
 /// The part of the server that speaks for messaging between sessions, such as in a [`Part`]'s note.
@@ -247,6 +273,20 @@ pub trait Provider: Send + Sync + 'static {
         conversation: &[Turn],
         prefill: &str,
     ) -> BoxStream<'static, anyhow::Result<Piece>>;
+
+    /// Counts what it can of the prompt `model` was just handed for a reply, as [`generate`](Provider::generate) was given it: how many tokens of each kind it held, and how many the model's context holds.
+    ///
+    /// It's asked once the reply is finished, while the model is most likely still loaded, so it doesn't load one only to count.
+    fn count(
+        &self,
+        _model: &str,
+        _system: &str,
+        _tools: &[ToolSpec],
+        _conversation: &[Turn],
+        _prefill: &str,
+    ) -> BoxFuture<'static, anyhow::Result<Counted>> {
+        async { Ok(Counted::default()) }.boxed()
+    }
 
     /// The models the provider's API says it offers, or `None` if it has no way to list them.
     fn list_models(&self) -> BoxFuture<'static, anyhow::Result<Option<Vec<String>>>> {

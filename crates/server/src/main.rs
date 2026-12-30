@@ -187,11 +187,17 @@ fn entry(name: &str, config: ProviderConfig) -> anyhow::Result<ProviderEntry> {
                 echo.context,
             ),
             ProviderConfig::Openai(openai) => (
-                Box::new(OpenAi::new(
-                    &openai.url,
-                    api_key(name, openai.api_key_file.as_deref())?,
-                    openai.prefill,
-                )?),
+                Box::new({
+                    let provider = OpenAi::new(
+                        &openai.url,
+                        api_key(name, openai.api_key_file.as_deref())?,
+                        openai.prefill,
+                    )?;
+                    match openai.counts {
+                        Some(counts) => provider.counting(counts.into()),
+                        None => provider,
+                    }
+                }),
                 openai.models,
                 (openai.slots, openai.share_after_secs),
                 openai.context,

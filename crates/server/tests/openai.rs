@@ -2,14 +2,14 @@
 
 mod common;
 
-use common::llama::{COMPLETION_ID, FINGERPRINT, FakeLlama, Step};
+use common::llama::{COMPLETION_ID, FINGERPRINT, FakeLlama, N_CTX, Step, template, tokens};
 use common::{Client, TestServer};
 use fools_bar_protocol::DocId;
 use fools_bar_protocol::schema::{
     Author, Context, ContextKind, ContextUsage, Index, MessageStatus, Metadata, Report, Role,
     SessionStatus,
 };
-use fools_bar_server::{ModelRef, OpenAi, ProviderEntry, Providers};
+use fools_bar_server::{ModelRef, Native, OpenAi, ProviderEntry, Providers};
 use serde_json::{Value, json};
 
 use MessageStatus::{Complete, Interrupted};
@@ -119,6 +119,7 @@ async fn streams_a_reply() {
                         (ContextKind::Instructions, system_chars),
                         (ContextKind::User, 63),
                     ],
+                    tokens: Vec::new(),
                 },
                 ..Metadata::default()
             }
@@ -132,6 +133,7 @@ async fn streams_a_reply() {
             window: Some(32_768),
             kinds: vec![(ContextKind::Instructions, 7), (ContextKind::User, 0)],
             reply: 3,
+            exact: false,
         })
     );
     assert_eq!(
@@ -153,6 +155,99 @@ fn fake_report(pieces: u64) -> Report {
         prompt_ms: Some(12.5),
         generation_ms: Some(250.0),
     }
+}
+
+/// With a `llama-server` to count with, directly or behind llama-swap, each reply's prompt is counted exactly once the reply is done, and the server is asked once how large its context is.
+#[tokio::test(start_paused = true)]
+async fn counts_prompts_exactly() {
+    for (native, prefix) in [
+        (Native::LlamaServer, ""),
+        (Native::LlamaSwap, "/upstream/test"),
+    ] {
+        let llama = FakeLlama::start([Step::Reply(&["one"]), Step::Reply(&["two"])]).await;
+        let dir = tempfile::tempdir().unwrap();
+        let server = TestServer::start(dir.path(), provider(&llama, true).counting(native));
+        let mut client = Client::connect(&server.socket).await;
+
+        let session = client.create_session(1, "first").await;
+        client.post(&session, "m1", "first").await;
+        client.wait_idle(&session).await;
+        client.post(&session, "m2", "second").await;
+        client
+            .wait_session(&session, |s| (s.messages.len() == 4).then_some(()))
+            .await;
+        client.wait_idle(&session).await;
+        server.stop().await;
+
+        // The fake's template and tokenizer keep each message's tokens apart, so the counts are exact.
+        let request = llama.requests()[1].body.clone();
+        let count = |text: &str| tokens(text).len() as u64;
+        let messages = request["messages"].as_array().unwrap();
+        let text = |i: usize| messages[i]["content"].as_str().unwrap();
+        let mut without_tools = request.clone();
+        without_tools.as_object_mut().unwrap().remove("tools");
+        let prompt = count(&template(&request));
+        let tools = prompt - count(&template(&without_tools));
+        let (instructions, user, replies) = (
+            count(text(0)),
+            count(text(1)) + count(text(3)),
+            count(text(2)),
+        );
+        let mut expected = vec![
+            (ContextKind::Instructions, instructions),
+            (ContextKind::Tools, tools),
+            (ContextKind::User, user),
+            (ContextKind::Replies, replies),
+            (
+                ContextKind::Template,
+                prompt - tools - instructions - user - replies,
+            ),
+        ];
+        expected.retain(|(_, n)| *n > 0);
+        let replies: Vec<Context> = client
+            .session(&session)
+            .messages
+            .into_iter()
+            .filter(|m| m.role == Assistant)
+            .map(|m| m.metadata.context)
+            .collect();
+        assert_eq!(replies[1].window, Some(N_CTX));
+        assert_eq!(replies[1].tokens, expected);
+        assert_eq!(replies[0].window, Some(N_CTX));
+        let native = llama.native_requests();
+        assert!(
+            native
+                .iter()
+                .all(|path| path.starts_with(&format!("{prefix}/"))),
+            "{native:?}"
+        );
+        assert_eq!(
+            native
+                .iter()
+                .filter(|path| path.ends_with("/props"))
+                .count(),
+            1,
+            "{native:?}"
+        );
+    }
+}
+
+/// Without a `llama-server` to count with, none of its own endpoints are asked.
+#[tokio::test(start_paused = true)]
+async fn counts_nothing_without_being_told_how() {
+    let llama = FakeLlama::start([Step::Reply(&["one"])]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let server = TestServer::start(dir.path(), provider(&llama, true));
+    let mut client = Client::connect(&server.socket).await;
+    let session = client.create_session(1, "first").await;
+    client.post(&session, "m1", "first").await;
+    client.wait_idle(&session).await;
+    server.stop().await;
+    assert_eq!(llama.native_requests(), Vec::<String>::new());
+    assert_eq!(
+        client.session(&session).messages[1].metadata.context.tokens,
+        []
+    );
 }
 
 #[tokio::test(start_paused = true)]

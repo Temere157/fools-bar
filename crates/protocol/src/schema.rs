@@ -965,12 +965,14 @@ string_enum! {
         Calls = "calls",
         /// The results of the agent's tool calls.
         Results = "results",
+        /// What the model's chat template adds around the rest, which only exact counts tell apart.
+        Template = "template",
     }
 }
 
 impl ContextKind {
     /// Every kind, in the order clients list them.
-    pub const ALL: [ContextKind; 8] = [
+    pub const ALL: [ContextKind; 9] = [
         ContextKind::Instructions,
         ContextKind::Tools,
         ContextKind::User,
@@ -979,6 +981,7 @@ impl ContextKind {
         ContextKind::Replies,
         ContextKind::Calls,
         ContextKind::Results,
+        ContextKind::Template,
     ];
 
     /// What clients call the kind.
@@ -992,19 +995,23 @@ impl ContextKind {
             ContextKind::Replies => "Replies",
             ContextKind::Calls => "Tool calls",
             ContextKind::Results => "Tool results",
+            ContextKind::Template => "Chat template",
         }
     }
 }
 
 /// What the prompt a reply was generated from was made of, recorded by the server as it hands the prompt over.
 ///
-/// Providers only count the prompt's tokens as a whole, so the server measures each kind of message in characters, which clients share the count out by.
+/// Most providers only count the prompt's tokens as a whole, so the server measures each kind of message in characters, which clients share the count out by.
+/// A provider that can count each kind's tokens exactly does so once the reply is finished.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Context {
-    /// How many tokens the model's context holds, if its provider is configured with it.
+    /// How many tokens the model's context holds, if its provider is configured with it or says.
     pub window: Option<u64>,
     /// How many characters of the prompt were of each kind, leaving out kinds it had none of.
     pub chars: Vec<(ContextKind, u64)>,
+    /// How many tokens of the prompt were of each kind, if the provider counted them, leaving out kinds it had none of.
+    pub tokens: Vec<(ContextKind, u64)>,
 }
 
 /// How much of a model's context a reply filled, and with what.
@@ -1018,6 +1025,8 @@ pub struct ContextUsage {
     pub kinds: Vec<(ContextKind, u64)>,
     /// How many tokens the reply itself generated, its reasoning included.
     pub reply: u64,
+    /// Whether the kinds were counted exactly, rather than estimated by their characters.
+    pub exact: bool,
 }
 
 impl ContextUsage {
@@ -1026,6 +1035,33 @@ impl ContextUsage {
         let window = self.window.filter(|w| *w > 0)?;
         Some(self.used as f64 / window as f64)
     }
+}
+
+/// Exact counts brought in line with the prompt's count as the provider reported it, any difference, such as a token the server adds at the start, going to or coming from the chat template's.
+fn reconciled(tokens: &[(ContextKind, u64)], prompt: u64) -> Vec<(ContextKind, u64)> {
+    let mut kinds: Vec<(ContextKind, u64)> = ContextKind::ALL
+        .iter()
+        .map(|kind| {
+            let n = tokens
+                .iter()
+                .find(|(k, _)| k == kind)
+                .map_or(0, |(_, n)| *n);
+            (*kind, n)
+        })
+        .collect();
+    let counted: u64 = kinds.iter().map(|(_, n)| n).sum();
+    let template = &mut kinds
+        .iter_mut()
+        .find(|(k, _)| *k == ContextKind::Template)
+        .expect("every kind is listed")
+        .1;
+    if prompt >= counted {
+        *template += prompt - counted;
+    } else {
+        *template = template.saturating_sub(counted - prompt);
+    }
+    kinds.retain(|(_, n)| *n > 0);
+    kinds
 }
 
 /// A count of tokens written short, such as `950` or `12.3k`.
@@ -1071,6 +1107,15 @@ impl Metadata {
     pub fn context_usage(&self) -> Option<ContextUsage> {
         let prompt = self.report.prompt_tokens?;
         let reply = self.report.completion_tokens.unwrap_or(0);
+        if !self.context.tokens.is_empty() {
+            return Some(ContextUsage {
+                used: prompt + reply,
+                window: self.context.window,
+                kinds: reconciled(&self.context.tokens, prompt),
+                reply,
+                exact: true,
+            });
+        }
         let total_chars: u64 = self.context.chars.iter().map(|(_, n)| n).sum();
         let mut kinds: Vec<(ContextKind, u64)> = Vec::new();
         if total_chars > 0 {
@@ -1097,6 +1142,7 @@ impl Metadata {
             window: self.context.window,
             kinds,
             reply,
+            exact: false,
         })
     }
 
@@ -1158,24 +1204,27 @@ impl Metadata {
             },
             context: Context {
                 window: get_u64(doc, &meta, "context_window"),
-                chars: get_obj(doc, &meta, "context")
-                    .map(|map| {
-                        let mut chars: Vec<(ContextKind, u64)> = doc
-                            .map_range(&map, ..)
-                            .filter_map(|item| {
-                                let kind = ContextKind::parse(&item.key)?;
-                                Some((kind, get_u64(doc, &map, &item.key)?))
-                            })
-                            .collect();
-                        chars.sort_by_key(|(kind, _)| {
-                            ContextKind::ALL.iter().position(|k| k == kind)
-                        });
-                        chars
-                    })
-                    .unwrap_or_default(),
+                chars: read_kinds(doc, &meta, "context"),
+                tokens: read_kinds(doc, &meta, "context_tokens"),
             },
         }
     }
+}
+
+/// A count for each kind of context, from the map under `key`, in the order of [`ContextKind::ALL`].
+fn read_kinds(doc: &impl ReadDoc, meta: &ObjId, key: &str) -> Vec<(ContextKind, u64)> {
+    let Some(map) = get_obj(doc, meta, key) else {
+        return Vec::new();
+    };
+    let mut counts: Vec<(ContextKind, u64)> = doc
+        .map_range(&map, ..)
+        .filter_map(|item| {
+            let kind = ContextKind::parse(&item.key)?;
+            Some((kind, get_u64(doc, &map, &item.key)?))
+        })
+        .collect();
+    counts.sort_by_key(|(kind, _)| ContextKind::ALL.iter().position(|k| k == kind));
+    counts
 }
 
 impl Session {
@@ -1752,6 +1801,33 @@ pub fn record_context(tx: &mut impl Transactable, id: &str, context: &Context) -
     for (kind, chars) in &context.chars {
         tx.put(&map, kind.as_str(), *chars)
             .expect("context is a map");
+    }
+    true
+}
+
+/// Records what a provider counted of the prompt a reply was generated from once it was finished: how many tokens of each kind it held, and how many the model's context holds if that wasn't known before.
+pub fn record_counts(
+    tx: &mut impl Transactable,
+    id: &str,
+    window: Option<u64>,
+    tokens: &[(ContextKind, u64)],
+) -> bool {
+    let Some(meta) = metadata_obj(tx, id) else {
+        return false;
+    };
+    if let Some(window) = window
+        && get_u64(tx, &meta, "context_window").is_none()
+    {
+        tx.put(&meta, "context_window", window)
+            .expect("metadata is a map");
+    }
+    if !tokens.is_empty() {
+        let map = tx
+            .put_object(&meta, "context_tokens", ObjType::Map)
+            .expect("metadata is a map");
+        for (kind, n) in tokens {
+            tx.put(&map, kind.as_str(), *n).expect("context is a map");
+        }
     }
     true
 }

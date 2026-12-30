@@ -12,8 +12,8 @@
 //! url = "http://127.0.0.1:8080/v1"
 //! # As many as llama-server's `--parallel`, so each session keeps its prompt cached in a slot of its own while it runs.
 //! slots = 1
-//! # How many tokens each slot's context holds, so clients can show how much of it replies fill.
-//! context = 32768
+//! # Counts each reply's prompt exactly, and asks how large the context is, through llama-server's own endpoints; `llama-swap` if it's behind llama-swap.
+//! counts = "llama-server"
 //!
 //! [providers.echo]
 //! kind = "echo"
@@ -148,8 +148,28 @@ pub struct OpenAiConfig {
     pub share_after_secs: Option<u64>,
     /// How many tokens its models' context holds, so clients can show how much of it each reply fills.
     ///
-    /// For `llama-server`, the context each of its slots gets, which its `/slots` endpoint gives as `n_ctx`.
+    /// For `llama-server`, the context each of its slots gets, which its `/slots` endpoint gives as `n_ctx`; with `counts` set, it's asked for it instead.
     pub context: Option<u64>,
+    /// The `llama-server` to count prompts' tokens with exactly, after each reply while its model is still loaded, which also says how large its context is.
+    ///
+    /// `llama-server` is the server itself, behind `url`, and `llama-swap` a `llama-server` behind `llama-swap`, reached under `upstream/<model>/`.
+    pub counts: Option<Counts>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Counts {
+    LlamaServer,
+    LlamaSwap,
+}
+
+impl From<Counts> for fools_bar_server::Native {
+    fn from(counts: Counts) -> Self {
+        match counts {
+            Counts::LlamaServer => Self::LlamaServer,
+            Counts::LlamaSwap => Self::LlamaSwap,
+        }
+    }
 }
 
 fn default_url() -> String {

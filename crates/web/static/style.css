@@ -449,7 +449,7 @@ h2 {
   text-align: right;
 }
 
-/* Each kind of message keeps its hue, in a fixed order. */
+/* Each kind of message keeps its hue, in a fixed order, while the chat template's framing is a neutral grey. */
 .context .instructions { background: light-dark(#257de0, #338ced); }
 .context .tools { background: light-dark(#f47230, #e76624); }
 .context .user { background: light-dark(#00b894, #00a888); }
@@ -458,6 +458,7 @@ h2 {
 .context .replies { background: light-dark(#008a17, #0aac23); }
 .context .calls { background: light-dark(#6a4ce2, #9887ef); }
 .context .results { background: light-dark(#ec4647, #eb6263); }
+.context .template { background: var(--muted); }
 
 /* A repository's state can run long, so the name takes a line of its own and the state, with the patch link after it, starts under it. */
 .repositories strong {

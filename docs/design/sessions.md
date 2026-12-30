@@ -202,13 +202,23 @@ Clients show a short line under each finished reply: its model, how many tokens 
 
 A model's context is the most a conversation can grow to before the model can't be handed it, so the user can see how full each agent's context is and what fills it.
 The server records, with each reply, what the prompt it was generated from was made of: the agent's instructions, the tools it's offered, the user's messages, other agents', the server's notices, the agent's own replies and tool calls, and the results of its calls.
-Providers count only the prompt as a whole, so the server measures each kind in characters, on the text as it's handed over, tags and all, and clients share the prompt's tokens out between them by those.
+Most providers count only the prompt as a whole, so the server measures each kind in characters, on the text as it's handed over, tags and all, and clients share the prompt's tokens out between them by those.
 That makes each kind's count an estimate, though together they add up to the prompt's count, while the total, the prompt with the reply, is as the provider reported it.
-Characters were chosen over asking the model's server to count each kind, which llama.cpp can do, as that's a request per kind for every reply, and other APIs have no way to.
-How many tokens a model's context holds is set on its provider in the configuration, as APIs don't say, and is recorded with the reply so it reads the same if the configuration changes.
+
+A provider backed by `llama-server` can be set to count exactly instead, through the server's own endpoints beside its OpenAI-compatible ones.
+Once a reply is finished, it has the server lay the prompt out with the model's chat template, then tokenize that with each token's text, and finds each message in the laid-out prompt, so each token goes to the message it falls in, and what lies between messages is the template's.
+A template lays tools out in its own way, so they can't be found by their text; their share is how many fewer tokens the prompt comes to laid out without them.
+The same server says how large its context is, asked once per model, which a size set in the configuration overrides.
+A template may trim a message, and writes a call's arguments out again after the server parses them, so those forms are looked for too.
+Counting is a few more requests to the server for each reply, so it happens only just after a reply, while the model is most likely still loaded: behind llama-swap, which starts and stops models as they're asked for, asking at any other time could load a model only to count.
+Until it's done the reply still shows as being written, so it's given up on after a few seconds, or as soon as the user stops the session.
+llama-swap passes requests on to the server running a model under a path naming it, which is how the server's own endpoints are reached there.
+Counting is only for showing the user, so a reply is kept as it is if counting fails, and the context's size is used even if counting the prompt fails.
+
+How many tokens a model's context holds is otherwise set on its provider in the configuration, as the OpenAI-compatible API doesn't say, and is recorded with the reply so it reads the same if the configuration changes.
 Without it, clients show how many tokens were used but not what share of the whole that is.
 
-The web UI's sidebar shows the prompt of the latest finished reply of each agent: how much of the context it filled, a bar split by kind, spanning the whole context where its size is known, and the kinds under it with their counts and shares in columns that line up.
+The web UI's sidebar shows the prompt of the latest finished reply of each agent: how much of the context it filled, a bar split by kind, spanning the whole context where its size is known, and the kinds under it with their counts and shares in columns that line up, saying when pointed at whether they were counted or estimated.
 The reply's own tokens are left out, as the line under it already gives them.
 
 ## Session ids
