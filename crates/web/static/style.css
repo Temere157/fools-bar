@@ -83,18 +83,52 @@ a {
 
 .app > aside {
   grid-area: aside;
-  background: var(--shade);
-  overflow-y: auto;
+  /* The sidebar's own shade, which the sessions take to cover the logo behind them. */
+  --pane: var(--shade);
+  background: var(--pane);
   padding: 0 1rem;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+/* Only the sessions scroll, between the heading and the fields to start one, which stay in view. */
+.app > aside nav {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  /* Should even the heading and the fields not fit, such as on a phone with its keyboard open, the sidebar scrolls as a whole. */
+  overflow-y: auto;
+}
+
+/* The logo is cut off where the sessions' space is shorter than it, rather than spilling behind the heading. */
+.session-list {
+  position: relative;
+  overflow: hidden;
+  flex: 1;
+  min-height: 0;
   display: flex;
   flex-direction: column;
 }
 
-/* Pushed to the bottom of the sidebar, under the sessions however few there are. */
-.app > aside .logo {
-  margin-top: auto;
-  padding: 1rem 0;
+/* Faint behind the sessions at the bottom of their space, staying put as they scroll over it. */
+.session-list .logo {
+  position: absolute;
+  bottom: 0;
+  left: 0;
   width: 100%;
+  padding: 1rem 0;
+  box-sizing: border-box;
+  opacity: 0.35;
+  pointer-events: none;
+}
+
+.session-list .sessions {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
 }
 
 main {
@@ -146,6 +180,11 @@ h2 {
   list-style: none;
   margin: 0;
   padding: 0;
+}
+
+/* Each session's row mostly covers the logo, leaving a hint of it, so the titles over it stay readable. */
+.sessions li {
+  background: color-mix(in srgb, var(--pane) 80%, transparent);
 }
 
 /* Each session is a link to it, filling its row, and read as a row rather than as a link. */
@@ -919,9 +958,9 @@ form input {
     display: none;
   }
 
-  .app > aside .logo {
+  .session-list .logo {
     width: 6rem;
-    align-self: center;
+    left: calc(50% - 3rem);
   }
 
   .sessions a {
@@ -930,7 +969,7 @@ form input {
 
   /* On its own the list is the page, so it takes the page's shade and the selection one step from it. */
   .app > aside {
-    background: var(--bg);
+    --pane: var(--bg);
   }
 
   .sessions li.selected a {

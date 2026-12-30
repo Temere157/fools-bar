@@ -40,7 +40,6 @@ pub fn App() -> impl IntoView {
         <div class="app" class:picked=move || selected.with(Option::is_some)>
             <aside>
                 <Sessions route/>
-                <img class="logo" src="logo.svg" alt="fools-bar"/>
             </aside>
             <main>
                 {move || match selected.get() {
@@ -105,54 +104,58 @@ fn Sessions(route: Route) -> impl IntoView {
     view! {
         <nav>
             <h2>"Sessions"</h2>
-            <ul class="sessions">
-                // Keyed by depth too, so a session moves when it's found to have been created by another.
-                <For
-                    each=move || index.with(|i| i.tree().iter().map(|t| (t.entry.id.clone(), t.depth)).collect::<Vec<_>>())
-                    key=Clone::clone
-                    children=move |(id, depth): (SessionId, usize)| {
-                        let entry = Memo::new({
-                            let id = id.clone();
-                            move |_| index.with(|i| i.get(&id).cloned())
-                        });
-                        let is_selected = {
-                            let id = id.clone();
-                            move || selected.with(|s| s.as_ref() == Some(&id))
-                        };
-                        let status = move || entry.with(|e| e.as_ref().map_or(SessionStatus::Idle, |e| e.status));
-                        let unseen = move || entry.with(|e| e.as_ref().is_some_and(|e| e.unseen()));
-                        let created = depth > 0;
-                        // Links its place in the list doesn't already show.
-                        let links = Memo::new({
-                            let id = id.clone();
-                            move |_| {
-                                index.with(|i| {
-                                    i.link_labels(&id)
-                                        .into_iter()
-                                        .filter(|l| l.outgoing && !(l.nests && created))
-                                        .map(|l| l.text)
-                                        .collect::<Vec<_>>()
-                                        .join(" · ")
-                                })
+            // The logo stays put behind the list, which scrolls over it as it grows, while the fields to start a session stay below both.
+            <div class="session-list">
+                <img class="logo" src="logo.svg" alt="fools-bar"/>
+                <ul class="sessions">
+                    // Keyed by depth too, so a session moves when it's found to have been created by another.
+                    <For
+                        each=move || index.with(|i| i.tree().iter().map(|t| (t.entry.id.clone(), t.depth)).collect::<Vec<_>>())
+                        key=Clone::clone
+                        children=move |(id, depth): (SessionId, usize)| {
+                            let entry = Memo::new({
+                                let id = id.clone();
+                                move |_| index.with(|i| i.get(&id).cloned())
+                            });
+                            let is_selected = {
+                                let id = id.clone();
+                                move || selected.with(|s| s.as_ref() == Some(&id))
+                            };
+                            let status = move || entry.with(|e| e.as_ref().map_or(SessionStatus::Idle, |e| e.status));
+                            let unseen = move || entry.with(|e| e.as_ref().is_some_and(|e| e.unseen()));
+                            let created = depth > 0;
+                            // Links its place in the list doesn't already show.
+                            let links = Memo::new({
+                                let id = id.clone();
+                                move |_| {
+                                    index.with(|i| {
+                                        i.link_labels(&id)
+                                            .into_iter()
+                                            .filter(|l| l.outgoing && !(l.nests && created))
+                                            .map(|l| l.text)
+                                            .collect::<Vec<_>>()
+                                            .join(" · ")
+                                    })
+                                }
+                            });
+                            view! {
+                                <li
+                                    class:selected=is_selected
+                                    class:created=created
+                                    style=created.then(|| format!("--depth: {depth}"))
+                                >
+                                    // A link like any other to a session, so it can be opened in a new tab too.
+                                    {session_link(id.clone(), None, None, Some(Callback::new(move |id| route.open(id))), view! {
+                                        {move || status_marker(status(), unseen())}
+                                        {move || entry.with(|e| e.as_ref().map(|e| e.title.clone()))}
+                                        {move || links.with(|l| (!l.is_empty()).then(|| view! { " " <span class="links">{l.clone()}</span> }))}
+                                    })}
+                                </li>
                             }
-                        });
-                        view! {
-                            <li
-                                class:selected=is_selected
-                                class:created=created
-                                style=created.then(|| format!("--depth: {depth}"))
-                            >
-                                // A link like any other to a session, so it can be opened in a new tab too.
-                                {session_link(id.clone(), None, None, Some(Callback::new(move |id| route.open(id))), view! {
-                                    {move || status_marker(status(), unseen())}
-                                    {move || entry.with(|e| e.as_ref().map(|e| e.title.clone()))}
-                                    {move || links.with(|l| (!l.is_empty()).then(|| view! { " " <span class="links">{l.clone()}</span> }))}
-                                })}
-                            </li>
                         }
-                    }
-                />
-            </ul>
+                    />
+                </ul>
+            </div>
             <form class="new-session" on:submit=create>
                 <input type="text" placeholder="New session title" bind:value=title/>
                 <select
