@@ -3,7 +3,7 @@ source: crates/tui/tests/tui.rs
 expression: harness.screen()
 ---
 "┌lister──────────────────────────────────────────┐"
-"│          1 session · 1 running                 │"
+"│          13 tokens                             │"
 "│        echo                                    │"
 "│default - 1Ajszg3RAw2: lister (running, agents: │"
 "│default, this session)(Finished at              │"

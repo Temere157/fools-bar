@@ -8,14 +8,14 @@ mod slots;
 use std::collections::BTreeMap;
 
 use anyhow::{Context, bail};
-use fools_bar_protocol::schema::{Author, Report, Role, ToolCall};
+use fools_bar_protocol::schema::{Author, ContextKind, Report, Role, TOOLS_SOURCE, ToolCall};
 use futures::FutureExt;
 use futures::future::BoxFuture;
 use futures::stream::BoxStream;
 
 pub use echo::{ECHO_REASONING, Echo};
 pub(crate) use framing::Unframe;
-pub use openai::OpenAi;
+pub use openai::{Native, OpenAi};
 pub(crate) use slots::Slot;
 pub use slots::Slots;
 
@@ -58,17 +58,131 @@ impl Turn {
         }
         let parts = self.parts.iter().map(|part| match self.role {
             Role::Assistant => part.text.clone(),
-            Role::User => match &part.note {
-                None => wrap(&part.author, Some(part.time), &part.text),
-                Some(note) => format!(
-                    "{}\n\n{}",
-                    wrap(&part.author, Some(part.time), &part.text),
-                    wrap(&Author::System(MESSAGING.to_owned()), None, note)
-                ),
+            Role::User => match part.note() {
+                None => part.wrapped(),
+                Some(note) => format!("{}\n\n{note}", part.wrapped()),
             },
         });
         parts.collect::<Vec<_>>().join("\n\n")
     }
+}
+
+impl Part {
+    /// The message wrapped in a tag naming who wrote it and when, as a model is handed a message it didn't write.
+    fn wrapped(&self) -> String {
+        wrap(&self.author, Some(self.time), &self.text)
+    }
+
+    /// The note, wrapped as a notice of the server's own.
+    fn note(&self) -> Option<String> {
+        let note = self.note.as_ref()?;
+        Some(wrap(&Author::System(MESSAGING.to_owned()), None, note))
+    }
+}
+
+/// How many characters of the prompt for a reply are of each kind, leaving out kinds it has none of, measured on the text as it's handed over.
+///
+/// The space between messages, and whatever framing a provider's chat template adds, isn't counted, so it's shared out with the rest.
+pub fn measure(
+    system: &str,
+    tools: &[ToolSpec],
+    conversation: &[Turn],
+    prefill: &str,
+) -> Vec<(ContextKind, u64)> {
+    let mut chars = [0u64; ContextKind::ALL.len()];
+    for segment in segments(system, tools, conversation, prefill) {
+        chars[kind_index(segment.kind)] += segment.text.chars().count() as u64;
+    }
+    ContextKind::ALL
+        .into_iter()
+        .zip(chars)
+        .filter(|(_, n)| *n > 0)
+        .collect()
+}
+
+/// Where `kind` is in [`ContextKind::ALL`].
+pub(crate) fn kind_index(kind: ContextKind) -> usize {
+    ContextKind::ALL
+        .iter()
+        .position(|k| *k == kind)
+        .expect("every kind is listed")
+}
+
+/// A piece of text the prompt for a reply is made of.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Segment {
+    pub kind: ContextKind,
+    pub text: String,
+    /// The tool call it's part of, if it's a call or its result.
+    pub call: Option<String>,
+}
+
+/// The pieces of text the prompt for a reply is made of, in the order they're handed over.
+///
+/// Each message's text is as the model is handed it, and a tool is given by its name, description and schema.
+pub(crate) fn segments(
+    system: &str,
+    tools: &[ToolSpec],
+    conversation: &[Turn],
+    prefill: &str,
+) -> Vec<Segment> {
+    let mut segments = Vec::new();
+    let mut push = |kind: ContextKind, text: String, call: Option<&String>| {
+        if !text.is_empty() {
+            segments.push(Segment {
+                kind,
+                text,
+                call: call.cloned(),
+            });
+        }
+    };
+    push(ContextKind::Instructions, system.to_owned(), None);
+    for tool in tools {
+        push(ContextKind::Tools, tool.name.clone(), None);
+        push(ContextKind::Tools, tool.description.clone(), None);
+        push(ContextKind::Tools, tool.parameters.to_string(), None);
+    }
+    for turn in conversation {
+        if turn.result_of.is_some() {
+            push(ContextKind::Results, turn.render(), turn.result_of.as_ref());
+            continue;
+        }
+        for part in &turn.parts {
+            match turn.role {
+                Role::Assistant => push(ContextKind::Replies, part.text.clone(), None),
+                Role::User => {
+                    let kind = match &part.author {
+                        Author::User => ContextKind::User,
+                        Author::Agent(_) => ContextKind::Agents,
+                        // Results are handed over as turns of their own, but one written as any other message is still the tools'.
+                        Author::System(source) if source == TOOLS_SOURCE => ContextKind::Results,
+                        Author::System(_) => ContextKind::Server,
+                    };
+                    push(kind, part.wrapped(), None);
+                    if let Some(note) = part.note() {
+                        push(ContextKind::Server, note, None);
+                    }
+                }
+            }
+        }
+        for call in &turn.calls {
+            push(ContextKind::Calls, call.name.clone(), Some(&call.id));
+            push(ContextKind::Calls, call.arguments.clone(), Some(&call.id));
+        }
+    }
+    push(ContextKind::Replies, prefill.to_owned(), None);
+    segments
+}
+
+/// What a provider counted of the prompt for a reply.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Counted {
+    /// How many tokens the model's context holds.
+    pub window: Option<u64>,
+    /// How many of the prompt's tokens were of each kind, or empty if it couldn't count them.
+    pub tokens: Vec<(ContextKind, u64)>,
+    /// How many tokens each tool call took with its result, by the call's id.
+    pub calls: Vec<(String, u64)>,
 }
 
 /// The part of the server that speaks for messaging between sessions, such as in a [`Part`]'s note.
@@ -180,6 +294,20 @@ pub trait Provider: Send + Sync + 'static {
         prefill: &str,
     ) -> BoxStream<'static, anyhow::Result<Piece>>;
 
+    /// Counts what it can of the prompt `model` was just handed for a reply, as [`generate`](Provider::generate) was given it: how many tokens of each kind it held, and how many the model's context holds.
+    ///
+    /// It's asked once the reply is finished, while the model is most likely still loaded, so it doesn't load one only to count.
+    fn count(
+        &self,
+        _model: &str,
+        _system: &str,
+        _tools: &[ToolSpec],
+        _conversation: &[Turn],
+        _prefill: &str,
+    ) -> BoxFuture<'static, anyhow::Result<Counted>> {
+        async { Ok(Counted::default()) }.boxed()
+    }
+
     /// The models the provider's API says it offers, or `None` if it has no way to list them.
     fn list_models(&self) -> BoxFuture<'static, anyhow::Result<Option<Vec<String>>>> {
         async { Ok(None) }.boxed()
@@ -228,6 +356,8 @@ pub struct ProviderEntry {
     pub models: Option<Vec<String>>,
     /// How many replies it can generate at once, shared between sessions as [`Slots`] describes; `None` lets every session's request through as it comes.
     pub slots: Option<Slots>,
+    /// How many tokens its models' context holds, which clients show how much of each reply filled.
+    pub context: Option<u64>,
 }
 
 /// Every configured provider, and the default model, which agents use unless they choose another.
@@ -276,6 +406,7 @@ impl Providers {
             provider: Box::new(provider),
             models: Some(vec![model.to_owned()]),
             slots: None,
+            context: None,
         };
         let default = ModelRef {
             provider: "default".to_owned(),
@@ -298,6 +429,11 @@ impl Providers {
     /// The slots replies from the provider configured as `name` take turns in, if it can only generate a few at once.
     pub(crate) fn slots(&self, name: &str) -> Option<&Slots> {
         self.providers.get(name)?.slots.as_ref()
+    }
+
+    /// How many tokens the context of the models of the provider configured as `name` holds, if it's configured with it.
+    pub(crate) fn context(&self, name: &str) -> Option<u64> {
+        self.providers.get(name)?.context
     }
 
     /// The names of the configured providers, in order.
@@ -377,6 +513,53 @@ mod tests {
             "<message from=\"user\" time=\"2023-11-14T22:13:20Z\">\nhi\n</message>\n\n\
              <message from=\"agent\" name=\"s:reviewer\" time=\"2023-11-14T22:13:20Z\">\ndone\n</message>\n\n\
              <message from=\"system\" source=\"scheduler\" time=\"2023-11-14T22:13:20Z\">\ndue\n</message>"
+        );
+    }
+
+    #[test]
+    fn measures_each_kind_of_message() {
+        let mut from_elsewhere = part(Author::Agent("s:reviewer".to_owned()), "done");
+        from_elsewhere.note = Some("answer".to_owned());
+        let asked = turn(
+            Role::User,
+            vec![
+                part(Author::User, "hi"),
+                from_elsewhere,
+                part(Author::System("scheduler".to_owned()), "due"),
+            ],
+        );
+        let mut called = turn(Role::Assistant, vec![part(Author::default_agent(), "ok")]);
+        called.calls.push(ToolCall {
+            id: "c1".to_owned(),
+            name: "run".to_owned(),
+            arguments: r#"{"a":1}"#.to_owned(),
+        });
+        let mut result = turn(
+            Role::User,
+            vec![part(fools_bar_protocol::schema::tools_author(), "out")],
+        );
+        result.result_of = Some("c1".to_owned());
+        let tools = [ToolSpec {
+            name: "run".to_owned(),
+            description: "runs".to_owned(),
+            parameters: serde_json::json!({}),
+        }];
+        let chars = |text: &str| text.chars().count() as u64;
+        assert_eq!(
+            measure("be nice", &tools, &[asked.clone(), called, result], "and"),
+            [
+                (ContextKind::Instructions, 7),
+                (ContextKind::Tools, 3 + 4 + 2),
+                (ContextKind::User, chars(&asked.parts[0].wrapped())),
+                (ContextKind::Agents, chars(&asked.parts[1].wrapped())),
+                (
+                    ContextKind::Server,
+                    chars(&asked.parts[1].note().unwrap()) + chars(&asked.parts[2].wrapped())
+                ),
+                (ContextKind::Replies, 2 + 3),
+                (ContextKind::Calls, 3 + 7),
+                (ContextKind::Results, 3),
+            ]
         );
     }
 

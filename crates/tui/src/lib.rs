@@ -773,6 +773,14 @@ fn message_lines(
                         .collect::<Vec<_>>(),
                 ));
             }
+            // How much of the context the call and its result take, where it was counted.
+            if let Some(n) = result.and_then(|r| r.metadata.tokens) {
+                let tokens = match n {
+                    1 => "1 token".to_owned(),
+                    n => format!("{} tokens", schema::short_count(n)),
+                };
+                lines.push(Line::from(Span::raw(format!("{indent}  {tokens}")).dim()));
+            }
         }
         let summary = message.metadata.summary();
         if message.status != MessageStatus::Streaming && !summary.is_empty() {

@@ -4,11 +4,11 @@ mod common;
 
 use std::path::{Path, PathBuf};
 
-use common::llama::{CALL_ID, FakeLlama, Step};
+use common::llama::{CALL_ID, FakeLlama, Step, template, tokens};
 use common::{Client, FixedClock, TestServer, echo};
-use fools_bar_protocol::schema::{self, Author, MessageStatus, Session, tools_author};
+use fools_bar_protocol::schema::{self, Author, ContextKind, MessageStatus, Session, tools_author};
 use fools_bar_protocol::{DocId, SessionId};
-use fools_bar_server::{Clock, ModelRef, OpenAi, ProviderEntry, Providers};
+use fools_bar_server::{Clock, ModelRef, Native, OpenAi, ProviderEntry, Providers};
 use serde_json::json;
 
 /// An agents directory in `dir` whose `default` template gives `tools`.
@@ -77,6 +77,69 @@ async fn calls_a_tool_and_replies_to_its_result() {
     assert!(reply.calls.is_empty());
 }
 
+/// Counted exactly, the tools offered, the calls made and their results each have their own share of the prompt.
+#[tokio::test(start_paused = true)]
+async fn counts_tools_calls_and_results_exactly() {
+    let llama = FakeLlama::start([
+        Step::Call("list_sessions", &["{\"all\":", "true}"]),
+        Step::Reply(&["one session"]),
+    ])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let provider = OpenAi::new(&llama.url, None, true)
+        .unwrap()
+        .counting(Native::LlamaServer);
+    let entry = ProviderEntry {
+        provider: Box::new(provider),
+        models: None,
+        slots: None,
+        context: None,
+    };
+    let default = ModelRef {
+        provider: "llama".to_owned(),
+        model: "qwen".to_owned(),
+    };
+    let providers = Providers::new([("llama".to_owned(), entry)], default).unwrap();
+    let agents = agents(dir.path(), &["list_sessions"]);
+    let server = TestServer::with_agents(dir.path(), providers, Some(agents));
+    let mut client = Client::connect(&server.socket).await;
+
+    let session = client.create_session(1, "first").await;
+    client.post(&session, "m1", "what's running?").await;
+    let s = wait_for_messages(&mut client, &session, 4).await;
+    server.stop().await;
+
+    let request = llama.requests()[1].body.clone();
+    let count = |text: &str| tokens(text).len() as u64;
+    let messages = request["messages"].as_array().unwrap();
+    let text = |i: usize| messages[i]["content"].as_str().unwrap();
+    let mut without_tools = request.clone();
+    without_tools.as_object_mut().unwrap().remove("tools");
+    let prompt = count(&template(&request));
+    let tools = prompt - count(&template(&without_tools));
+    let counts = [
+        count(text(0)),
+        tools,
+        count(text(1)),
+        // The template writes the arguments out again, so they're found as it wrote them.
+        count("list_sessions") + count("{\"all\": true}"),
+        count(text(3)),
+    ];
+    assert!(tools > 0);
+    assert_eq!(
+        s.messages[3].metadata.context.tokens,
+        [
+            (ContextKind::Instructions, counts[0]),
+            (ContextKind::Tools, counts[1]),
+            (ContextKind::User, counts[2]),
+            (ContextKind::Calls, counts[3]),
+            (ContextKind::Results, counts[4]),
+            (ContextKind::Template, prompt - counts.iter().sum::<u64>()),
+        ]
+    ); // The call and its result's share goes on the result, for clients to show with the call.
+    assert_eq!(s.messages[2].metadata.tokens, Some(counts[3] + counts[4]));
+}
+
 #[tokio::test(start_paused = true)]
 async fn hands_tools_and_results_to_the_api() {
     let llama = FakeLlama::start([
@@ -89,6 +152,7 @@ async fn hands_tools_and_results_to_the_api() {
         provider: Box::new(OpenAi::new(&llama.url, None, true).unwrap()),
         models: None,
         slots: None,
+        context: None,
     };
     let default = ModelRef {
         provider: "llama".to_owned(),
@@ -291,6 +355,7 @@ async fn makes_calls_after_a_tag_the_model_copied() {
         provider: Box::new(OpenAi::new(&llama.url, None, true).unwrap()),
         models: None,
         slots: None,
+        context: None,
     };
     let default = ModelRef {
         provider: "llama".to_owned(),
@@ -325,6 +390,7 @@ async fn hands_back_a_call_cut_off_at_the_token_limit() {
         provider: Box::new(OpenAi::new(&llama.url, None, true).unwrap()),
         models: None,
         slots: None,
+        context: None,
     };
     let default = ModelRef {
         provider: "llama".to_owned(),

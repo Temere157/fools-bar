@@ -23,6 +23,7 @@ fn entry(provider: impl Provider, models: Option<&[&str]>) -> ProviderEntry {
         provider: Box::new(provider),
         models: models.map(|m| m.iter().map(|m| (*m).to_owned()).collect()),
         slots: None,
+        context: None,
     }
 }
 

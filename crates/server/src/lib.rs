@@ -31,8 +31,8 @@ use tokio_util::sync::CancellationToken;
 use tower_http::services::{ServeDir, ServeFile};
 
 pub use provider::{
-    ECHO_REASONING, Echo, ModelRef, OpenAi, Part, Piece, Provider, ProviderEntry, Providers,
-    Resume, Slots, ToolSpec, Turn,
+    Counted, ECHO_REASONING, Echo, ModelRef, Native, OpenAi, Part, Piece, Provider, ProviderEntry,
+    Providers, Resume, Slots, ToolSpec, Turn,
 };
 pub use sandbox::{Commits, SandboxConfig};
 

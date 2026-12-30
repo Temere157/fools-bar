@@ -111,6 +111,8 @@ struct Agent<'a> {
     provider: &'a dyn Provider,
     /// The slots its provider's replies take turns in, if it has few.
     slots: Option<&'a Slots>,
+    /// How many tokens its model's context holds, if its provider says.
+    context: Option<u64>,
 }
 
 /// A slot the session holds, of the provider named.
@@ -374,6 +376,7 @@ impl SessionTask {
             .collect();
         Ok(Agent {
             slots: providers.slots(&template.model.provider),
+            context: providers.context(&template.model.provider),
             author: instance.author(),
             system: agents::system_prompt(&instance.id, &template),
             tools,
@@ -486,8 +489,14 @@ impl SessionTask {
     ) -> anyhow::Result<Ended> {
         let template = &agent.template;
         let model = &template.model;
+        let context = schema::Context {
+            window: agent.context,
+            chars: crate::provider::measure(&agent.system, &agent.tools, conversation, prefill),
+            tokens: Vec::new(),
+        };
         doc.change(|tx| {
-            schema::start_metadata(tx, reply, &template.name, &model.provider, &model.model)
+            schema::start_metadata(tx, reply, &template.name, &model.provider, &model.model);
+            schema::record_context(tx, reply, &context)
         })?;
         let mut pieces = agent.provider.generate(
             &model.model,
@@ -528,6 +537,8 @@ impl SessionTask {
                             "session {}: ending reply {reply} where its model wrote as someone else",
                             self.id
                         );
+                        drop(pieces);
+                        self.count(doc, agent, conversation, reply, prefill).await?;
                         return self.finish(doc, reply);
                     }
                 }
@@ -563,6 +574,7 @@ impl SessionTask {
                     if !text.is_empty() {
                         doc.change(|tx| schema::append_text(tx, reply, &text))?;
                     }
+                    self.count(doc, agent, conversation, reply, prefill).await?;
                     return self.finish(doc, reply);
                 }
             }
@@ -613,6 +625,67 @@ impl SessionTask {
                 now,
             );
         })?;
+        Ok(())
+    }
+
+    /// Has the provider count what it can of the prompt of a reply just finished, while its model is still loaded, and records it.
+    ///
+    /// Counting is only for showing the user, so it's given up on, with the reply kept as it is, if it fails, takes too long, the user stops the session or the server shuts down.
+    async fn count(
+        &self,
+        doc: &Entry,
+        agent: &Agent<'_>,
+        conversation: &[Turn],
+        reply: &str,
+        prefill: &str,
+    ) -> anyhow::Result<()> {
+        const PATIENCE: std::time::Duration = std::time::Duration::from_secs(10);
+        let counting = agent.provider.count(
+            &agent.template.model.model,
+            &agent.system,
+            &agent.tools,
+            conversation,
+            prefill,
+        );
+        let counting = tokio::time::timeout(PATIENCE, counting);
+        tokio::pin!(counting);
+        let mut changed = doc.subscribe();
+        let counted = loop {
+            tokio::select! {
+                () = self.shutdown.cancelled() => return Ok(()),
+                result = changed.changed() => {
+                    if result.is_err() || doc.read(schema::unhandled_stop) {
+                        return Ok(());
+                    }
+                }
+                counted = &mut counting => break counted,
+            }
+        };
+        match counted {
+            Ok(Ok(counted)) => {
+                // Each call's count goes on its result, where clients show it.
+                let session = doc.read(Session::read)?;
+                let results: Vec<(String, u64)> = counted
+                    .calls
+                    .iter()
+                    .filter_map(|(call, n)| Some((session.result(call)?.id.clone(), *n)))
+                    .collect();
+                doc.change(|tx| {
+                    schema::record_counts(tx, reply, counted.window, &counted.tokens);
+                    for (result, n) in &results {
+                        schema::set_tokens(tx, result, *n);
+                    }
+                })?;
+            }
+            Ok(Err(e)) => tracing::warn!(
+                "session {}: counting the prompt of reply {reply} failed: {e:#}",
+                self.id
+            ),
+            Err(_) => tracing::warn!(
+                "session {}: counting the prompt of reply {reply} took too long",
+                self.id
+            ),
+        }
         Ok(())
     }
 

@@ -1,6 +1,7 @@
 //! A client for the chat completions API that OpenAI defined and other servers copy, made for llama.cpp's `llama-server`.
 //!
 //! It covers what the server's provider needs and no more: listing the models, and one streamed completion at a time, yielding the reply's text, a reasoning model's thinking and its tool calls as they're generated, then what the server reported about the completion.
+//! Beyond that API, it can ask `llama-server` how large its context is, lay a conversation out with its chat template, and tokenize text, which are how a prompt's tokens are counted exactly.
 //! llama.cpp only offers the model tools when started with `--jinja`, and only for models whose chat template handles them.
 //! A conversation may end with an assistant message, which llama.cpp continues in place rather than answering, so a reply cut off partway can be carried on from where it stopped.
 
@@ -264,6 +265,140 @@ impl Client {
             }
         });
         Ok(updates.boxed())
+    }
+}
+
+/// Where a `llama-server`'s own endpoints are found, beside its OpenAI-compatible ones.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Native {
+    /// The server is reached directly, its endpoints at the root the API's `v1` is under.
+    LlamaServer,
+    /// The server is behind `llama-swap`, which passes requests under `upstream/<model>/` on to the server running that model.
+    LlamaSwap,
+}
+
+/// A token as `llama-server`'s tokenizer gives it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Token {
+    /// The bytes of text it stands for, which may be part of a character.
+    pub piece: Vec<u8>,
+}
+
+#[derive(Deserialize)]
+struct Props {
+    default_generation_settings: Option<GenerationSettings>,
+}
+
+#[derive(Deserialize)]
+struct GenerationSettings {
+    n_ctx: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct Templated {
+    prompt: String,
+}
+
+#[derive(Deserialize)]
+struct Tokenized {
+    tokens: Vec<TokenPiece>,
+}
+
+#[derive(Deserialize)]
+struct TokenPiece {
+    piece: RawPiece,
+}
+
+/// A piece is text where it's valid UTF-8 on its own, and otherwise its bytes.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum RawPiece {
+    Text(String),
+    Bytes(Vec<u8>),
+}
+
+impl Client {
+    /// The URL of `endpoint` among the own endpoints of the `llama-server` serving `model`, found as `native` says.
+    fn native_url(&self, native: Native, model: &str, endpoint: &str) -> Url {
+        let mut url = self.base.clone();
+        {
+            let mut segments = url.path_segments_mut().expect("base URLs are http");
+            segments.pop_if_empty();
+            if self.base.path().trim_end_matches('/').ends_with("/v1") {
+                segments.pop();
+            }
+            if native == Native::LlamaSwap {
+                segments.push("upstream").push(model);
+            }
+            segments.push(endpoint);
+        }
+        url
+    }
+
+    fn native(
+        &self,
+        method: reqwest::Method,
+        native: Native,
+        model: &str,
+        endpoint: &str,
+    ) -> reqwest::RequestBuilder {
+        let builder = self
+            .http
+            .request(method, self.native_url(native, model, endpoint));
+        match &self.api_key {
+            Some(key) => builder.bearer_auth(key),
+            None => builder,
+        }
+    }
+
+    /// How many tokens the context of each of the server's slots holds, if it says.
+    pub async fn context_size(&self, native: Native, model: &str) -> Result<Option<u64>, Error> {
+        let request = self.native(reqwest::Method::GET, native, model, "props");
+        let props: Props = checked(request.send().await?).await?.json().await?;
+        Ok(props.default_generation_settings.and_then(|s| s.n_ctx))
+    }
+
+    /// `request`'s conversation as the server's chat template lays it out for the model, without generating anything.
+    pub async fn apply_template(
+        &self,
+        native: Native,
+        request: &ChatRequest,
+    ) -> Result<String, Error> {
+        let model = request.model.as_deref().unwrap_or_default();
+        let request = self
+            .native(reqwest::Method::POST, native, model, "apply-template")
+            .json(request);
+        let templated: Templated = checked(request.send().await?).await?.json().await?;
+        Ok(templated.prompt)
+    }
+
+    /// `text` split into the tokens of `model`, reading special tokens written in it as such, as the server does a templated prompt, though without adding any at the start.
+    pub async fn tokenize(
+        &self,
+        native: Native,
+        model: &str,
+        text: &str,
+    ) -> Result<Vec<Token>, Error> {
+        let request = self
+            .native(reqwest::Method::POST, native, model, "tokenize")
+            .json(&serde_json::json!({
+                "content": text,
+                // The prompt's own special tokens are its whole, so the pieces add up to it.
+                "add_special": false,
+                "parse_special": true,
+                "with_pieces": true,
+            }));
+        let tokenized: Tokenized = checked(request.send().await?).await?.json().await?;
+        Ok(tokenized
+            .tokens
+            .into_iter()
+            .map(|t| Token {
+                piece: match t.piece {
+                    RawPiece::Text(text) => text.into_bytes(),
+                    RawPiece::Bytes(bytes) => bytes,
+                },
+            })
+            .collect())
     }
 }
 

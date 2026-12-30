@@ -39,9 +39,19 @@ async fn replies_by_echoing() {
             (Assistant, Complete, "hello there world"),
         ]
     );
-    // The echo provider counts words as tokens, and takes a second before the first and for each one.
+    // The echo provider counts words as tokens, the whole prompt's and each kind's, and takes a second before the first and for each one.
+    let metadata = client.session(&session).messages[1].metadata.clone();
+    let prompt: u64 = metadata.context.tokens.iter().map(|(_, n)| n).sum();
+    assert!(
+        metadata
+            .context
+            .tokens
+            .contains(&(fools_bar_protocol::schema::ContextKind::User, 3 + 4)),
+        "the user's three words, and those of the tag around them: {:?}",
+        metadata.context.tokens
+    );
     assert_eq!(
-        client.session(&session).messages[1].metadata,
+        metadata,
         Metadata {
             provider: Some("default".to_owned()),
             model: Some("test".to_owned()),
@@ -49,12 +59,14 @@ async fn replies_by_echoing() {
             finished: Some(1_700_000_000_000),
             report: Report {
                 finish_reason: Some("stop".to_owned()),
-                prompt_tokens: Some(3),
+                prompt_tokens: Some(prompt),
                 completion_tokens: Some(3),
                 prompt_ms: Some(1000.0),
                 generation_ms: Some(3000.0),
                 ..Report::default()
             },
+            // What the prompt is made of is checked against a model's server, which is handed the same.
+            context: metadata.context.clone(),
             ..Metadata::default()
         }
     );

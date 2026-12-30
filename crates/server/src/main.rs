@@ -173,27 +173,36 @@ fn providers(config: ConfigFile) -> anyhow::Result<Providers> {
 }
 
 fn entry(name: &str, config: ProviderConfig) -> anyhow::Result<ProviderEntry> {
-    let (provider, models, (slots, share_after_secs)): (Box<dyn Provider>, _, _) = match config {
-        ProviderConfig::Echo(echo) => (
-            Box::new(Echo {
-                delay: Duration::from_millis(echo.delay_ms),
-                word_delay: Duration::from_millis(echo.word_delay_ms),
-                continues: echo.continues,
-                reasons: echo.reasons,
-            }),
-            echo.models,
-            (echo.slots, echo.share_after_secs),
-        ),
-        ProviderConfig::Openai(openai) => (
-            Box::new(OpenAi::new(
-                &openai.url,
-                api_key(name, openai.api_key_file.as_deref())?,
-                openai.prefill,
-            )?),
-            openai.models,
-            (openai.slots, openai.share_after_secs),
-        ),
-    };
+    let (provider, models, (slots, share_after_secs), context): (Box<dyn Provider>, _, _, _) =
+        match config {
+            ProviderConfig::Echo(echo) => (
+                Box::new(Echo {
+                    delay: Duration::from_millis(echo.delay_ms),
+                    word_delay: Duration::from_millis(echo.word_delay_ms),
+                    continues: echo.continues,
+                    reasons: echo.reasons,
+                }),
+                echo.models,
+                (echo.slots, echo.share_after_secs),
+                echo.context,
+            ),
+            ProviderConfig::Openai(openai) => (
+                Box::new({
+                    let provider = OpenAi::new(
+                        &openai.url,
+                        api_key(name, openai.api_key_file.as_deref())?,
+                        openai.prefill,
+                    )?;
+                    match openai.counts {
+                        Some(counts) => provider.counting(counts.into()),
+                        None => provider,
+                    }
+                }),
+                openai.models,
+                (openai.slots, openai.share_after_secs),
+                openai.context,
+            ),
+        };
     let share_after = Duration::from_secs(share_after_secs.unwrap_or(300));
     let slots = match slots {
         None if share_after_secs.is_some() => bail!("share_after_secs needs slots set too"),
@@ -205,6 +214,7 @@ fn entry(name: &str, config: ProviderConfig) -> anyhow::Result<ProviderEntry> {
         provider,
         models,
         slots,
+        context,
     })
 }
 

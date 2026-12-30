@@ -25,6 +25,63 @@ expression: "harness.render(move || view! { <SessionView id=view_id/> }.into_any
 <!>
 </ul>
 <!>
+<h3>Context</h3>
+<div title="Each kind's share of the prompt was counted by the model's tokenizer" class="context">
+<!>
+<div class="total">232 tokens</div>
+<div aria-hidden="true" class="bar">
+<span title="Instructions: 185 · 80%" class="segment instructions" style="width:79.741%;">
+</span>
+<span title="Tools: 28 · 12%" class="segment tools" style="width:12.069%;">
+</span>
+<span title="User: 6 · 3%" class="segment user" style="width:2.586%;">
+</span>
+<span title="Tool calls: 2 · 1%" class="segment calls" style="width:0.862%;">
+</span>
+<span title="Tool results: 11 · 5%" class="segment results" style="width:4.741%;">
+</span>
+<!>
+</div>
+<ul class="kinds">
+<li>
+<span aria-hidden="true" class="swatch instructions">
+</span>
+<span class="kind">Instructions</span>
+<span class="count">185</span>
+<span class="share">80%</span>
+</li>
+<li>
+<span aria-hidden="true" class="swatch tools">
+</span>
+<span class="kind">Tools</span>
+<span class="count">28</span>
+<span class="share">12%</span>
+</li>
+<li>
+<span aria-hidden="true" class="swatch user">
+</span>
+<span class="kind">User</span>
+<span class="count">6</span>
+<span class="share">3%</span>
+</li>
+<li>
+<span aria-hidden="true" class="swatch calls">
+</span>
+<span class="kind">Tool calls</span>
+<span class="count">2</span>
+<span class="share">1%</span>
+</li>
+<li>
+<span aria-hidden="true" class="swatch results">
+</span>
+<span class="kind">Tool results</span>
+<span class="count">11</span>
+<span class="share">5%</span>
+</li>
+<!>
+</ul>
+</div>
+<!>
 <!>
 </aside>
 <ol class="messages">
@@ -51,6 +108,7 @@ expression: "harness.render(move || view! { <SessionView id=view_id/> }.into_any
 <div class="text markdown">
 </div>
 <div class="tool">
+<span class="tool-tokens">13 tokens</span>
 <div class="tool-line">
 <span class="styled-title bold">list sessions</span>
 <!>
@@ -86,8 +144,9 @@ Finish reason: tool_calls" class="meta">echo</div>
 <!>
 <!--<() />-->
 <div title="Model: default / echo
-Prompt tokens: 13
+Prompt tokens: 232
 Generated tokens: 10
+Context: 242 tokens
 Prompt time: 1.00 s
 Generation time: 10.00 s
 Speed: 1.0 tokens/s

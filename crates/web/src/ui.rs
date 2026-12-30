@@ -3,7 +3,8 @@
 use fools_bar_protocol::SessionId;
 use fools_bar_protocol::commands::{self, Command, Draft, Help};
 use fools_bar_protocol::schema::{
-    Author, DEFAULT_AGENT, LinkLabel, MessageStatus, Metadata, Names, Session, SessionStatus,
+    Author, ContextUsage, DEFAULT_AGENT, LinkLabel, MessageStatus, Metadata, Names, Session,
+    SessionStatus, short_count,
 };
 use fools_bar_tools::State;
 use fools_bar_tools::styled::Line;
@@ -532,6 +533,24 @@ pub fn SessionView(
                     }
                 }
                 {move || {
+                    let usages = session.with(|s| s.as_ref().map(context_usages).unwrap_or_default());
+                    (!usages.is_empty()).then(|| {
+                        // An agent's name is only needed to tell its usage from another's.
+                        let named = usages.len() > 1;
+                        let items = usages
+                            .into_iter()
+                            .map(|(author, usage)| {
+                                let label = named.then(|| names.with(|n| n.label(&author).to_owned()));
+                                context_view(label, usage)
+                            })
+                            .collect_view();
+                        view! {
+                            <h3>"Context"</h3>
+                            {items}
+                        }
+                    })
+                }}
+                {move || {
                     let repositories = session.with(|s| {
                         s.as_ref().map(|s| s.repositories.clone()).unwrap_or_default()
                     });
@@ -903,6 +922,7 @@ fn ToolCallView(
     on_open: Option<Callback<SessionId>>,
 ) -> impl IntoView {
     let expanded = RwSignal::new(false);
+    let call_for_tokens = call_id.clone();
     let lines = Memo::new(move |_| {
         let expanded = expanded.get();
         session
@@ -921,12 +941,23 @@ fn ToolCallView(
             })
             .unwrap_or_default()
     });
+    // How much of the context the call and its result take, where it was counted.
+    let tokens = Memo::new(move |_| {
+        session.with(|s| {
+            let result = s.as_ref()?.result(&call_for_tokens)?;
+            result.metadata.tokens.map(|n| match n {
+                1 => "1 token".to_owned(),
+                n => format!("{} tokens", short_count(n)),
+            })
+        })
+    });
     view! {
         <div
             class="tool"
             class:expanded=move || expanded.get()
             on:click=move |_| expanded.update(|e| *e = !*e)
         >
+            {move || tokens.get().map(|tokens| view! { <span class="tool-tokens">{tokens}</span> })}
             {move || lines.get().into_iter().map(|line| line_view(line, on_open)).collect_view()}
         </div>
     }
@@ -962,6 +993,94 @@ fn line_view(line: Line, on_open: Option<Callback<SessionId>>) -> impl IntoView 
     view! { <div class="tool-line">{spans}</div> }
 }
 
+/// How much of its context each agent's latest finished reply filled, for those whose provider counted it, in the order the agents first replied.
+fn context_usages(session: &Session) -> Vec<(Author, ContextUsage)> {
+    let mut usages: Vec<(Author, ContextUsage)> = Vec::new();
+    let replies = session
+        .messages
+        .iter()
+        .filter(|m| matches!(m.author, Author::Agent(_)) && m.status != MessageStatus::Streaming);
+    for message in replies {
+        let Some(usage) = message.metadata.context_usage() else {
+            continue;
+        };
+        match usages
+            .iter_mut()
+            .find(|(author, _)| *author == message.author)
+        {
+            Some((_, latest)) => *latest = usage,
+            None => usages.push((message.author.clone(), usage)),
+        }
+    }
+    usages
+}
+
+/// What share of `of` a count is, such as `4%`.
+fn share(n: u64, of: u64) -> String {
+    match of {
+        0 => String::new(),
+        of => format!("{:.0}%", n as f64 * 100.0 / of as f64),
+    }
+}
+
+/// One agent's context usage: how much of the whole it filled, and a bar and a row for each kind of message it was filled with.
+///
+/// The bar spans the whole context where its size is known, and otherwise just what was used.
+fn context_view(label: Option<String>, usage: ContextUsage) -> impl IntoView {
+    // The reply's own tokens are shown under it, so this is the prompt it was given.
+    let prompt = usage.used - usage.reply;
+    let span = usage.window.unwrap_or(prompt).max(prompt).max(1);
+    let total = match usage.window.filter(|w| *w > 0) {
+        Some(window) => format!(
+            "{} of {} tokens · {:.0}%",
+            short_count(prompt),
+            short_count(window),
+            prompt as f64 * 100.0 / window as f64
+        ),
+        None => format!("{} tokens", short_count(prompt)),
+    };
+    let title = if usage.exact {
+        "Each kind's share of the prompt was counted by the model's tokenizer"
+    } else {
+        "Each kind's share of the prompt is estimated from its characters"
+    };
+    let parts: Vec<(&'static str, &'static str, u64)> = usage
+        .kinds
+        .iter()
+        .map(|(kind, n)| (kind.as_str(), kind.label(), *n))
+        .filter(|(_, _, n)| *n > 0)
+        .collect();
+    let segments = parts
+        .iter()
+        .map(|(class, name, n)| {
+            let width = format!("{:.3}%", *n as f64 * 100.0 / span as f64);
+            let title = format!("{name}: {} · {}", short_count(*n), share(*n, prompt));
+            view! { <span class=format!("segment {class}") style:width=width title=title></span> }
+        })
+        .collect_view();
+    let rows = parts
+        .iter()
+        .map(|(class, name, n)| {
+            view! {
+                <li>
+                    <span class=format!("swatch {class}") aria-hidden="true"></span>
+                    <span class="kind">{*name}</span>
+                    <span class="count">{short_count(*n)}</span>
+                    <span class="share">{share(*n, prompt)}</span>
+                </li>
+            }
+        })
+        .collect_view();
+    view! {
+        <div class="context" title=title>
+            {label.map(|label| view! { <div class="agent">{label}</div> })}
+            <div class="total">{total}</div>
+            <div class="bar" aria-hidden="true">{segments}</div>
+            <ul class="kinds">{rows}</ul>
+        </div>
+    }
+}
+
 /// Everything recorded about how a reply was generated, a line each, for the tooltip of its summary.
 fn details(metadata: &Metadata) -> String {
     let report = &metadata.report;
@@ -981,6 +1100,13 @@ fn details(metadata: &Metadata) -> String {
         (
             "Generated tokens",
             report.completion_tokens.map(|n| n.to_string()),
+        ),
+        (
+            "Context",
+            metadata.context_usage().map(|usage| match usage.window {
+                Some(window) => format!("{} of {window} tokens", usage.used),
+                None => format!("{} tokens", usage.used),
+            }),
         ),
         ("Prompt time", ms(report.prompt_ms)),
         ("Generation time", ms(report.generation_ms)),

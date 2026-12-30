@@ -391,6 +391,75 @@ h2 {
   text-decoration: underline;
 }
 
+/* How much of the model's context an agent's latest reply filled: the total, a thin bar split into what filled it, spanning the whole context where its size is known, and a row for each part. */
+.context + .context {
+  margin-top: 1rem;
+}
+
+.context .agent {
+  font-weight: var(--medium);
+  color: var(--strong);
+}
+
+.context .total {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.context .bar {
+  display: flex;
+  gap: 2px;
+  height: 8px;
+  margin: 0.5rem 0;
+  border-radius: 4px;
+  overflow: hidden;
+  background: var(--shade-2);
+}
+
+.context .segment {
+  min-width: 2px;
+}
+
+/* The rows share their columns, so every count and every share lines up down the list, right-aligned. */
+.context .kinds {
+  display: grid;
+  grid-template-columns: auto 1fr auto auto;
+  align-items: center;
+  column-gap: 0.5rem;
+}
+
+.context .kinds li {
+  display: contents;
+}
+
+.context .kinds li > span:not(.swatch) {
+  padding: 0.1rem 0;
+}
+
+.context .swatch {
+  width: 0.6rem;
+  height: 0.6rem;
+  border-radius: 2px;
+}
+
+.context .count,
+.context .share {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+/* Each kind of message keeps its hue, in a fixed order, while the chat template's framing is a neutral grey. */
+.context .instructions { background: light-dark(#257de0, #338ced); }
+.context .tools { background: light-dark(#f47230, #e76624); }
+.context .user { background: light-dark(#00b894, #00a888); }
+.context .agents { background: light-dark(#f2a600, #d28e05); }
+.context .server { background: light-dark(#ee7fac, #e24d8b); }
+.context .replies { background: light-dark(#008a17, #0aac23); }
+.context .calls { background: light-dark(#6a4ce2, #9887ef); }
+.context .results { background: light-dark(#ec4647, #eb6263); }
+.context .template { background: var(--muted); }
+
 /* A repository's state can run long, so the name takes a line of its own and the state, with the patch link after it, starts under it. */
 .repositories strong {
   display: block;
@@ -869,18 +938,25 @@ form input {
   background: var(--shade-2);
 }
 
-.tool-line:first-child::before {
+.tool-line:first-of-type::before {
   content: "▸ ";
   color: var(--dim);
 }
 
-.tool.expanded .tool-line:first-child::before {
+.tool.expanded .tool-line:first-of-type::before {
   content: "▾ ";
 }
 
 /* The lines after the heading start under it, past its marker, as in the terminal. */
-.tool-line:not(:first-child) {
+.tool-line:not(:first-of-type) {
   padding-left: 2ch;
+}
+
+/* How many tokens the call and its result take, at the right end of its heading. */
+.tool-tokens {
+  float: right;
+  margin-left: 1ch;
+  color: var(--dim);
 }
 
 .styled-title {

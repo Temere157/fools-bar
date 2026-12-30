@@ -25,6 +25,7 @@ expression: "harness.render(move || view! { <SessionView id=view_id/> }.into_any
 <!>
 </ul>
 <!>
+<!>
 <h3>Repositories</h3>
 <ul class="repositories">
 <li>

@@ -21,6 +21,7 @@ expression: "render(&owner, move || view! { <SessionView id=view_id/> }.into_any
 <!>
 <!>
 <!>
+<!>
 </aside>
 <p class="placeholder">This session hasn't been opened on this device while connected, so it can't be shown until it reconnects.</p>
 <!>
