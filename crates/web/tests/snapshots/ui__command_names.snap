@@ -7,11 +7,23 @@ expression: "render_help(\"/\", None)"
 <li id="command-repository" role="option" aria-selected="true" class="selected">
 <code>/repository &lt;url&gt; [branch]</code> <span class="summary">add a repository for the next command to clone into the sandbox</span>
 </li>
+<li id="command-rename" role="option" aria-selected="false" class="">
+<code>/rename &lt;title…&gt;</code> <span class="summary">give the session a new title</span>
+</li>
 <li id="command-stop" role="option" aria-selected="false" class="">
 <code>/stop</code> <span class="summary">stop the session until you write again</span>
 </li>
 <li id="command-continue" role="option" aria-selected="false" class="">
 <code>/continue</code> <span class="summary">carry on without a new message</span>
+</li>
+<li id="command-archive" role="option" aria-selected="false" class="">
+<code>/archive [tree]</code> <span class="summary">hide the session away and hold it until you write in it again</span>
+</li>
+<li id="command-unarchive" role="option" aria-selected="false" class="">
+<code>/unarchive [tree]</code> <span class="summary">bring the session back from the archive</span>
+</li>
+<li id="command-delete" role="option" aria-selected="false" class="">
+<code>/delete [tree]</code> <span class="summary">delete the session, its sandbox and its commits for good</span>
 </li>
 <!>
 </ul>

@@ -16,7 +16,9 @@ use fools_bar_protocol::schema::{
 use fools_bar_protocol::wire::{Hello, Incompatible, ServerMessage};
 use fools_bar_protocol::{DocId, Replica, ServerId, SessionId};
 use fools_bar_server::{Clock, Config, Echo, Listener, Providers, SandboxConfig};
-use fools_bar_web::{App, CLIENT, Client, CommandHelp, Reconnect, SessionView, Sources, Storage};
+use fools_bar_web::{
+    App, CLIENT, Client, CommandHelp, Reconnect, SessionMenu, SessionView, Sources, Storage,
+};
 use leptos::prelude::*;
 use tokio_util::sync::CancellationToken;
 
@@ -1086,5 +1088,95 @@ async fn lists_created_sessions_under_their_creators() {
         })
     );
     harness.flush().await;
+    shutdown.cancel();
+}
+
+#[tokio::test(start_paused = true)]
+async fn folds_archived_sessions_away_and_shows_deleted_ones_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let shutdown = start_server(dir.path(), false);
+    let mut harness = Harness::connect(dir.path()).await;
+
+    let ids: Vec<SessionId> = (1..=4).map(|n| SessionId::from_bytes([n; 8])).collect();
+    harness.client.update(|r| {
+        r.change(&DocId::Index, |tx| {
+            for (id, title) in ids.iter().zip(["kept", "lead", "helper", "gone"]) {
+                schema::add_session(tx, id, title, 0);
+            }
+            let created_by = Link {
+                kind: LinkKind::CreatedBy,
+                session: ids[1].clone(),
+                agent: None,
+                other_agent: Some("default".to_owned()),
+            };
+            schema::add_link(tx, &ids[2], &created_by);
+        })
+    });
+    // Archived with the session it created, from the lead's details, and the last deleted for good.
+    harness.client.set_archived(&ids[1..3], true);
+    harness.client.delete(&ids[3..]);
+    harness.client.rename(&ids[0], "kept, renamed");
+    harness.flush().await;
+    insta::assert_snapshot!(
+        "archived_sessions",
+        harness.render(|| view! { <App/> }.into_any())
+    );
+
+    // Its menu offers to bring it back, alone or with the session created from it, and deleting asks to be confirmed.
+    let lead = ids[1].clone();
+    insta::assert_snapshot!(
+        "session_menu",
+        harness.render(move || {
+            let client = expect_context::<Client>();
+            let index = Memo::new(move |_| client.index());
+            let open = RwSignal::new(true);
+            let renaming = RwSignal::new(None);
+            view! { <SessionMenu id=lead index open renaming/> }.into_any()
+        })
+    );
+
+    let lead = ids[1].clone();
+    harness.client.open(&lead);
+    harness.flush().await;
+    let doc = DocId::Session(lead.clone());
+    harness.pump_until(|r| r.loaded(&doc).then_some(())).await;
+    insta::assert_snapshot!(
+        "archived_session",
+        harness.render(move || view! { <SessionView id=lead/> }.into_any())
+    );
+    // Writing in it brings it back.
+    harness.client.post(&ids[1], "still needed");
+    assert_eq!(harness.client.index().get(&ids[1]).unwrap().archived, None);
+
+    let gone = ids[3].clone();
+    insta::assert_snapshot!(
+        "deleted_session",
+        harness.render(move || view! { <SessionView id=gone/> }.into_any())
+    );
+    harness.flush().await;
+    shutdown.cancel();
+}
+
+#[tokio::test(start_paused = true)]
+async fn deletes_a_session_with_its_command() {
+    let dir = tempfile::tempdir().unwrap();
+    let shutdown = start_server(dir.path(), false);
+    let mut harness = Harness::connect(dir.path()).await;
+    let id = harness.client.create_session("doomed", "default");
+    harness.flush().await;
+
+    let Draft::Command(delete) = commands::parse("/delete", commands::Client::Web) else {
+        panic!("/delete is a command");
+    };
+    assert_eq!(
+        delete.confirm(),
+        Some("send again to delete this session for good")
+    );
+    harness.client.run(&id, &delete);
+    harness.flush().await;
+    let doc = DocId::Session(id.clone());
+    harness.pump_until(|r| r.is_gone(&doc).then_some(())).await;
+    assert!(harness.client.deleted(&id));
+    assert!(harness.client.index().sessions.is_empty());
     shutdown.cancel();
 }

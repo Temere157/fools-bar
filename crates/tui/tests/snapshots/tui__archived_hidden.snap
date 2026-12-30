@@ -1,0 +1,16 @@
+---
+source: crates/tui/tests/tui.rs
+expression: harness.screen()
+---
+"┌sessions · 1 archived, hidden───────────────────┐"
+"│>   second                                      │"
+"│                                                │"
+"│                                                │"
+"│                                                │"
+"│                                                │"
+"│                                                │"
+"│                                                │"
+"│                                                │"
+"│                                                │"
+"└────────────────────────────────────────────────┘"
+"connected · enter open · n new · a show archived  "

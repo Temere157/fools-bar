@@ -814,3 +814,53 @@ async fn lists_created_sessions_under_their_creators() {
     insta::assert_snapshot!("created_session", harness.screen());
     shutdown.cancel();
 }
+
+#[tokio::test(start_paused = true)]
+async fn renames_archives_and_deletes_sessions_with_commands() {
+    let dir = tempfile::tempdir().unwrap();
+    let (socket, shutdown) = start_server(dir.path(), false);
+    let mut harness = Harness::connect(&socket).await;
+    for title in ["first", "second"] {
+        harness.keys("n").await;
+        harness.keys(title).await;
+        harness.key(KeyCode::Enter).await;
+        harness.key(KeyCode::Esc).await;
+    }
+    harness.wait_idle().await;
+    let index = Index::read(harness.app.replica.doc(&DocId::Index).unwrap()).unwrap();
+    let top = index.tree()[0].entry.id.clone();
+    let other = index.tree()[1].entry.id.clone();
+
+    // Renamed and archived from inside it.
+    harness.key(KeyCode::Up).await;
+    harness.key(KeyCode::Enter).await;
+    let doc = DocId::Session(top.clone());
+    harness.pump_until(|r| r.loaded(&doc).then_some(())).await;
+    harness.keys("/rename renamed").await;
+    harness.key(KeyCode::Enter).await;
+    harness.keys("/archive").await;
+    harness.key(KeyCode::Enter).await;
+    insta::assert_snapshot!("archived", harness.screen());
+    harness.key(KeyCode::Esc).await;
+    insta::assert_snapshot!("archived_hidden", harness.screen());
+    harness.keys("a").await;
+    insta::assert_snapshot!("archived_shown", harness.screen());
+    let index = Index::read(harness.app.replica.doc(&DocId::Index).unwrap()).unwrap();
+    let entry = index.get(&top).unwrap();
+    assert_eq!(entry.title, "renamed");
+    assert!(entry.archived.is_some());
+
+    // Deleting asks to be sent again, and then leaves the session for the list.
+    harness.key(KeyCode::Enter).await;
+    let doc = DocId::Session(other.clone());
+    harness.pump_until(|r| r.loaded(&doc).then_some(())).await;
+    harness.keys("/delete").await;
+    harness.key(KeyCode::Enter).await;
+    insta::assert_snapshot!("delete_armed", harness.screen());
+    harness.key(KeyCode::Enter).await;
+    assert!(!harness.app.replica.is_open(&doc));
+    insta::assert_snapshot!("deleted", harness.screen());
+    let index = Index::read(harness.app.replica.doc(&DocId::Index).unwrap()).unwrap();
+    assert!(index.is_deleted(&other));
+    shutdown.cancel();
+}

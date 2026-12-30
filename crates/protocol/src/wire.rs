@@ -3,13 +3,14 @@
 //! The server starts every connection with a [`Hello`], naming itself and its versions, and a client sends nothing until it has checked them.
 //! The client then opens the documents it wants and both sides exchange Automerge sync messages for each, until it closes them or disconnects.
 //! The server keeps one sync state per connection and document, so a reconnecting client starts over with a fresh one and sync works out what each side is missing.
+//! A document the server has deleted, it refuses to open or keep syncing, telling the client it's gone, so a copy the client still holds never brings it back.
 
 use serde::{Deserialize, Serialize};
 
 use crate::{DocId, ServerId};
 
 /// The version of these messages, which a client must match exactly to talk to a server.
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ClientMessage {
@@ -31,6 +32,10 @@ pub enum ServerMessage {
     Hello(Hello),
     /// An encoded Automerge sync message.
     Sync(DocId, Vec<u8>),
+    /// The document has been deleted, so the server won't sync it: the client should drop its copy, rather than open it again.
+    ///
+    /// Sent in answer to opening a deleted document, and to every connection that has one open when it's deleted; sync for it after that is ignored.
+    Gone(DocId),
 }
 
 /// What a client checks before it sends anything: which server's state it reached, and whether it can talk to it.

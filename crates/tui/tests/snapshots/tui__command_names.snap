@@ -2,13 +2,13 @@
 source: crates/tui/tests/tui.rs
 expression: harness.screen()
 ---
-"┌work────────────────────────────────────────────┐"
-"└────────────────────────────────────────────────┘"
 "┌command─────────────────────────────────────────┐"
 "│> /repository <url> [branch]  add a repository f│"
+"│  /rename <title…>  give the session a new title│"
 "│  /stop  stop the session until you write again │"
 "│  /continue  carry on without a new message     │"
-"│  /quit  quit the client                        │"
+"│  /archive [tree]  hide the session away and hol│"
+"│  /unarchive [tree]  bring the session back from│"
 "└────────────────────────────────────────────────┘"
 "┌message─────────────────────────────────────────┐"
 "│/▏                                              │"

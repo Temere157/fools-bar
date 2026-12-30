@@ -7,8 +7,8 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use common::{Client, TestServer, http_get};
-use fools_bar_protocol::SessionId;
-use fools_bar_protocol::schema::{Author, MessageStatus, Session};
+use fools_bar_protocol::schema::{self, Author, MessageStatus, Session};
+use fools_bar_protocol::{DocId, SessionId};
 use fools_bar_server::{Commits, Echo, Providers, SandboxConfig};
 use serde_json::json;
 
@@ -439,6 +439,85 @@ async fn commits_as_the_configuration_says_with_its_trailers() {
             "default (bot) <bot+default@example.com>\ntwo\n\n{trailers}\nHooked: yes\n\n\
              default (bot) <bot+default@example.com>\none\n\n{trailers}\nHooked: yes"
         )
+    );
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn deleting_a_session_removes_its_sandbox_and_refs_and_nothing_else() {
+    let dir = tempfile::tempdir().unwrap();
+    let url = upstream(dir.path());
+    let server = start(dir.path());
+    let mut client = Client::connect(&server.socket).await;
+    let doomed = client.create_session(1, "doomed").await;
+    let kept = client.create_session(2, "kept").await;
+    for session in [&doomed, &kept] {
+        client.add_repository(session, &url, None).await;
+        shell(
+            &mut client,
+            session,
+            "cd project && git commit -q --allow-empty -m work",
+        )
+        .await;
+        let (status, _) = http_get(
+            &server.socket,
+            &format!("/api/sessions/{session}/repositories/project.patch"),
+        )
+        .await;
+        assert_eq!(status, 200);
+    }
+    // What a command can leave that a plain removal would trip over or follow: a directory it can't be removed from, and a link out of the sandbox.
+    let outside = dir.path().join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    std::fs::write(outside.join("precious"), "keep me").unwrap();
+    shell(
+        &mut client,
+        &doomed,
+        &format!(
+            "mkdir -p stuck/inner && touch stuck/inner/file && chmod a-w stuck/inner stuck && ln -s {} out",
+            outside.display()
+        ),
+    )
+    .await;
+    let sandboxes = dir.path().join("state/sandboxes");
+    assert!(sandboxes.join(doomed.as_str()).exists());
+
+    client
+        .replica
+        .change(&DocId::Index, |tx| schema::delete_session(tx, &doomed, 0));
+    client.flush().await;
+    let mirrors: Vec<_> = std::fs::read_dir(dir.path().join("state/mirrors"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    let session_refs = |session: &SessionId| {
+        git(
+            &mirrors[0],
+            &[
+                "for-each-ref",
+                "--format=%(refname)",
+                &format!("refs/sessions/{session}/"),
+            ],
+        )
+    };
+    for _ in 0..600 {
+        if !sandboxes.join(doomed.as_str()).exists() && session_refs(&doomed).is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(!sandboxes.join(doomed.as_str()).exists());
+    assert_eq!(session_refs(&doomed), "");
+    // The other session keeps everything, and nothing outside the sandbox went with it.
+    assert!(sandboxes.join(kept.as_str()).exists());
+    assert_eq!(session_refs(&kept).lines().count(), 2);
+    assert_eq!(
+        std::fs::read_to_string(outside.join("precious")).unwrap(),
+        "keep me"
+    );
+    assert_eq!(
+        shell(&mut client, &kept, "cd project && git log -1 --format=%s").await,
+        "work"
     );
     server.stop().await;
 }

@@ -124,7 +124,7 @@ a {
   pointer-events: none;
 }
 
-.session-list .sessions {
+.session-list .scroll {
   position: relative;
   flex: 1;
   min-height: 0;
@@ -222,6 +222,98 @@ h2 {
 
 .sessions li.selected .links {
   font-weight: normal;
+}
+
+/* Archived sessions are folded away under the list, and dimmer than the rest once unfolded. */
+.archived {
+  margin-top: 0.75rem;
+}
+
+.archived summary {
+  cursor: pointer;
+  padding: 0.3rem 0.5rem;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+
+.archived .sessions a {
+  color: var(--muted);
+}
+
+/* Each session's row has a menu of what can be done to it, behind a button shown on its right while the row is pointed at, focused, selected or has its menu open, and always where nothing can be pointed at. */
+.sessions li {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.sessions li > a,
+.sessions li > .rename {
+  flex: 1;
+  min-width: 0;
+}
+
+.sessions .rename {
+  padding: 0;
+}
+
+.sessions .rename input {
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.session-menu .more {
+  visibility: hidden;
+  padding: 0.1rem 0.45rem;
+  color: var(--muted);
+  background: none;
+}
+
+.sessions li:hover .more,
+.sessions li:focus-within .more,
+.sessions li.selected .more,
+.sessions li.menu-open .more {
+  visibility: visible;
+}
+
+@media (hover: none) {
+  .session-menu .more {
+    visibility: visible;
+  }
+}
+
+.session-menu .more:hover {
+  background: var(--shade-3);
+}
+
+.session-menu .menu {
+  position: absolute;
+  z-index: 1;
+  right: 0;
+  top: 100%;
+  display: flex;
+  flex-direction: column;
+  min-width: 12rem;
+  padding: 0.25rem;
+  background: var(--shade-2);
+  border-radius: 0.5rem;
+  box-shadow: 0 0.25rem 1rem rgb(0 0 0 / 0.2);
+}
+
+.session-menu .menu button {
+  text-align: left;
+  font-weight: normal;
+  color: var(--fg);
+  background: none;
+}
+
+.session-menu .menu button:hover {
+  background: var(--shade-3);
+}
+
+/* Deleting can't be undone, so it's marked apart. */
+.session-menu .menu button.danger {
+  color: var(--red);
 }
 
 /* The sidebar's fields sit on its shade, so they take the next one. */
@@ -459,6 +551,15 @@ h2 {
 .context .calls { background: light-dark(#6a4ce2, #9887ef); }
 .context .results { background: light-dark(#ec4647, #eb6263); }
 .context .template { background: var(--muted); }
+
+/* Beside the title of an archived session. */
+.session > header .badge {
+  font-size: 0.8rem;
+  color: var(--muted);
+  background: var(--shade-2);
+  border-radius: 0.3rem;
+  padding: 0.1rem 0.4rem;
+}
 
 /* A repository's state can run long, so the name takes a line of its own and the state, with the patch link after it, starts under it. */
 .repositories strong {

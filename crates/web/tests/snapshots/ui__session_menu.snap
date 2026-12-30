@@ -1,0 +1,15 @@
+---
+source: crates/web/tests/ui.rs
+expression: "harness.render(move ||\n{\n    let client = expect_context::<Client>(); let index =\n    Memo::new(move |_| client.index()); let open = RwSignal::new(true); let\n    renaming = RwSignal::new(None); view!\n    { <SessionMenu id=lead index open renaming/> }.into_any()\n})"
+---
+<div class="session-menu">
+<button type="button" aria-label="Session actions" aria-haspopup="menu" aria-expanded="true" class="more">⋯</button>
+<div role="menu" class="menu">
+<button type="button" role="menuitem" class="">Rename</button>
+<button type="button" role="menuitem" class="">Unarchive</button>
+<button type="button" role="menuitem" class="">Unarchive with the session created from it</button>
+<button type="button" role="menuitem" class="danger">Delete</button>
+<button type="button" role="menuitem" class="danger">Delete with the session created from it</button>
+<!>
+</div>
+</div>

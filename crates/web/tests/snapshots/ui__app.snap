@@ -8,15 +8,24 @@ expression: "harness.render(|| view! { <App/> }.into_any())"
 <h2>Sessions</h2>
 <div class="session-list">
 <img class="logo" src="logo.svg" alt="fools-bar">
+<div class="scroll">
 <ul class="sessions">
 <li class="">
 <a href="sessions/1Ajszg3RAw2" title="Open session 1Ajszg3RAw2">
 <span class="activity idle">
 </span>greeting<!>
 </a>
+<div class="session-menu">
+<button type="button" aria-label="Session actions" aria-haspopup="menu" aria-expanded="false" class="more">⋯</button>
+<!>
+<!--<() />-->
+</div>
 </li>
 <!>
 </ul>
+<!>
+<!--<() />-->
+</div>
 </div>
 <form class="new-session">
 <input type="text" placeholder="New session title">

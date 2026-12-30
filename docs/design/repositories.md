@@ -281,5 +281,4 @@ The test checks that it is there for commands in the repository and not outside 
 - Creating forks and opening pull requests through each forge's API.
 - Managing credentials from a client.
 - Remembering approvals across sessions, for a repository or an owner.
-- Deleting a session's refs in the mirrors with the session, once [sessions](sessions.md#still-to-do) can be deleted.
-- Pruning mirrors that no session lists any more.
+- Pruning mirrors that no session lists any more, and collecting the objects only a [deleted](sessions.md#deleting) session's refs held.

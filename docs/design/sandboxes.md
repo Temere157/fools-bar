@@ -87,4 +87,3 @@ The system unit's hardening has not yet been tested; a NixOS VM test could start
 - A stronger boundary, such as a VM, for agents that read a large amount of untrusted content.
 - Processes that keep running between commands.
 - Streaming a command's output into its result while it runs, once tools support streaming results.
-- Deleting a sandbox together with its session, once [sessions](sessions.md#still-to-do) can be deleted.

@@ -162,6 +162,47 @@ A session opens at the end of the copy the client already has, such as the one t
 Once it does, it moves on to where the new messages start, which is below where it opened, or if there are none, to the end again, so it only ever moves forward.
 A page shown again with nothing new stays where the user left it.
 
+## Renaming
+
+The user can rename a session, by `/rename` or from its menu in the web UI's list.
+Each session in the list has a menu, behind a `⋯` button, for renaming, archiving and deleting it, so none of them needs the session opened first.
+The title is on the session's entry in the index, which clients write, so renaming is an edit like any other, and two renames made at once keep one of the two.
+
+## Archiving
+
+A session the user is done with for now can be archived, to get it out of the list without losing it.
+Archiving records when it happened on the session's entry in the index, and bringing the session back removes that, so either is an edit any client can make, offline too, and the list knows which are archived without opening any session.
+Both clients list archived sessions apart from the rest: the web UI folds them away under the list, and the terminal client leaves them out until asked to show them, dim, after the rest.
+Each keeps the shape of the tree within its own group, so a session archived with those it created keeps them under it, and one whose creator is archived moves to the top level of the rest.
+
+An archived session is held as a [stopped](#stopping) one is: whatever it was doing is cut off and finished off the same way, and it answers nothing, not even the user, until it's brought back.
+Unlike a stop, the hold is the entry's field rather than a message, so archiving doesn't add to the conversation, and the session carries on with whatever it's owed once brought back, answering what came meanwhile in one reply.
+Hidden sessions doing work would be surprising, which is why archiving holds the session rather than only hiding it.
+Writing in an archived session, or asking it to continue, brings it back, as both mean the user wants it answering again.
+The index is watched separately from each session's document, so the server wakes a session's task when its entry is archived or brought back.
+
+The web UI also removes its stored copies of archived sessions, so they don't take up room the sessions in use could have; one opened again is fetched from the server.
+
+## Deleting
+
+Deleting a session removes it for good: its document, its sandbox, and its refs in the mirrors.
+It's the one thing a client does to a session that can't be undone, so both clients ask for it to be [confirmed](commands.md#commands-that-cant-be-undone), and archiving is there for anything the user may want back.
+
+The hard part is that every copy of a document merges with every other: a client holding a copy of a deleted session, such as the web UI's stored one or a terminal client that was offline, would otherwise send it back on reconnecting, and the server would take it for a session it hadn't seen.
+So deleting leaves the session's entry in the index as a tombstone: the client records when it was deleted and drops everything but the title.
+The tombstone is how every replica knows the session is gone, and is kept for good, since it's small and a copy could turn up at any time.
+Its title still labels what the session wrote in other sessions, marked as deleted.
+A separate map of deleted sessions was turned down because the index has no such map in the first change every replica makes, and two replicas creating it would keep only one's entries; the entry already exists on every replica.
+
+The server acts on a tombstone as it does on everything else, from the documents: it stops the session's task, deletes the document's file, and refuses to open or create it again, then removes the sandbox and the refs once the task has stopped.
+Every start of the server does the same for every tombstone, finding nothing to do for those already removed, so a removal cut off by a crash is finished then.
+The sync protocol tells a client the document is gone, both when it asks to open one that's deleted and when one it has open is deleted, and ignores what the client sends for it after, so the client drops its copy rather than bringing it back.
+A message for this was needed because a reconnecting client reopens its documents before it has the index, so it can't know from the tombstone in time.
+
+Deleting a session deletes only that session, so the sessions it created stay, listed at the top level.
+Both clients can archive, bring back or delete a session together with every session created from it, and theirs, as agents that create sessions leave more behind than anything else.
+An export of a deleted session goes with its refs, so links to its patch in other sessions stop working, but commits already imported stay in the sessions that imported them.
+
 ## Reasoning
 
 A reasoning model thinks before it writes its reply, and the reply records that thinking alongside its text rather than in it.
@@ -338,7 +379,9 @@ A version that is newer but still readable, such as a schema that only added opt
 
 ## Still to do
 
-- Deleting sessions: nothing removes a session from the index, or a document from disk, yet.
+- Filtering the sessions list by title, for when there are too many to scan.
+- Pinning a session to the top of the list.
+- Archiving sessions on their own once they've been idle, with nothing unread, for a while, off unless configured.
 - Showing models: the configuration can set up several providers, each offering several models, and an agent's template chooses one, but clients only see the model each template uses, not the lists on offer.
 - Swapping slots: `llama-server` can save a slot's cache to disk and restore it, which would let a session given a slot back after sharing it carry on without processing its conversation again.
 - Showing failures: a reply that keeps failing in a way that may clear up, such as the model's server being unreachable, is retried forever, and the reason is only logged; clients see the session running with no progress.

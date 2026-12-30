@@ -113,8 +113,8 @@ try:
     server.send_signal(signal.SIGKILL)
     server.wait()
     driver.refresh()
-    wait.until(lambda _: text_of(".sessions li") == "browser")
-    find(".sessions li").click()
+    wait.until(lambda _: text_of(".sessions li a") == "browser")
+    find(".sessions li a").click()
     wait.until(lambda _: text_of(".message.assistant .text") == "one two three four five six")
     wait.until(lambda _: seconds_to_next_try() is not None)
 

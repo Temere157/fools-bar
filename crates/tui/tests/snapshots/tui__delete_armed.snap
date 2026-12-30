@@ -1,0 +1,16 @@
+---
+source: crates/tui/tests/tui.rs
+expression: harness.screen()
+---
+"┌second──────────────────────────────────────────┐"
+"│                                                │"
+"│                                                │"
+"└────────────────────────────────────────────────┘"
+"┌command─────────────────────────────────────────┐"
+"│> /delete [tree]  delete the session, its sandbo│"
+"│send again to delete this session for good      │"
+"└────────────────────────────────────────────────┘"
+"┌message─────────────────────────────────────────┐"
+"│/delete▏                                        │"
+"└────────────────────────────────────────────────┘"
+"connected · esc hide                              "

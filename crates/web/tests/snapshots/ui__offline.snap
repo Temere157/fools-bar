@@ -8,21 +8,35 @@ expression: "render(&owner, move ||\n{\n    view!\n    {\n        <App/><Session
 <h2>Sessions</h2>
 <div class="session-list">
 <img class="logo" src="logo.svg" alt="fools-bar">
+<div class="scroll">
 <ul class="sessions">
 <li class="">
 <a href="sessions/2Weux4NkYPA" title="Open session 2Weux4NkYPA">
 <span class="activity idle">
 </span>elsewhere<!>
 </a>
+<div class="session-menu">
+<button type="button" aria-label="Session actions" aria-haspopup="menu" aria-expanded="false" class="more">⋯</button>
+<!>
+<!--<() />-->
+</div>
 </li>
 <li class="">
 <a href="sessions/1Ajszg3RAw2" title="Open session 1Ajszg3RAw2">
 <span class="activity idle">
 </span>trip<!>
 </a>
+<div class="session-menu">
+<button type="button" aria-label="Session actions" aria-haspopup="menu" aria-expanded="false" class="more">⋯</button>
+<!>
+<!--<() />-->
+</div>
 </li>
 <!>
 </ul>
+<!>
+<!--<() />-->
+</div>
 </div>
 <form class="new-session">
 <input type="text" placeholder="New session title">
@@ -46,6 +60,7 @@ expression: "render(&owner, move ||\n{\n    view!\n    {\n        <App/><Session
 <header>
 <button type="button" aria-label="Back to sessions" class="back">‹</button>
 <h2>trip</h2>
+<!>
 <button type="button" aria-controls="session-details" aria-expanded="true" title="Hide the session's details" aria-label="Session details" class="details-toggle shown">
 <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true">
 <rect x="2.5" y="3.5" width="15" height="13" rx="2" fill="none" stroke="currentColor" stroke-width="1.5">

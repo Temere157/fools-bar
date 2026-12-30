@@ -22,6 +22,8 @@ pub struct Replica {
     server: Option<ServerId>,
     /// Whether the server has greeted the current connection, so the replica can send it the copies.
     greeted: bool,
+    /// The documents the server has said are deleted, which are never opened again.
+    gone: std::collections::BTreeSet<DocId>,
 }
 
 struct Doc {
@@ -64,6 +66,8 @@ pub enum Received {
         previous: ServerId,
         copies: Vec<(DocId, Automerge)>,
     },
+    /// The server said the document has been deleted, so the replica dropped its copy, if it had one open, and won't open it again.
+    Gone(DocId),
 }
 
 impl Replica {
@@ -84,11 +88,11 @@ impl Replica {
         self.server.as_ref()
     }
 
-    /// Starts syncing a document, doing nothing if it's already open.
+    /// Starts syncing a document, doing nothing if it's already open or [gone](Self::is_gone).
     ///
     /// The document starts out empty, so it can be edited at once; creating a session is opening its document and listing it in the index.
     pub fn open(&mut self, id: DocId) {
-        if self.docs.contains_key(&id) {
+        if self.docs.contains_key(&id) || self.gone.contains(&id) {
             return;
         }
         let doc = new_doc(&id);
@@ -99,7 +103,7 @@ impl Replica {
     ///
     /// Unlike [`open`](Self::open), the empty copy counts as [loaded](Self::loaded) straight away, since there's nothing more for the server to send, so a client can show it while it can't reach the server.
     pub fn create(&mut self, id: DocId) {
-        if self.docs.contains_key(&id) {
+        if self.docs.contains_key(&id) || self.gone.contains(&id) {
             return;
         }
         let doc = new_doc(&id);
@@ -111,7 +115,7 @@ impl Replica {
     /// The copy counts as [loaded](Self::loaded) straight away, so a client can show it while it can't reach the server, and changes made to it then reach the server once it can.
     /// A copy that can't be read is dropped and the document opened empty, as it would be without one.
     pub fn open_saved(&mut self, id: DocId, saved: &[u8]) {
-        if self.docs.contains_key(&id) {
+        if self.docs.contains_key(&id) || self.gone.contains(&id) {
             return;
         }
         // Loading gives the copy an actor of its own, so two clients restoring the same copy don't share one.
@@ -157,6 +161,11 @@ impl Replica {
 
     pub fn is_open(&self, id: &DocId) -> bool {
         self.docs.contains_key(id)
+    }
+
+    /// Whether the server has said the document is deleted.
+    pub fn is_gone(&self, id: &DocId) -> bool {
+        self.gone.contains(id)
     }
 
     pub fn doc(&self, id: &DocId) -> Option<&Automerge> {
@@ -215,6 +224,15 @@ impl Replica {
                 self.queue_sync(&id);
                 Ok(Received::Sync(Some(id)))
             }
+            ServerMessage::Gone(id) => {
+                if !self.greeted {
+                    return Err(ReceiveError::NotGreeted);
+                }
+                // The server stops syncing it on its side, so it isn't told of the close.
+                self.docs.remove(&id);
+                self.gone.insert(id.clone());
+                Ok(Received::Gone(id))
+            }
         }
     }
 
@@ -230,6 +248,8 @@ impl Replica {
                     .filter(|(_, d)| d.whole || d.ever_heard_from_server)
                     .map(|(id, d)| (id, d.doc))
                     .collect();
+                // Another server's state never had the documents this one deleted.
+                self.gone.clear();
                 Received::OtherServer { previous, copies }
             }
             _ => Received::Greeted,

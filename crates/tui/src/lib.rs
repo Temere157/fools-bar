@@ -9,6 +9,7 @@
 //! Under a reply that's no longer being written goes a dim line summing up its metadata.
 //! Agents are labelled by their template's display name, if it has one, from the catalogue the server keeps.
 //! A new session is given the agent picked from the catalogue below its title.
+//! Archived sessions are left out of the list until `a` shows them, dim, after the rest; a session deleted, here or elsewhere, is left for the list as soon as the client hears of it.
 //! A draft starting with `/` is a command, with the commands it could be, or the arguments of the one it is, listed above the input as it's typed.
 //!
 //! Ctrl+C stops the session on screen while it's running, as `/stop` does.
@@ -119,8 +120,12 @@ pub struct App {
     command: usize,
     /// Whether the help for the draft's command is hidden, until the draft changes.
     help_hidden: bool,
-    /// Why the draft couldn't be sent, until it changes.
+    /// Why the draft couldn't be sent, or what sending it again would do, until it changes.
     error: Option<String>,
+    /// A draft whose command has to be confirmed, sent once, so sending it again runs it.
+    armed: Option<String>,
+    /// Whether the sessions list shows archived sessions.
+    show_archived: bool,
     /// Whether replies' reasoning and tool calls are shown in full, rather than folded.
     unfold: bool,
     connected: bool,
@@ -148,6 +153,8 @@ impl App {
             command: 0,
             help_hidden: false,
             error: None,
+            armed: None,
+            show_archived: false,
             unfold: false,
             connected: false,
             first_new: None,
@@ -187,8 +194,31 @@ impl App {
             self.input.clear();
             self.screen = Screen::Sessions { selected: 0 };
         }
+        self.leave_deleted();
         self.mark_seen();
         Ok(())
+    }
+
+    /// Goes back to the list from a session that's been deleted, which there's nothing more to see of.
+    fn leave_deleted(&mut self) {
+        let Screen::Session { id } = &self.screen else {
+            return;
+        };
+        let doc = DocId::Session(id.clone());
+        if self.replica.is_gone(&doc) || self.index().is_deleted(id) {
+            self.replica.close(&doc);
+            self.clear_input();
+            self.screen = Screen::Sessions { selected: 0 };
+        }
+    }
+
+    /// The sessions the list shows, in order: those not archived, then, if they're shown, those archived.
+    fn listed<'a>(&self, index: &'a Index) -> Vec<TreeEntry<'a>> {
+        let mut listed = index.tree();
+        if self.show_archived {
+            listed.extend(index.archived_tree());
+        }
+        listed
     }
 
     /// Records that the user has seen the session on screen's new messages, and where they start if it's just been opened.
@@ -235,9 +265,7 @@ impl App {
         self.replica
             .doc(&DocId::Index)
             .and_then(|doc| Index::read(doc).ok())
-            .unwrap_or(Index {
-                sessions: Vec::new(),
-            })
+            .unwrap_or_default()
     }
 
     fn catalogue(&self) -> Catalogue {
@@ -254,6 +282,8 @@ impl App {
         self.hold_mark = false;
         self.input.clear();
         self.screen = Screen::Session { id };
+        // The server can have said it's deleted before the index says so, and then it doesn't open.
+        self.leave_deleted();
         self.mark_seen();
     }
 
@@ -268,11 +298,26 @@ impl App {
         self.quit_armed = None;
         let index = self.index();
         let catalogue = self.catalogue();
+        let listed: Vec<SessionId> = self
+            .listed(&index)
+            .iter()
+            .map(|t| t.entry.id.clone())
+            .collect();
         match &mut self.screen {
             Screen::Sessions { selected } => {
-                let count = index.sessions.len();
+                let count = listed.len();
                 match key.code {
                     KeyCode::Char('q') => self.quit = true,
+                    KeyCode::Char('a') => {
+                        // Keeps the same session selected, unless it's one being hidden.
+                        let at = listed.get(*selected).cloned();
+                        self.show_archived = !self.show_archived;
+                        let listed = self.listed(&index);
+                        let selected = at
+                            .and_then(|id| listed.iter().position(|t| t.entry.id == id))
+                            .unwrap_or(0);
+                        self.screen = Screen::Sessions { selected };
+                    }
                     KeyCode::Char('n') => {
                         self.input.clear();
                         let agent = catalogue
@@ -287,8 +332,8 @@ impl App {
                         *selected = (*selected + 1).min(count.saturating_sub(1));
                     }
                     KeyCode::Enter => {
-                        if let Some(listed) = index.tree().get(*selected) {
-                            self.open_session(listed.entry.id.clone());
+                        if let Some(id) = listed.get(*selected) {
+                            self.open_session(id.clone());
                         }
                     }
                     _ => {}
@@ -340,14 +385,11 @@ impl App {
                     KeyCode::Esc if help.is_some() || self.error.is_some() => {
                         self.help_hidden = true;
                         self.error = None;
+                        self.armed = None;
                     }
                     KeyCode::Esc => {
                         let doc = DocId::Session(id.clone());
-                        let selected = index
-                            .tree()
-                            .iter()
-                            .position(|t| t.entry.id == id)
-                            .unwrap_or(0);
+                        let selected = listed.iter().position(|l| *l == id).unwrap_or(0);
                         self.replica.close(&doc);
                         self.clear_input();
                         self.screen = Screen::Sessions { selected };
@@ -375,6 +417,7 @@ impl App {
                         self.command = 0;
                         self.help_hidden = false;
                         self.error = None;
+                        self.armed = None;
                     }
                 }
             }
@@ -426,6 +469,7 @@ impl App {
         self.command = 0;
         self.help_hidden = false;
         self.error = None;
+        self.armed = None;
     }
 
     /// What to show of the commands for the draft, if it's a command and the help isn't hidden; the cursor is always at the end of the draft.
@@ -443,6 +487,10 @@ impl App {
             Draft::Message(text) => {
                 let text = text.to_owned();
                 let now = (self.sources.now_ms)();
+                // Writing in an archived session brings it back, to answer.
+                self.replica.change(&DocId::Index, |tx| {
+                    schema::unarchive_session(tx, id);
+                });
                 self.replica.change(&doc, |tx| {
                     let message = schema::new_message_id();
                     schema::push_message(
@@ -461,13 +509,32 @@ impl App {
                 self.quit = true;
             }
             Draft::Command(invocation) => {
+                if let Some(confirm) = invocation.confirm()
+                    && self.armed.as_deref() != Some(self.input.as_str())
+                {
+                    self.armed = Some(self.input.clone());
+                    self.help_hidden = false;
+                    self.error = Some(confirm.to_owned());
+                    return;
+                }
                 let cx = commands::Context {
                     now: (self.sources.now_ms)(),
                     client: CLIENT,
                     user_agent: None,
                 };
-                self.replica.change(&doc, |tx| invocation.run(tx, &cx));
+                if invocation.edits_index() {
+                    self.replica
+                        .change(&DocId::Index, |tx| invocation.run_on_index(tx, id, &cx));
+                } else {
+                    if invocation.wakes() {
+                        self.replica.change(&DocId::Index, |tx| {
+                            schema::unarchive_session(tx, id);
+                        });
+                    }
+                    self.replica.change(&doc, |tx| invocation.run(tx, &cx));
+                }
                 self.clear_input();
+                self.leave_deleted();
             }
             Draft::Invalid(error) => match completion {
                 Some(completed) => {
@@ -507,7 +574,13 @@ impl App {
 
         let hints = match &self.screen {
             _ if self.quit_armed.is_some() => "ctrl+c again to quit",
-            Screen::Sessions { .. } => "enter open · n new · q quit",
+            Screen::Sessions { .. }
+                if !self.index().sessions.iter().any(|e| e.archived.is_some()) =>
+            {
+                "enter open · n new · q quit"
+            }
+            Screen::Sessions { .. } if self.show_archived => "enter open · n new · a hide archived",
+            Screen::Sessions { .. } => "enter open · n new · a show archived",
             Screen::NewSession { .. } => "enter create · ↑↓ agent · esc cancel",
             Screen::Session { .. } => match self.help() {
                 _ if self.error.is_some() => "esc hide",
@@ -565,18 +638,23 @@ impl App {
             Screen::Sessions { selected } => {
                 let selected = Some(*selected);
                 let index = self.index();
-                let items: Vec<ListItem> = index
-                    .tree()
+                let items: Vec<ListItem> = self
+                    .listed(&index)
                     .into_iter()
                     .map(|TreeEntry { entry, depth }| {
                         let nesting = match depth {
                             0 => String::new(),
                             depth => format!("{}└ ", "  ".repeat(depth - 1)),
                         };
+                        let title = Span::raw(format!("{nesting}{}", entry.title));
+                        let archived = entry.archived.is_some();
                         let mut line = vec![
                             status_marker(entry.status, entry.unseen()),
-                            Span::raw(format!("{nesting}{}", entry.title)),
+                            if archived { title.dim() } else { title },
                         ];
+                        if archived {
+                            line.push(Span::raw("  archived").dim().italic());
+                        }
                         let others = other_links(&index, entry, depth);
                         if !others.is_empty() {
                             line.push(Span::raw(format!("  {others}")).dim());
@@ -584,19 +662,31 @@ impl App {
                         ListItem::new(Line::from(line))
                     })
                     .collect();
+                let archived = index
+                    .sessions
+                    .iter()
+                    .filter(|e| e.archived.is_some())
+                    .count();
+                let title = match archived {
+                    0 => "sessions".to_owned(),
+                    _ if self.show_archived => format!("sessions · {archived} archived"),
+                    n => format!("sessions · {n} archived, hidden"),
+                };
                 let list = List::new(items)
-                    .block(Block::bordered().title("sessions"))
+                    .block(Block::bordered().title(title))
                     .highlight_symbol("> ")
                     .highlight_style(Style::new().add_modifier(Modifier::BOLD));
                 let mut state = ListState::default().with_selected(selected);
                 frame.render_stateful_widget(list, main, &mut state);
             }
             Screen::Session { id } => {
-                let title = self
-                    .index()
-                    .get(id)
-                    .map(|e| e.title.clone())
-                    .unwrap_or_default();
+                let title = match self.index().get(id) {
+                    Some(entry) if entry.archived.is_some() => {
+                        format!("{} · archived", entry.title)
+                    }
+                    Some(entry) => entry.title.clone(),
+                    None => String::new(),
+                };
                 let doc = DocId::Session(id.clone());
                 // With the line the new messages start on, if they're marked.
                 let (text, marker) = if !self.replica.loaded(&doc) {

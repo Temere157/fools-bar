@@ -13,6 +13,10 @@
 //! The user stopping the session is a message too, and while it's the user's last, the session is held.
 //! The task drops whatever reply or tool it's running as soon as it sees the stop, and then finishes off what was cut off, so nothing is left to carry on once the user writes again.
 //! Recording seeing the stop, in the same change as finishing off, marks it acted on, so a stop that arrived just before a crash is acted on at startup, and one the user has already written after is still acted on.
+//! The user archiving the session holds it too, while it stays archived: what it was doing is cut off and finished off as a stop's would be, and it answers nothing, but it carries on with whatever is owed once it's brought back.
+//! Deleting it ends its task, and then removes everything it had: its document, its sandbox and its refs in the mirrors.
+//! The index's tombstones are the record of what's to be removed, so a removal a crash cut off is finished at the next start.
+//!
 //! The user asking the session to continue is a message with no text as well, which asks for a reply; the agent is handed a notice for it only where nothing else would follow the agent's own message, so the conversation never ends with that message.
 
 use std::collections::{HashMap, HashSet};
@@ -37,6 +41,8 @@ use crate::store::{Entry, Store};
 use crate::tools::{self, Tool};
 
 /// Watches the index, starting a task for each session listed in it, until `shutdown`.
+///
+/// A session archived or brought back has its document's subscribers woken, so its task sees it at once, and one deleted has its task stopped and then everything it had removed.
 pub async fn supervise(
     store: Arc<Store>,
     templates: Arc<Templates>,
@@ -45,7 +51,6 @@ pub async fn supervise(
     config: Arc<Config>,
     shutdown: CancellationToken,
 ) {
-    let mut tasks = JoinSet::new();
     let index = match store.get(&DocId::Index) {
         Ok(index) => index,
         Err(e) => {
@@ -54,41 +59,126 @@ pub async fn supervise(
         }
     };
     let mut changed = index.subscribe();
-    let mut running = HashSet::new();
+    let mut running: HashMap<SessionId, Running> = HashMap::new();
+    let mut archived: HashSet<SessionId> = HashSet::new();
+    // Every deleted session whose removal has been started since the server started, so each is started once.
+    let mut removed: HashSet<SessionId> = HashSet::new();
+    let mut removals = JoinSet::new();
     loop {
         let listed = match index.read(Index::read) {
             Ok(listed) => listed,
             Err(e) => {
                 tracing::error!("couldn't read the index: {e:#}");
-                return;
+                break;
             }
         };
+        let deleted: Vec<SessionId> = listed
+            .deleted
+            .into_iter()
+            .map(|d| d.id)
+            .filter(|id| removed.insert(id.clone()))
+            .collect();
+        if !deleted.is_empty() {
+            let mut stopping = Vec::new();
+            for id in &deleted {
+                if let Some(task) = running.remove(id) {
+                    tracing::info!("session {id}: deleted");
+                    task.cancel.cancel();
+                    stopping.push(task.handle);
+                }
+                archived.remove(id);
+                // Removed at once, so clients holding it are told it's gone and nothing brings it back meanwhile.
+                if let Err(e) = store.remove(&DocId::Session(id.clone())) {
+                    tracing::error!("couldn't remove session {id}'s document: {e:#}");
+                }
+            }
+            removals.spawn(remove(
+                deleted,
+                stopping,
+                sandboxes.clone(),
+                repositories.clone(),
+            ));
+        }
         for entry in listed.sessions {
-            if running.insert(entry.id.clone()) {
-                let task = SessionTask {
-                    id: entry.id,
-                    index: index.clone(),
-                    store: store.clone(),
-                    templates: templates.clone(),
-                    sandboxes: sandboxes.clone(),
-                    repositories: repositories.clone(),
-                    config: config.clone(),
-                    shutdown: shutdown.clone(),
-                };
-                tasks.spawn(async move {
-                    let id = task.id.clone();
-                    if let Err(e) = task.run().await {
+            let is_archived = entry.archived.is_some();
+            let was_archived = if is_archived {
+                !archived.insert(entry.id.clone())
+            } else {
+                archived.remove(&entry.id)
+            };
+            if is_archived != was_archived
+                && let Ok(doc) = store.get(&DocId::Session(entry.id.clone()))
+            {
+                doc.poke();
+            }
+            if running.contains_key(&entry.id) {
+                continue;
+            }
+            let cancel = shutdown.child_token();
+            let task = SessionTask {
+                id: entry.id.clone(),
+                index: index.clone(),
+                store: store.clone(),
+                templates: templates.clone(),
+                sandboxes: sandboxes.clone(),
+                repositories: repositories.clone(),
+                config: config.clone(),
+                shutdown: cancel.clone(),
+            };
+            let handle = tokio::spawn(async move {
+                let id = task.id.clone();
+                let gone = DocId::Session(id.clone());
+                let store = task.store.clone();
+                if let Err(e) = task.run().await {
+                    // Deleting a session can cut off a change its task was making.
+                    if store.is_gone(&gone) {
+                        tracing::debug!("session {id} stopped as it was deleted: {e:#}");
+                    } else {
                         tracing::error!("session {id} stopped: {e:#}");
                     }
-                });
-            }
+                }
+            });
+            running.insert(entry.id, Running { cancel, handle });
         }
         tokio::select! {
             () = shutdown.cancelled() => break,
             result = changed.changed() => if result.is_err() { break },
         }
     }
-    while tasks.join_next().await.is_some() {}
+    for task in running.into_values() {
+        let _ = task.handle.await;
+    }
+    while removals.join_next().await.is_some() {}
+}
+
+/// A session's task, and what stops it on its own, for when the session is deleted.
+struct Running {
+    cancel: CancellationToken,
+    handle: tokio::task::JoinHandle<()>,
+}
+
+/// Removes what the deleted `sessions` had besides their documents, once the tasks `stopping` have stopped, so nothing runs in a sandbox as it's removed.
+///
+/// Everything it removes it looks for afresh, so running it again for sessions already removed, as every start of the server does, finds nothing to do.
+async fn remove(
+    sessions: Vec<SessionId>,
+    stopping: Vec<tokio::task::JoinHandle<()>>,
+    sandboxes: Arc<Sandboxes>,
+    repositories: Arc<Repositories>,
+) {
+    for task in stopping {
+        let _ = task.await;
+    }
+    // Their documents are gone, so once these are held nothing can pull out of their sandboxes or clone into them again.
+    let _held = repositories.hold(&sessions).await;
+    for id in &sessions {
+        if let Err(e) = sandboxes.remove(id).await {
+            tracing::error!("couldn't remove session {id}'s sandbox: {e:#}");
+        }
+    }
+    if let Err(e) = repositories.remove_sessions(&sessions).await {
+        tracing::error!("couldn't remove deleted sessions' refs from the mirrors: {e:#}");
+    }
 }
 
 struct SessionTask {
@@ -177,8 +267,9 @@ impl SessionTask {
             let mut session = doc.read(Session::read)?;
             let instance = self.instance(&session);
             let author = instance.author();
+            let archived = self.archived();
             // Before stamping, which would mark the stop seen.
-            if doc.read(schema::unhandled_stop) {
+            if doc.read(schema::unhandled_stop) || (archived && unfinished(&session)) {
                 self.finish_stopped(&doc)?;
                 session = doc.read(Session::read)?;
             }
@@ -194,6 +285,10 @@ impl SessionTask {
                 .change(|tx| schema::set_session_posted(tx, &self.id, session.posted()))?;
             let mut pending = session.pending(&author);
             if pending == Some(Pending::Reply) && gave_up(&session) {
+                pending = None;
+            }
+            // Whatever it's owed waits for it to be brought back.
+            if archived {
                 pending = None;
             }
             if pending == Some(Pending::Reply) && over_limit(&session, &author) {
@@ -327,7 +422,7 @@ impl SessionTask {
                     tokio::pin!(sleep);
                     // A stop needn't wait for the retry, including one that came with the failure.
                     let mut changed = doc.subscribe();
-                    while !doc.read(schema::unhandled_stop) {
+                    while !self.held(&doc) {
                         tokio::select! {
                             () = self.shutdown.cancelled() => return Ok(()),
                             () = &mut sleep => break,
@@ -417,7 +512,7 @@ impl SessionTask {
         }
         let mut changed = doc.subscribe();
         // A stop written since the session was last looked at, before subscribing, wouldn't show as a change.
-        if doc.read(schema::unhandled_stop) {
+        if self.held(doc) {
             return Ok(Holding::Again);
         }
         let acquire = slots.acquire(&self.id, requeued);
@@ -450,7 +545,7 @@ impl SessionTask {
                     return Ok(Holding::Again);
                 }
                 result = changed.changed() => {
-                    if result.is_err() || doc.read(schema::unhandled_stop) {
+                    if result.is_err() || self.held(doc) {
                         return Ok(Holding::Again);
                     }
                     _owing = slots.owe(owed(doc));
@@ -516,7 +611,7 @@ impl SessionTask {
                 }
                 result = changed.changed() => {
                     if result.is_ok() {
-                        if doc.read(schema::unhandled_stop) {
+                        if self.held(doc) {
                             self.interrupt(doc, reply, &mut unframe)?;
                             return Ok(Ended::Stopped);
                         }
@@ -740,7 +835,7 @@ impl SessionTask {
         let mut changed = doc.subscribe();
         for call in &calls {
             let session = doc.read(Session::read)?;
-            if doc.read(schema::unhandled_stop) {
+            if self.held(doc) {
                 return Ok(Ended::Stopped);
             }
             let tool = self.tool(agent, call);
@@ -804,7 +899,7 @@ impl SessionTask {
                                 *slot = None;
                             }
                             result = changed.changed() => {
-                                if result.is_ok() && doc.read(schema::unhandled_stop) {
+                                if result.is_ok() && self.held(doc) {
                                     return Ok(Ended::Stopped);
                                 }
                             }
@@ -933,10 +1028,33 @@ impl SessionTask {
         })
     }
 
+    /// Whether the user has archived the session.
+    fn archived(&self) -> bool {
+        self.index.read(|doc| schema::is_archived(doc, &self.id))
+    }
+
+    /// Whether what the session is doing should be cut off: the user has stopped it, and the server hasn't acted on that yet, or archived it.
+    ///
+    /// Archiving wakes the document's subscribers, so a task waiting on changes to the document sees it.
+    fn held(&self, doc: &Entry) -> bool {
+        doc.read(schema::unhandled_stop) || self.archived()
+    }
+
     fn set_status(&self, status: SessionStatus) -> anyhow::Result<()> {
         self.index
             .change(|tx| schema::set_session_status(tx, &self.id, status))
     }
+}
+
+/// Whether the session has something cut off left to finish off, as [`SessionTask::finish_stopped`] does: a reply or result still streaming, or calls of a finished reply without results.
+fn unfinished(session: &Session) -> bool {
+    session.messages.iter().any(|m| {
+        m.author != Author::User
+            && (m.status == MessageStatus::Streaming
+                || (m.status == MessageStatus::Complete
+                    && m.result.is_none()
+                    && m.calls.iter().any(|c| session.result(&c.id).is_none())))
+    })
 }
 
 /// Waits until the session should give `slot` up while a tool that started `running` runs, as [`Slot::until_wanted`] decides, or forever if the session holds none.

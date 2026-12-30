@@ -90,6 +90,9 @@ An agent with these tools can reach any session on the server.
 The user chooses which templates include them, and a message from another agent is a peer's, as [trust](participants.md#trust) sets out, so it cannot grant anything the user has not.
 Limiting an agent to the sessions it created or that have messaged it may come later if agents turn out to reach sessions they should not.
 
+A session the user has [archived](sessions.md#archiving) still takes messages, so they're there if it's brought back, but the tool's result tells the sender it won't answer until then.
+One the user has [deleted](sessions.md#deleting) can't be reached at all, and a `create_session` call run again after a crash refuses to bring back a session it made that has since been deleted.
+
 ## Stopping loops
 
 The agents of two sessions could message each other forever, with each answer waking the other.
