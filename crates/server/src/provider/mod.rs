@@ -90,8 +90,8 @@ pub fn measure(
     prefill: &str,
 ) -> Vec<(ContextKind, u64)> {
     let mut chars = [0u64; ContextKind::ALL.len()];
-    for (kind, text) in segments(system, tools, conversation, prefill) {
-        chars[kind_index(kind)] += text.chars().count() as u64;
+    for segment in segments(system, tools, conversation, prefill) {
+        chars[kind_index(segment.kind)] += segment.text.chars().count() as u64;
     }
     ContextKind::ALL
         .into_iter()
@@ -108,7 +108,16 @@ pub(crate) fn kind_index(kind: ContextKind) -> usize {
         .expect("every kind is listed")
 }
 
-/// The pieces of text the prompt for a reply is made of, each with its kind, in the order they're handed over.
+/// A piece of text the prompt for a reply is made of.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Segment {
+    pub kind: ContextKind,
+    pub text: String,
+    /// The tool call it's part of, if it's a call or its result.
+    pub call: Option<String>,
+}
+
+/// The pieces of text the prompt for a reply is made of, in the order they're handed over.
 ///
 /// Each message's text is as the model is handed it, and a tool is given by its name, description and schema.
 pub(crate) fn segments(
@@ -116,21 +125,31 @@ pub(crate) fn segments(
     tools: &[ToolSpec],
     conversation: &[Turn],
     prefill: &str,
-) -> Vec<(ContextKind, String)> {
-    let mut segments = vec![(ContextKind::Instructions, system.to_owned())];
+) -> Vec<Segment> {
+    let mut segments = Vec::new();
+    let mut push = |kind: ContextKind, text: String, call: Option<&String>| {
+        if !text.is_empty() {
+            segments.push(Segment {
+                kind,
+                text,
+                call: call.cloned(),
+            });
+        }
+    };
+    push(ContextKind::Instructions, system.to_owned(), None);
     for tool in tools {
-        segments.push((ContextKind::Tools, tool.name.clone()));
-        segments.push((ContextKind::Tools, tool.description.clone()));
-        segments.push((ContextKind::Tools, tool.parameters.to_string()));
+        push(ContextKind::Tools, tool.name.clone(), None);
+        push(ContextKind::Tools, tool.description.clone(), None);
+        push(ContextKind::Tools, tool.parameters.to_string(), None);
     }
     for turn in conversation {
         if turn.result_of.is_some() {
-            segments.push((ContextKind::Results, turn.render()));
+            push(ContextKind::Results, turn.render(), turn.result_of.as_ref());
             continue;
         }
         for part in &turn.parts {
             match turn.role {
-                Role::Assistant => segments.push((ContextKind::Replies, part.text.clone())),
+                Role::Assistant => push(ContextKind::Replies, part.text.clone(), None),
                 Role::User => {
                     let kind = match &part.author {
                         Author::User => ContextKind::User,
@@ -139,20 +158,19 @@ pub(crate) fn segments(
                         Author::System(source) if source == TOOLS_SOURCE => ContextKind::Results,
                         Author::System(_) => ContextKind::Server,
                     };
-                    segments.push((kind, part.wrapped()));
+                    push(kind, part.wrapped(), None);
                     if let Some(note) = part.note() {
-                        segments.push((ContextKind::Server, note));
+                        push(ContextKind::Server, note, None);
                     }
                 }
             }
         }
         for call in &turn.calls {
-            segments.push((ContextKind::Calls, call.name.clone()));
-            segments.push((ContextKind::Calls, call.arguments.clone()));
+            push(ContextKind::Calls, call.name.clone(), Some(&call.id));
+            push(ContextKind::Calls, call.arguments.clone(), Some(&call.id));
         }
     }
-    segments.push((ContextKind::Replies, prefill.to_owned()));
-    segments.retain(|(_, text)| !text.is_empty());
+    push(ContextKind::Replies, prefill.to_owned(), None);
     segments
 }
 
@@ -163,6 +181,8 @@ pub struct Counted {
     pub window: Option<u64>,
     /// How many of the prompt's tokens were of each kind, or empty if it couldn't count them.
     pub tokens: Vec<(ContextKind, u64)>,
+    /// How many tokens each tool call took with its result, by the call's id.
+    pub calls: Vec<(String, u64)>,
 }
 
 /// The part of the server that speaks for messaging between sessions, such as in a [`Part`]'s note.

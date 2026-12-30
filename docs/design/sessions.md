@@ -221,6 +221,10 @@ Without it, clients show how many tokens were used but not what share of the who
 The web UI's sidebar shows the prompt of the latest finished reply of each agent: how much of the context it filled, a bar split by kind, spanning the whole context where its size is known, and the kinds under it with their counts and shares in columns that line up, saying when pointed at whether they were counted or estimated.
 The reply's own tokens are left out, as the line under it already gives them.
 
+Counted exactly, each token of a tool call or its result is also known to be that call's, so the server records how many tokens a call and its result took on the result, and both clients show it with the call: the web UI right-aligned on its heading, inside its block, and the terminal client on a line under it, as a heading there is already cut to fit the screen.
+Tool results are often what fills the context most, so this tells the user which calls did.
+It's left out of estimates, whose shares of a whole prompt say too little about one call.
+
 ## Session ids
 
 A client names a session it creates with a random id, so sessions made offline never need the server to hand one out.

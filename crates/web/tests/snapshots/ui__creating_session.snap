@@ -46,6 +46,7 @@ expression: "harness.render(move ||\n{\n    view!\n    { <SessionView id=view_id
 <div class="text markdown">
 </div>
 <div class="tool">
+<!>
 <div class="tool-line">
 <span class="styled-title bold">create session</span>
 <span class="styled-plain"> </span>

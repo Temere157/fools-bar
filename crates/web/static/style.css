@@ -938,18 +938,25 @@ form input {
   background: var(--shade-2);
 }
 
-.tool-line:first-child::before {
+.tool-line:first-of-type::before {
   content: "▸ ";
   color: var(--dim);
 }
 
-.tool.expanded .tool-line:first-child::before {
+.tool.expanded .tool-line:first-of-type::before {
   content: "▾ ";
 }
 
 /* The lines after the heading start under it, past its marker, as in the terminal. */
-.tool-line:not(:first-child) {
+.tool-line:not(:first-of-type) {
   padding-left: 2ch;
+}
+
+/* How many tokens the call and its result take, at the right end of its heading. */
+.tool-tokens {
+  float: right;
+  margin-left: 1ch;
+  color: var(--dim);
 }
 
 .styled-title {

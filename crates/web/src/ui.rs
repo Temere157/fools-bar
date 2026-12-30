@@ -922,6 +922,7 @@ fn ToolCallView(
     on_open: Option<Callback<SessionId>>,
 ) -> impl IntoView {
     let expanded = RwSignal::new(false);
+    let call_for_tokens = call_id.clone();
     let lines = Memo::new(move |_| {
         let expanded = expanded.get();
         session
@@ -940,12 +941,23 @@ fn ToolCallView(
             })
             .unwrap_or_default()
     });
+    // How much of the context the call and its result take, where it was counted.
+    let tokens = Memo::new(move |_| {
+        session.with(|s| {
+            let result = s.as_ref()?.result(&call_for_tokens)?;
+            result.metadata.tokens.map(|n| match n {
+                1 => "1 token".to_owned(),
+                n => format!("{} tokens", short_count(n)),
+            })
+        })
+    });
     view! {
         <div
             class="tool"
             class:expanded=move || expanded.get()
             on:click=move |_| expanded.update(|e| *e = !*e)
         >
+            {move || tokens.get().map(|tokens| view! { <span class="tool-tokens">{tokens}</span> })}
             {move || lines.get().into_iter().map(|line| line_view(line, on_open)).collect_view()}
         </div>
     }

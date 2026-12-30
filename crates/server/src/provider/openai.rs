@@ -13,7 +13,7 @@ use futures::FutureExt;
 use futures::future::BoxFuture;
 use futures::stream::{self, BoxStream, StreamExt, TryStreamExt};
 
-use super::{Counted, Piece, Provider, Resume, ToolSpec, Turn, kind_index, segments};
+use super::{Counted, Piece, Provider, Resume, Segment, ToolSpec, Turn, kind_index, segments};
 
 pub struct OpenAi {
     client: Client,
@@ -203,9 +203,11 @@ impl Provider for OpenAi {
                 tokens.len().saturating_sub(fewer) as u64
             };
             let pieces: Vec<&[u8]> = tokens.iter().map(|t| t.piece.as_slice()).collect();
+            let (tokens, calls) = attribute(&prompt, &pieces, &segments, tools);
             Ok(Counted {
                 window,
-                tokens: attribute(&prompt, &pieces, &segments, tools),
+                tokens,
+                calls,
             })
         }
         .boxed()
@@ -217,54 +219,63 @@ impl Provider for OpenAi {
     }
 }
 
-/// How many of the tokens of a templated `prompt`, given by their pieces in order, are of each kind, `tools` of them being the tools'.
+/// How many of the tokens of a templated `prompt`, given by their pieces in order, are of each kind, `tools` of them being the tools', and how many are each tool call's and its result's, by the call's id.
 ///
 /// Each segment of the conversation is looked for in the prompt in order, after the one before it, and each token goes to the segment it starts in.
 /// Tokens in no segment are the chat template's, less those of the tools, which the template lays out in its own way and so are counted apart; a segment the template changed beyond the ways [`laid_out`] tries, so it can't be found, is counted with the template too.
+#[allow(clippy::type_complexity)]
 fn attribute(
     prompt: &str,
     pieces: &[&[u8]],
-    segments: &[(ContextKind, String)],
+    segments: &[Segment],
     tools: u64,
-) -> Vec<(ContextKind, u64)> {
-    let mut spans: Vec<(usize, usize, ContextKind)> = Vec::new();
+) -> (Vec<(ContextKind, u64)>, Vec<(String, u64)>) {
+    let mut spans: Vec<(usize, usize, &Segment)> = Vec::new();
     let mut from = 0;
-    for (kind, text) in segments {
-        if *kind == ContextKind::Tools {
+    for segment in segments {
+        if segment.kind == ContextKind::Tools {
             continue;
         }
-        let found = laid_out(*kind, text)
+        let found = laid_out(segment.kind, &segment.text)
             .into_iter()
             .find_map(|text| Some((prompt[from..].find(&text)?, text.len())));
         if let Some((at, len)) = found {
             let start = from + at;
             from = start + len;
-            spans.push((start, from, *kind));
+            spans.push((start, from, segment));
         }
     }
     let mut counts = [0u64; ContextKind::ALL.len()];
+    let mut calls: Vec<(String, u64)> = Vec::new();
     let mut offset = 0;
     let mut span = 0;
     for piece in pieces {
         while span < spans.len() && spans[span].1 <= offset {
             span += 1;
         }
-        let kind = match spans.get(span) {
-            Some(&(start, _, kind)) if start <= offset => kind,
-            _ => ContextKind::Template,
+        let segment = match spans.get(span) {
+            Some(&(start, _, segment)) if start <= offset => Some(segment),
+            _ => None,
         };
-        counts[kind_index(kind)] += 1;
+        counts[kind_index(segment.map_or(ContextKind::Template, |s| s.kind))] += 1;
+        if let Some(call) = segment.and_then(|s| s.call.as_ref()) {
+            match calls.iter_mut().find(|(id, _)| id == call) {
+                Some((_, n)) => *n += 1,
+                None => calls.push((call.clone(), 1)),
+            }
+        }
         offset += piece.len();
     }
     let template = &mut counts[kind_index(ContextKind::Template)];
     let tools = tools.min(*template);
     *template -= tools;
     counts[kind_index(ContextKind::Tools)] = tools;
-    ContextKind::ALL
+    let kinds = ContextKind::ALL
         .into_iter()
         .zip(counts)
         .filter(|(_, n)| *n > 0)
-        .collect()
+        .collect();
+    (kinds, calls)
 }
 
 /// The forms a segment's `text` may take in a templated prompt, the likeliest first: as it was handed over, then without the space around it, which templates often trim.

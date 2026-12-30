@@ -921,6 +921,8 @@ pub struct Metadata {
     pub finished: Option<i64>,
     pub report: Report,
     pub context: Context,
+    /// How many tokens a tool call and its result took in the prompts of the replies after it, recorded on the result where a provider counted it exactly.
+    pub tokens: Option<u64>,
 }
 
 /// What a provider reported about generating a reply.
@@ -1207,6 +1209,7 @@ impl Metadata {
                 chars: read_kinds(doc, &meta, "context"),
                 tokens: read_kinds(doc, &meta, "context_tokens"),
             },
+            tokens: get_u64(doc, &meta, "tokens"),
         }
     }
 }
@@ -1829,6 +1832,15 @@ pub fn record_counts(
             tx.put(&map, kind.as_str(), *n).expect("context is a map");
         }
     }
+    true
+}
+
+/// Records how many tokens a tool call and its result take in the prompt, on the result's message, returning whether the message exists.
+pub fn set_tokens(tx: &mut impl Transactable, id: &str, tokens: u64) -> bool {
+    let Some(meta) = metadata_obj(tx, id) else {
+        return false;
+    };
+    tx.put(&meta, "tokens", tokens).expect("metadata is a map");
     true
 }
 

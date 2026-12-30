@@ -663,7 +663,19 @@ impl SessionTask {
         };
         match counted {
             Ok(Ok(counted)) => {
-                doc.change(|tx| schema::record_counts(tx, reply, counted.window, &counted.tokens))?;
+                // Each call's count goes on its result, where clients show it.
+                let session = doc.read(Session::read)?;
+                let results: Vec<(String, u64)> = counted
+                    .calls
+                    .iter()
+                    .filter_map(|(call, n)| Some((session.result(call)?.id.clone(), *n)))
+                    .collect();
+                doc.change(|tx| {
+                    schema::record_counts(tx, reply, counted.window, &counted.tokens);
+                    for (result, n) in &results {
+                        schema::set_tokens(tx, result, *n);
+                    }
+                })?;
             }
             Ok(Err(e)) => tracing::warn!(
                 "session {}: counting the prompt of reply {reply} failed: {e:#}",

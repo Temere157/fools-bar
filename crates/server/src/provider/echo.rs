@@ -2,10 +2,12 @@
 
 use std::time::Duration;
 
-use fools_bar_protocol::schema::{Report, Role};
+use fools_bar_protocol::schema::{ContextKind, Report, Role};
+use futures::FutureExt;
+use futures::future::BoxFuture;
 use futures::stream::{self, BoxStream, StreamExt};
 
-use super::{Piece, Provider, Resume, ToolSpec, Turn};
+use super::{Counted, Piece, Provider, Resume, ToolSpec, Turn, kind_index, segments};
 
 /// What the echo provider thinks before replying, when it reasons.
 pub const ECHO_REASONING: &str = "They want their words back, so I'll repeat them.";
@@ -15,6 +17,7 @@ pub const ECHO_REASONING: &str = "They want their words back, so I'll repeat the
 /// A message of the user's reading `!call <tool> <arguments>` instead calls the tool, if it's offered, with the arguments, or none if there are none; the reply after it echoes what the model is handed of the result.
 ///
 /// It reports on each reply as a model's server would, counting words as tokens, its delay before the first word as processing the prompt, and the rest as generating.
+/// It counts each kind of message in the prompt exactly too, in words, so clients can be tried with exact counts.
 pub struct Echo {
     /// How long it waits before the first word.
     pub delay: Duration,
@@ -50,7 +53,7 @@ impl Provider for Echo {
     fn generate(
         &self,
         _model: &str,
-        _system: &str,
+        system: &str,
         tools: &[ToolSpec],
         conversation: &[Turn],
         prefill: &str,
@@ -93,12 +96,9 @@ impl Provider for Echo {
                     .map(|word| Piece::Text(word.to_owned())),
             )
             .collect();
-        let prompt_tokens = conversation
+        let prompt_tokens = words_of(system, tools, conversation, prefill)
+            .0
             .iter()
-            .flat_map(|t| &t.parts)
-            .map(|p| p.text.as_str())
-            .chain([prefill])
-            .map(|text| text.split_whitespace().count() as u64)
             .sum();
         let completion_tokens = words.len() as u64;
         let (delay, word_delay) = (self.delay, self.word_delay);
@@ -124,6 +124,53 @@ impl Provider for Echo {
             })
             .boxed()
     }
+
+    fn count(
+        &self,
+        _model: &str,
+        system: &str,
+        tools: &[ToolSpec],
+        conversation: &[Turn],
+        prefill: &str,
+    ) -> BoxFuture<'static, anyhow::Result<Counted>> {
+        let (words, calls) = words_of(system, tools, conversation, prefill);
+        let tokens = ContextKind::ALL
+            .into_iter()
+            .zip(words)
+            .filter(|(_, n)| *n > 0)
+            .collect();
+        async move {
+            Ok(Counted {
+                window: None,
+                tokens,
+                calls,
+            })
+        }
+        .boxed()
+    }
+}
+
+/// How many words of the prompt are of each kind, in the order of [`ContextKind::ALL`], and how many are each tool call's and its result's, by the call's id.
+#[allow(clippy::type_complexity)]
+fn words_of(
+    system: &str,
+    tools: &[ToolSpec],
+    conversation: &[Turn],
+    prefill: &str,
+) -> ([u64; ContextKind::ALL.len()], Vec<(String, u64)>) {
+    let mut words = [0u64; ContextKind::ALL.len()];
+    let mut calls: Vec<(String, u64)> = Vec::new();
+    for segment in segments(system, tools, conversation, prefill) {
+        let n = segment.text.split_whitespace().count() as u64;
+        words[kind_index(segment.kind)] += n;
+        if let Some(call) = segment.call {
+            match calls.iter_mut().find(|(id, _)| *id == call) {
+                Some((_, count)) => *count += n,
+                None => calls.push((call, n)),
+            }
+        }
+    }
+    (words, calls)
 }
 
 fn ms(duration: Duration) -> f64 {

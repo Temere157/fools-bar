@@ -136,7 +136,8 @@ async fn counts_tools_calls_and_results_exactly() {
             (ContextKind::Results, counts[4]),
             (ContextKind::Template, prompt - counts.iter().sum::<u64>()),
         ]
-    );
+    ); // The call and its result's share goes on the result, for clients to show with the call.
+    assert_eq!(s.messages[2].metadata.tokens, Some(counts[3] + counts[4]));
 }
 
 #[tokio::test(start_paused = true)]
