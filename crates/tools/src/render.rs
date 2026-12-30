@@ -194,6 +194,9 @@ impl Renderer for ListSessionsRenderer {
                     span(Style::Plain, session.title.clone()),
                     span(Style::Dim, format!(" {}", short_id(&session.id))),
                 ];
+                if session.archived {
+                    line.push(span(Style::Muted, " · archived"));
+                }
                 if !session.agents.is_empty() {
                     line.push(span(
                         Style::Muted,
@@ -343,6 +346,9 @@ impl Renderer for SendMessageRenderer {
             summary.push(span(Style::Plain, format!("{agent} in ")));
         }
         summary.extend(session_spans(&details.title, &details.session));
+        if details.archived {
+            summary.push(span(Style::Warning, " · archived"));
+        }
         let mut lines = vec![summary];
         if expanded {
             lines.extend(

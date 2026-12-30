@@ -8,9 +8,13 @@ expression: "render(&owner, || view! { <App/> }.into_any())"
 <h2>Sessions</h2>
 <div class="session-list">
 <img class="logo" src="logo.svg" alt="fools-bar">
+<div class="scroll">
 <ul class="sessions">
 <!>
 </ul>
+<!>
+<!--<() />-->
+</div>
 </div>
 <form class="new-session">
 <input type="text" placeholder="New session title">

@@ -1,8 +1,10 @@
 //! The sync WebSocket: one connection per client, carrying sync for every document it has open.
 //!
 //! Every connection starts with the server's hello, naming the state and the versions the client checks before it sends anything.
+//!
+//! A deleted document is never synced: opening one is answered by saying it's gone, as is having one open when it's deleted, and what the client sends for it after that is ignored, as it may have been sent before the client heard.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use automerge::sync;
@@ -14,7 +16,7 @@ use tokio_stream::StreamMap;
 use tokio_stream::wrappers::WatchStream;
 use tokio_util::sync::CancellationToken;
 
-use crate::store::{Entry, Store};
+use crate::store::{Entry, Gone, Store};
 
 struct Peer {
     entry: Arc<Entry>,
@@ -29,6 +31,8 @@ pub async fn serve(ws: WebSocket, store: Arc<Store>, shutdown: CancellationToken
 
 async fn run(mut ws: WebSocket, store: &Store, shutdown: &CancellationToken) -> anyhow::Result<()> {
     let mut peers: HashMap<DocId, Peer> = HashMap::new();
+    // The documents the client has been told are gone, whose sync is ignored.
+    let mut gone: HashSet<DocId> = HashSet::new();
     // Yields a document's id when it's opened and after each change to it.
     let mut changes: StreamMap<DocId, WatchStream<()>> = StreamMap::new();
     let hello = ServerMessage::Hello(Hello::new(store.id().clone()));
@@ -45,14 +49,24 @@ async fn run(mut ws: WebSocket, store: &Store, shutdown: &CancellationToken) -> 
             message = ws.next() => {
                 let Some(message) = message else { return Ok(()) };
                 match message? {
-                    Message::Binary(bytes) => handle(wire::decode(&bytes)?, store, &mut peers, &mut changes)?,
+                    Message::Binary(bytes) => handle(wire::decode(&bytes)?, store, &mut peers, &mut changes, &gone)?,
                     Message::Close(_) => return Ok(()),
                     _ => None,
                 }
             }
         };
-        if let Some(id) = to_send
-            && let Some(peer) = peers.get_mut(&id)
+        let Some(id) = to_send else { continue };
+        // Opened since it was deleted, or deleted while open.
+        if store.is_gone(&id) && !gone.contains(&id) {
+            peers.remove(&id);
+            changes.remove(&id);
+            gone.insert(id.clone());
+            let message = ServerMessage::Gone(id);
+            ws.send(Message::Binary(wire::encode(&message).into()))
+                .await?;
+            continue;
+        }
+        if let Some(peer) = peers.get_mut(&id)
             && let Some(message) = peer.entry.sync_message(&mut peer.state)
         {
             let message = ServerMessage::Sync(id, message.encode());
@@ -68,10 +82,17 @@ fn handle(
     store: &Store,
     peers: &mut HashMap<DocId, Peer>,
     changes: &mut StreamMap<DocId, WatchStream<()>>,
+    gone: &HashSet<DocId>,
 ) -> anyhow::Result<Option<DocId>> {
     Ok(match message {
+        // Returned to be told it's gone.
+        ClientMessage::Open(id) if store.is_gone(&id) => Some(id),
         ClientMessage::Open(id) => {
-            let entry = store.get(&id)?;
+            // Removed since it was looked for just above.
+            let entry = match store.get(&id) {
+                Err(e) if e.is::<Gone>() => return Ok(Some(id)),
+                entry => entry?,
+            };
             // The stream yields once at the start, which sends the client its first sync message.
             changes.insert(id.clone(), WatchStream::new(entry.subscribe()));
             peers.insert(
@@ -88,6 +109,7 @@ fn handle(
             changes.remove(&id);
             None
         }
+        ClientMessage::Sync(id, _) if gone.contains(&id) || store.is_gone(&id) => None,
         ClientMessage::Sync(id, bytes) => {
             let Some(peer) = peers.get_mut(&id) else {
                 anyhow::bail!("sync for {id}, which isn't open");

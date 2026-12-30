@@ -85,6 +85,11 @@ impl Copies {
         }
     }
 
+    /// Removes a copy, such as one of a session that's been deleted.
+    pub fn remove(&self, server: Option<&ServerId>, id: &DocId) {
+        self.storage.remove(&key_for(server, id));
+    }
+
     pub fn load(&self, server: Option<&ServerId>, id: &DocId) -> Option<Vec<u8>> {
         self.storage.get(&key_for(server, id))
     }

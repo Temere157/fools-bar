@@ -5,6 +5,7 @@
 //! Nothing runs in the sandbox between commands, so a restart stops a running command just as a crash would, with nothing left to reconnect to.
 //!
 //! The server never reads or writes inside a workspace itself: a command may have left symbolic links or files there meant to mislead it, so whatever leaves a sandbox does so as a command's output.
+//! The one exception is deleting a session's sandbox, which removes its directory without following any link in it, and if something there can't be removed, such as a directory a command made read-only, first has a sandboxed command make everything writable.
 
 use std::io;
 use std::os::fd::OwnedFd;
@@ -213,6 +214,40 @@ impl Sandboxes {
             .as_ref()
             .map(|c| c.commits.clone())
             .unwrap_or_default()
+    }
+
+    /// Removes the session's sandbox, if it has one, for a session that's been deleted.
+    ///
+    /// Nothing may be running in it, so the session's task has to have stopped first.
+    pub async fn remove(&self, session: &SessionId) -> anyhow::Result<()> {
+        let dir = self.root.join(session.as_str());
+        match tokio::fs::symlink_metadata(&dir).await {
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e).with_context(|| format!("looking for {}", dir.display())),
+        }
+        // Removing doesn't follow links, so nothing a command left there leads it out of the directory.
+        if tokio::fs::remove_dir_all(&dir).await.is_ok() {
+            return Ok(());
+        }
+        // A command can leave directories it can't be removed from, such as read-only ones in a module cache, or ones it can't even look in.
+        if self.config.is_some() {
+            let chmod = Command {
+                args: ["chmod", "-R", "u+rwX", "."].map(str::to_owned).to_vec(),
+                dir: String::new(),
+                env: Vec::new(),
+                stdin: Vec::new(),
+                timeout: Duration::from_secs(60),
+                combine_output: true,
+                limit: 4096,
+            };
+            if let Err(e) = self.run(session, chmod).await {
+                tracing::warn!("couldn't make session {session}'s sandbox writable: {e:#}");
+            }
+        }
+        tokio::fs::remove_dir_all(&dir)
+            .await
+            .with_context(|| format!("removing {}", dir.display()))
     }
 
     /// Runs `command` in the session's sandbox, creating the sandbox if it's the session's first.

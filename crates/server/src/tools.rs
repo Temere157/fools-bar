@@ -112,13 +112,13 @@ impl Context<'_> {
         }
     }
 
-    /// Another session, by the id a model gave, with its title in the index, refusing the caller's own.
+    /// Another session, by the id a model gave, with its title in the index and whether it's archived, refusing the caller's own and one that's been deleted.
     ///
     /// An agent's `session:agent` name is taken as naming its session, with the agent returned too, since that's how a model sees agents of other sessions named.
     fn other_session<'s>(
         &self,
         given: &'s str,
-    ) -> Result<(SessionId, String, Option<&'s str>), String> {
+    ) -> Result<(SessionId, String, Option<&'s str>, bool), String> {
         let (id, agent) = match given.split_once(':') {
             Some((id, agent)) => (id, Some(agent)),
             None => (given, None),
@@ -128,10 +128,13 @@ impl Context<'_> {
             return Err("that's this session".to_owned());
         }
         let index = read_index(self.store)?;
+        if index.is_deleted(&id) {
+            return Err(format!("session {id} has been deleted"));
+        }
         let entry = index
             .get(&id)
             .ok_or_else(|| format!("there's no session {id}"))?;
-        Ok((id, entry.title.clone(), agent))
+        Ok((id, entry.title.clone(), agent, entry.archived.is_some()))
     }
 
     /// Runs `command` in the session's sandbox, first cloning in any of the session's repositories that aren't yet.
@@ -237,7 +240,7 @@ impl Tool for ListSessionsTool {
     }
 
     fn description(&self) -> &'static str {
-        "Lists every session on this server, oldest first: its id, its title, whether the server is working on it, its agents, and which one is yours."
+        "Lists every session on this server, oldest first: its id, its title, whether the server is working on it or the user has archived it, its agents, and which one is yours."
     }
 
     fn parameters(&self) -> Json {
@@ -263,6 +266,7 @@ impl Tool for ListSessionsTool {
                         id: entry.id.as_str().to_owned(),
                         title: entry.title,
                         status: entry.status.as_str().to_owned(),
+                        archived: entry.archived.is_some(),
                     })
                     .collect(),
             };
@@ -281,12 +285,16 @@ impl Tool for ListSessionsTool {
             .iter()
             .map(|s| {
                 let mine = if s.current { ", this session" } else { "" };
+                let archived = if s.archived { ", archived" } else { "" };
                 let agents = if s.agents.is_empty() {
                     String::new()
                 } else {
                     format!(", agents: {}", s.agents.join(", "))
                 };
-                format!("- {}: {} ({}{agents}{mine})", s.id, s.title, s.status)
+                format!(
+                    "- {}: {} ({}{archived}{agents}{mine})",
+                    s.id, s.title, s.status
+                )
             })
             .collect();
         Some(lines.join("\n"))
@@ -367,7 +375,7 @@ impl Tool for ReadSessionTool {
                     .ok_or("`limit` must be a positive integer")?
                     .min(READ_MOST as u64) as usize,
             };
-            let (id, title, _) = cx.other_session(id)?;
+            let (id, title, _, _) = cx.other_session(id)?;
             let session = read_session(cx.store, &id)?;
             // `before` may be any message, such as one sent to a single agent, so it's found before any are left out.
             let mut all = &session.messages[..];
@@ -499,7 +507,7 @@ impl Tool for SendMessageTool {
                 Some(Json::String(agent)) => Some(agent.clone()),
                 Some(_) => return Err("`agent` must be a string".to_owned()),
             };
-            let (id, title, named) = cx.other_session(id)?;
+            let (id, title, named, archived) = cx.other_session(id)?;
             let agent = match (agent, named) {
                 (Some(agent), Some(named)) if agent != named => {
                     return Err(format!(
@@ -541,6 +549,7 @@ impl Tool for SendMessageTool {
                 agent,
                 message,
                 text: text.to_owned(),
+                archived,
             };
             Ok(serde_json::to_value(details).expect("details serialize"))
         }
@@ -553,6 +562,12 @@ impl Tool for SendMessageTool {
             Some(agent) => format!("{agent} in session {}", details.session),
             None => format!("session {}", details.session),
         };
+        if details.archived {
+            return Some(format!(
+                "Sent to {to} ({}), but the user has archived it, so it won't answer until they bring it back.",
+                details.title
+            ));
+        }
         Some(format!(
             "Sent to {to} ({}). An answer will arrive as a new message from it.",
             details.title
@@ -679,9 +694,16 @@ impl Tool for CreateSessionTool {
                 .store
                 .get(&DocId::Index)
                 .map_err(|e| format!("couldn't read the index: {e:#}"))?;
-            let listed = index
-                .read(Index::read)
-                .is_ok_and(|index| index.get(&id).is_some());
+            let listed = match index.read(Index::read) {
+                // A call run again after the user deleted what it created mustn't bring that back.
+                Ok(index) if index.is_deleted(&id) => {
+                    return Err(format!(
+                        "the session this call created, {id}, has since been deleted"
+                    ));
+                }
+                Ok(index) => index.get(&id).is_some(),
+                Err(_) => false,
+            };
 
             // A call run again after it listed the session has nothing left to do, even if a template it named has since gone.
             if !listed {
@@ -958,7 +980,7 @@ impl Tool for ImportTool {
             let Some(id) = arguments.get("export").and_then(Json::as_str) else {
                 return Err("`export` must be a string".to_owned());
             };
-            let (from, title, _) = cx.other_session(from)?;
+            let (from, title, _, _) = cx.other_session(from)?;
             let export = read_session(cx.store, &from)?
                 .exports
                 .into_iter()

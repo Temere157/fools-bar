@@ -8,33 +8,57 @@ expression: "harness.render(|| view! { <App/> }.into_any())"
 <h2>Sessions</h2>
 <div class="session-list">
 <img class="logo" src="logo.svg" alt="fools-bar">
+<div class="scroll">
 <ul class="sessions">
 <li class="">
 <a href="sessions/1Ajszg3RAw2" title="Open session 1Ajszg3RAw2">
 <span class="activity idle">
 </span>lead<!>
 </a>
+<div class="session-menu">
+<button type="button" aria-label="Session actions" aria-haspopup="menu" aria-expanded="false" class="more">⋯</button>
+<!>
+<!--<() />-->
+</div>
 </li>
 <li class="created" style="--depth: 1;">
 <a href="sessions/1WDdz28FWo4" title="Open session 1WDdz28FWo4">
 <span class="activity idle">
 </span>helper<!>
 </a>
+<div class="session-menu">
+<button type="button" aria-label="Session actions" aria-haspopup="menu" aria-expanded="false" class="more">⋯</button>
+<!>
+<!--<() />-->
+</div>
 </li>
 <li class="">
 <a href="sessions/1LUkzM5qLs3" title="Open session 1LUkzM5qLs3">
 <span class="activity idle">
 </span>elsewhere<!> <span class="links">created by default in session 2Weux4NkYPA</span>
 </a>
+<div class="session-menu">
+<button type="button" aria-label="Session actions" aria-haspopup="menu" aria-expanded="false" class="more">⋯</button>
+<!>
+<!--<() />-->
+</div>
 </li>
 <li class="">
 <a href="sessions/1fxWyhAfgj5" title="Open session 1fxWyhAfgj5">
 <span class="activity idle">
 </span>fork<!> <span class="links">forked-from helper</span>
 </a>
+<div class="session-menu">
+<button type="button" aria-label="Session actions" aria-haspopup="menu" aria-expanded="false" class="more">⋯</button>
+<!>
+<!--<() />-->
+</div>
 </li>
 <!>
 </ul>
+<!>
+<!--<() />-->
+</div>
 </div>
 <form class="new-session">
 <input type="text" placeholder="New session title">

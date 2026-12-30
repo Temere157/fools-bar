@@ -1,6 +1,7 @@
 //! The layout of the documents, and the reads and edits clients and the server make to them.
 //!
 //! The index is a map from session id to an entry with the session's title, creation time and status, how many of its messages the user is shown as new and how many of those they've seen, and its links to other sessions, keyed by their kind and the other session.
+//! An entry also records when the user archived the session, while it's archived, and when they deleted it, once they have: a deleted session's entry stays as its tombstone, so its title still labels what it wrote elsewhere and the server and every client know not to bring its document back.
 //! The catalogue is a map from the name of each agent template the server offers to what clients show of it.
 //! A session's document holds the list of its messages, and once it has chosen them, its agents and its repositories.
 //! Each repository is a map under the name of its directory in the sandbox, holding the URL it's cloned from and the branch to start on, written by the client that adds it, and the commit it was cloned at or why it couldn't be, and what the session's agents have been told of it, written by the server.
@@ -14,7 +15,7 @@
 //! A notice that only informs is marked by its kind too, and asks nobody for a reply.
 //! Every message also holds its metadata: for a user's message, which client sent it and when the server first saw it, and for a reply, which model wrote it and what the provider reported about generating it.
 //!
-//! Each side writes only some fields, so the CRDT's merge never has to pick between two meanings: clients create sessions, choose their agents, add repositories, post user messages and record what the user has seen, and the server writes the catalogue, replies, statuses, what became of each repository and its exports.
+//! Each side writes only some fields, so the CRDT's merge never has to pick between two meanings: clients create, rename, archive and delete sessions, choose their agents, add repositories, post user messages and record what the user has seen, and the server writes the catalogue, replies, statuses, what became of each repository and its exports.
 //! The documents still merge whatever either side writes; the split is a convention, not enforced.
 
 use std::fmt;
@@ -281,10 +282,22 @@ string_enum! {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Index {
-    /// Oldest first.
+    /// The sessions that haven't been deleted, archived or not, oldest first.
     pub sessions: Vec<IndexEntry>,
+    /// The sessions that have been deleted, oldest first.
+    pub deleted: Vec<Deleted>,
+}
+
+/// What the index keeps of a deleted session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Deleted {
+    pub id: SessionId,
+    /// The title it had, so what it wrote in other sessions is still labelled.
+    pub title: String,
+    /// When the user deleted it, in milliseconds since the Unix epoch.
+    pub deleted: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -300,6 +313,8 @@ pub struct IndexEntry {
     pub seen: u64,
     /// The session's links to other sessions, ordered by kind and then session.
     pub links: Vec<Link>,
+    /// When the user archived the session, in milliseconds since the Unix epoch, while it's archived.
+    pub archived: Option<i64>,
 }
 
 impl IndexEntry {
@@ -384,26 +399,41 @@ impl Index {
     pub fn read(doc: &impl ReadDoc) -> Result<Self, SchemaError> {
         check_version(doc)?;
         let sessions = get_obj(doc, &ROOT, "sessions").ok_or(SchemaError::Missing("sessions"))?;
-        let mut entries: Vec<IndexEntry> = doc
-            .map_range(&sessions, ..)
-            .filter_map(|item| {
-                let id = SessionId::parse(&item.key).ok()?;
-                let obj = item.id();
-                Some(IndexEntry {
+        let mut entries = Vec::new();
+        let mut deleted = Vec::new();
+        for item in doc.map_range(&sessions, ..) {
+            let Ok(id) = SessionId::parse(&item.key) else {
+                continue;
+            };
+            let obj = item.id();
+            let title = get_string(doc, &obj, "title").unwrap_or_default();
+            if let Some(time) = get_i64(doc, &obj, "deleted") {
+                deleted.push(Deleted {
                     id,
-                    title: get_string(doc, &obj, "title").unwrap_or_default(),
-                    created: get_i64(doc, &obj, "created").unwrap_or_default(),
-                    status: get_string(doc, &obj, "status")
-                        .and_then(|s| SessionStatus::parse(&s))
-                        .unwrap_or(SessionStatus::Idle),
-                    posted: get_u64(doc, &obj, "posted").unwrap_or_default(),
-                    seen: get_u64(doc, &obj, "seen").unwrap_or_default(),
-                    links: read_links(doc, &obj),
-                })
-            })
-            .collect();
+                    title,
+                    deleted: time,
+                });
+                continue;
+            }
+            entries.push(IndexEntry {
+                id,
+                title,
+                created: get_i64(doc, &obj, "created").unwrap_or_default(),
+                status: get_string(doc, &obj, "status")
+                    .and_then(|s| SessionStatus::parse(&s))
+                    .unwrap_or(SessionStatus::Idle),
+                posted: get_u64(doc, &obj, "posted").unwrap_or_default(),
+                seen: get_u64(doc, &obj, "seen").unwrap_or_default(),
+                links: read_links(doc, &obj),
+                archived: get_i64(doc, &obj, "archived"),
+            });
+        }
         entries.sort_by(|a, b| (a.created, &a.id).cmp(&(b.created, &b.id)));
-        Ok(Self { sessions: entries })
+        deleted.sort_by(|a, b| (a.deleted, &a.id).cmp(&(b.deleted, &b.id)));
+        Ok(Self {
+            sessions: entries,
+            deleted,
+        })
     }
 
     pub fn get(&self, id: &SessionId) -> Option<&IndexEntry> {
@@ -434,12 +464,29 @@ impl Index {
         })
     }
 
-    /// Every session, each followed by those created from it, oldest first at every level.
+    /// Whether the session has been deleted.
+    pub fn is_deleted(&self, id: &SessionId) -> bool {
+        self.deleted.iter().any(|d| &d.id == id)
+    }
+
+    /// Every session that isn't archived, each followed by those created from it, oldest first at every level.
     ///
-    /// A session whose creator isn't listed, or that is caught in a loop of creators, which no server writes, is listed at the top level.
+    /// A session whose creator isn't listed, or is archived, or that is caught in a loop of creators, which no server writes, is listed at the top level.
     pub fn tree(&self) -> Vec<TreeEntry<'_>> {
+        self.tree_of(|e| e.archived.is_none())
+    }
+
+    /// Every archived session, in the shape of [`tree`](Self::tree), so one archived with those it created keeps them under it.
+    pub fn archived_tree(&self) -> Vec<TreeEntry<'_>> {
+        self.tree_of(|e| e.archived.is_some())
+    }
+
+    /// The sessions `keep` picks, each followed by those created from it that it picks too.
+    fn tree_of(&self, keep: impl Fn(&IndexEntry) -> bool) -> Vec<TreeEntry<'_>> {
+        let kept: Vec<&IndexEntry> = self.sessions.iter().filter(|e| keep(e)).collect();
+        let kept_creator = |id: &SessionId| self.creator(id).filter(|c| keep(c));
         let parent = |entry: &IndexEntry| {
-            let creator = self.creator(&entry.id)?;
+            let creator = kept_creator(&entry.id)?;
             // Walk up to check the creators don't loop back to this session.
             let mut seen = vec![&entry.id];
             let mut at = creator;
@@ -448,30 +495,52 @@ impl Index {
                     return None;
                 }
                 seen.push(&at.id);
-                match self.creator(&at.id) {
+                match kept_creator(&at.id) {
                     Some(next) => at = next,
                     None => return Some(&creator.id),
                 }
             }
         };
-        let parents: Vec<Option<&SessionId>> = self.sessions.iter().map(parent).collect();
-        let mut tree = Vec::with_capacity(self.sessions.len());
+        let parents: Vec<Option<&SessionId>> = kept.iter().map(|e| parent(e)).collect();
+        let mut tree = Vec::with_capacity(kept.len());
         fn visit<'a>(
-            index: &'a Index,
+            kept: &[&'a IndexEntry],
             parents: &[Option<&SessionId>],
             parent: Option<&SessionId>,
             depth: usize,
             tree: &mut Vec<TreeEntry<'a>>,
         ) {
-            for (entry, p) in index.sessions.iter().zip(parents) {
+            for (entry, p) in kept.iter().zip(parents) {
                 if *p == parent {
                     tree.push(TreeEntry { entry, depth });
-                    visit(index, parents, Some(&entry.id), depth + 1, tree);
+                    visit(kept, parents, Some(&entry.id), depth + 1, tree);
                 }
             }
         }
-        visit(self, &parents, None, 0, &mut tree);
+        visit(&kept, &parents, None, 0, &mut tree);
         tree
+    }
+
+    /// The sessions created from `id`, and from those, and so on, archived or not, oldest first at every level.
+    pub fn descendants(&self, id: &SessionId) -> Vec<SessionId> {
+        let mut found: Vec<SessionId> = Vec::new();
+        let mut at = 0;
+        let mut parents = vec![id.clone()];
+        while at < parents.len() {
+            let parent = parents[at].clone();
+            at += 1;
+            for entry in &self.sessions {
+                let created = entry
+                    .links
+                    .iter()
+                    .any(|l| l.kind == LinkKind::CreatedBy && l.session == parent);
+                if created && &entry.id != id && !found.contains(&entry.id) {
+                    found.push(entry.id.clone());
+                    parents.push(entry.id.clone());
+                }
+            }
+        }
+        found
     }
 }
 
@@ -495,10 +564,13 @@ pub struct LinkLabel {
 }
 
 impl Index {
-    /// A session's title, or its id if it isn't listed.
+    /// A session's title, saying so if it's been deleted, or its id if it isn't listed.
     pub fn title(&self, id: &SessionId) -> String {
-        match self.get(id) {
-            Some(entry) => entry.title.clone(),
+        if let Some(entry) = self.get(id) {
+            return entry.title.clone();
+        }
+        match self.deleted.iter().find(|d| &d.id == id) {
+            Some(deleted) => format!("{} (deleted)", deleted.title),
             None => format!("session {id}"),
         }
     }
@@ -571,6 +643,12 @@ fn sessions_obj(tx: &impl ReadDoc) -> ObjId {
     get_obj(tx, &ROOT, "sessions").expect("index documents start with a sessions map")
 }
 
+/// The entry of a session that's listed and not deleted.
+fn live_entry(tx: &impl ReadDoc, id: &SessionId) -> Option<ObjId> {
+    let entry = get_obj(tx, &sessions_obj(tx), id.as_str())?;
+    get_i64(tx, &entry, "deleted").is_none().then_some(entry)
+}
+
 /// Lists a new session in the index.
 ///
 /// Its document is created separately, by opening it.
@@ -586,12 +664,11 @@ pub fn add_session(tx: &mut impl Transactable, id: &SessionId, title: &str, crea
         .expect("entry is a map");
 }
 
-/// Records a link from the listed session `from`, doing nothing if it isn't listed.
+/// Records a link from the listed session `from`, doing nothing if it isn't listed or has been deleted.
 ///
 /// A link of the same kind to the same session replaces it, so writing one twice leaves one.
 pub fn add_link(tx: &mut impl Transactable, from: &SessionId, link: &Link) {
-    let sessions = sessions_obj(tx);
-    let Some(entry) = get_obj(tx, &sessions, from.as_str()) else {
+    let Some(entry) = live_entry(tx, from) else {
         return;
     };
     // Entries listed before links were recorded have no map of them.
@@ -618,10 +695,9 @@ pub fn add_link(tx: &mut impl Transactable, from: &SessionId, link: &Link) {
     }
 }
 
-/// Sets a listed session's status, doing nothing if it isn't listed.
+/// Sets a listed session's status, doing nothing if it isn't listed or has been deleted.
 pub fn set_session_status(tx: &mut impl Transactable, id: &SessionId, status: SessionStatus) {
-    let sessions = sessions_obj(tx);
-    if let Some(entry) = get_obj(tx, &sessions, id.as_str())
+    if let Some(entry) = live_entry(tx, id)
         && get_string(tx, &entry, "status").as_deref() != Some(status.as_str())
     {
         tx.put(&entry, "status", status.as_str())
@@ -631,8 +707,7 @@ pub fn set_session_status(tx: &mut impl Transactable, id: &SessionId, status: Se
 
 /// Sets how many messages a listed session has that the user is shown as new, doing nothing if it isn't listed or the count hasn't changed.
 pub fn set_session_posted(tx: &mut impl Transactable, id: &SessionId, posted: u64) {
-    let sessions = sessions_obj(tx);
-    if let Some(entry) = get_obj(tx, &sessions, id.as_str())
+    if let Some(entry) = live_entry(tx, id)
         && get_u64(tx, &entry, "posted") != Some(posted)
     {
         tx.put(&entry, "posted", posted).expect("entry is a map");
@@ -641,11 +716,58 @@ pub fn set_session_posted(tx: &mut impl Transactable, id: &SessionId, posted: u6
 
 /// Records that the user has seen a listed session's first `seen` new messages, doing nothing if it isn't listed or that's no more than already recorded.
 pub fn mark_seen(tx: &mut impl Transactable, id: &SessionId, seen: u64) {
-    let sessions = sessions_obj(tx);
-    if let Some(entry) = get_obj(tx, &sessions, id.as_str())
+    if let Some(entry) = live_entry(tx, id)
         && get_u64(tx, &entry, "seen").unwrap_or_default() < seen
     {
         tx.put(&entry, "seen", seen).expect("entry is a map");
+    }
+}
+
+/// Whether a listed session is archived, read from its entry alone, so it's cheap to ask often.
+pub fn is_archived(doc: &impl ReadDoc, id: &SessionId) -> bool {
+    live_entry(doc, id).is_some_and(|entry| get_i64(doc, &entry, "archived").is_some())
+}
+
+/// Renames a listed session, doing nothing if it isn't listed, has been deleted or already has that title.
+pub fn rename_session(tx: &mut impl Transactable, id: &SessionId, title: &str) {
+    if let Some(entry) = live_entry(tx, id)
+        && get_string(tx, &entry, "title").as_deref() != Some(title)
+    {
+        tx.put(&entry, "title", title).expect("entry is a map");
+    }
+}
+
+/// Archives a listed session at `now`, doing nothing if it isn't listed, has been deleted or is already archived.
+pub fn archive_session(tx: &mut impl Transactable, id: &SessionId, now: i64) {
+    if let Some(entry) = live_entry(tx, id)
+        && get_i64(tx, &entry, "archived").is_none()
+    {
+        tx.put(&entry, "archived", now).expect("entry is a map");
+    }
+}
+
+/// Takes a listed session out of the archive, doing nothing if it isn't archived.
+pub fn unarchive_session(tx: &mut impl Transactable, id: &SessionId) {
+    if let Some(entry) = live_entry(tx, id)
+        && get_i64(tx, &entry, "archived").is_some()
+    {
+        tx.delete(&entry, "archived").expect("entry is a map");
+    }
+}
+
+/// Deletes a listed session at `now`, leaving its entry as a tombstone, doing nothing if it isn't listed or is already deleted.
+///
+/// Only the title is kept, to label what the session wrote elsewhere; the server removes everything else it had once it sees the tombstone.
+pub fn delete_session(tx: &mut impl Transactable, id: &SessionId, now: i64) {
+    let Some(entry) = live_entry(tx, id) else {
+        return;
+    };
+    tx.put(&entry, "deleted", now).expect("entry is a map");
+    // What a tombstone needn't keep, so it stays small; links are left, as a later link written elsewhere would land in the same map anyway.
+    for key in ["status", "posted", "seen", "archived"] {
+        if tx.get(&entry, key).ok().flatten().is_some() {
+            tx.delete(&entry, key).expect("entry is a map");
+        }
     }
 }
 

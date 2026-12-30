@@ -3,7 +3,7 @@
 use fools_bar_protocol::SessionId;
 use fools_bar_protocol::commands::{self, Command, Draft, Help};
 use fools_bar_protocol::schema::{
-    Author, ContextUsage, DEFAULT_AGENT, LinkLabel, MessageStatus, Metadata, Names, Session,
+    Author, ContextUsage, DEFAULT_AGENT, Index, LinkLabel, MessageStatus, Metadata, Names, Session,
     SessionStatus, short_count,
 };
 use fools_bar_tools::State;
@@ -84,7 +84,6 @@ fn ConnectionStatus() -> impl IntoView {
 
 #[component]
 fn Sessions(route: Route) -> impl IntoView {
-    let selected = route.selected();
     let client = expect_context::<Client>();
     let index = Memo::new(move |_| client.index());
     let catalogue = Memo::new(move |_| client.catalogue());
@@ -108,54 +107,35 @@ fn Sessions(route: Route) -> impl IntoView {
             // The logo stays put behind the list, which scrolls over it as it grows, while the fields to start a session stay below both.
             <div class="session-list">
                 <img class="logo" src="logo.svg" alt="fools-bar"/>
-                <ul class="sessions">
-                    // Keyed by depth too, so a session moves when it's found to have been created by another.
-                    <For
-                        each=move || index.with(|i| i.tree().iter().map(|t| (t.entry.id.clone(), t.depth)).collect::<Vec<_>>())
-                        key=Clone::clone
-                        children=move |(id, depth): (SessionId, usize)| {
-                            let entry = Memo::new({
-                                let id = id.clone();
-                                move |_| index.with(|i| i.get(&id).cloned())
-                            });
-                            let is_selected = {
-                                let id = id.clone();
-                                move || selected.with(|s| s.as_ref() == Some(&id))
-                            };
-                            let status = move || entry.with(|e| e.as_ref().map_or(SessionStatus::Idle, |e| e.status));
-                            let unseen = move || entry.with(|e| e.as_ref().is_some_and(|e| e.unseen()));
-                            let created = depth > 0;
-                            // Links its place in the list doesn't already show.
-                            let links = Memo::new({
-                                let id = id.clone();
-                                move |_| {
-                                    index.with(|i| {
-                                        i.link_labels(&id)
-                                            .into_iter()
-                                            .filter(|l| l.outgoing && !(l.nests && created))
-                                            .map(|l| l.text)
-                                            .collect::<Vec<_>>()
-                                            .join(" · ")
-                                    })
-                                }
-                            });
-                            view! {
-                                <li
-                                    class:selected=is_selected
-                                    class:created=created
-                                    style=created.then(|| format!("--depth: {depth}"))
-                                >
-                                    // A link like any other to a session, so it can be opened in a new tab too.
-                                    {session_link(id.clone(), None, None, Some(Callback::new(move |id| route.open(id))), view! {
-                                        {move || status_marker(status(), unseen())}
-                                        {move || entry.with(|e| e.as_ref().map(|e| e.title.clone()))}
-                                        {move || links.with(|l| (!l.is_empty()).then(|| view! { " " <span class="links">{l.clone()}</span> }))}
-                                    })}
-                                </li>
-                            }
-                        }
-                    />
-                </ul>
+                // The archived sessions scroll with the rest, under them.
+                // Its type is erased, as the list's whole type grows too deep to check otherwise.
+                {view! {
+                <div class="scroll">
+                    <ul class="sessions">
+                        // Keyed by depth too, so a session moves when it's found to have been created by another.
+                        <For
+                            each=move || index.with(|i| i.tree().iter().map(|t| (t.entry.id.clone(), t.depth)).collect::<Vec<_>>())
+                            key=Clone::clone
+                            children=move |(id, depth): (SessionId, usize)| view! { <SessionRow id depth index route/> }
+                        />
+                    </ul>
+                    // Folded away by default, so archived sessions are out of the way until looked for.
+                    {view! {
+                    <Show when=move || index.with(|i| i.sessions.iter().any(|e| e.archived.is_some()))>
+                        <details class="archived">
+                            <summary>{move || format!("Archived ({})", index.with(|i| i.sessions.iter().filter(|e| e.archived.is_some()).count()))}</summary>
+                            <ul class="sessions">
+                                <For
+                                    each=move || index.with(|i| i.archived_tree().iter().map(|t| (t.entry.id.clone(), t.depth)).collect::<Vec<_>>())
+                                    key=Clone::clone
+                                    children=move |(id, depth): (SessionId, usize)| view! { <SessionRow id depth index route/> }
+                                />
+                            </ul>
+                        </details>
+                    </Show>
+                    }.into_any()}
+                </div>
+                }.into_any()}
             </div>
             <form class="new-session" on:submit=create>
                 <input type="text" placeholder="New session title" bind:value=title/>
@@ -186,6 +166,265 @@ fn Sessions(route: Route) -> impl IntoView {
                 <button type="submit">"Start"</button>
             </form>
         </nav>
+    }
+}
+
+/// A session's line in the list, `depth` sessions down from the one at the top level it was created from.
+#[component]
+fn SessionRow(id: SessionId, depth: usize, index: Memo<Index>, route: Route) -> impl IntoView {
+    let selected = route.selected();
+    let entry = Memo::new({
+        let id = id.clone();
+        move |_| index.with(|i| i.get(&id).cloned())
+    });
+    let is_selected = {
+        let id = id.clone();
+        move || selected.with(|s| s.as_ref() == Some(&id))
+    };
+    let status = move || entry.with(|e| e.as_ref().map_or(SessionStatus::Idle, |e| e.status));
+    let unseen = move || entry.with(|e| e.as_ref().is_some_and(|e| e.unseen()));
+    let created = depth > 0;
+    // Links its place in the list doesn't already show.
+    let links = Memo::new({
+        let id = id.clone();
+        move |_| {
+            index.with(|i| {
+                i.link_labels(&id)
+                    .into_iter()
+                    .filter(|l| l.outgoing && !(l.nests && created))
+                    .map(|l| l.text)
+                    .collect::<Vec<_>>()
+                    .join(" · ")
+            })
+        }
+    });
+    let renaming = RwSignal::new(None::<String>);
+    // Only whether it's being renamed decides what the row shows, so typing in the field doesn't build it again.
+    let is_renaming = Memo::new(move |_| renaming.with(Option::is_some));
+    let menu_open = RwSignal::new(false);
+    view! {
+        <li
+            class:selected=is_selected
+            class:created=created
+            class:menu-open=move || menu_open.get()
+            style=created.then(|| format!("--depth: {depth}"))
+        >
+            {
+                let id = id.clone();
+                move || match is_renaming.get() {
+                    true => rename_form(id.clone(), renaming).into_any(),
+                    // A link like any other to a session, so it can be opened in a new tab too.
+                    false => session_link(id.clone(), None, None, Some(Callback::new(move |id| route.open(id))), view! {
+                        {move || status_marker(status(), unseen())}
+                        {move || entry.with(|e| e.as_ref().map(|e| e.title.clone()))}
+                        {move || links.with(|l| (!l.is_empty()).then(|| view! { " " <span class="links">{l.clone()}</span> }))}
+                    })
+                    .into_any(),
+                }
+            }
+            <SessionMenu id index open=menu_open renaming/>
+        </li>
+    }
+}
+
+/// The title of a session in the list as a field to rename it in, saved on Enter and left as it was on Escape or by leaving the field.
+fn rename_form(id: SessionId, renaming: RwSignal<Option<String>>) -> impl IntoView {
+    let client = expect_context::<Client>();
+    let input = NodeRef::<leptos::html::Input>::new();
+    // Focused once shown, so the title can be typed over at once.
+    Effect::new(move || {
+        if let Some(el) = input.get() {
+            let _ = el.focus();
+            el.select();
+        }
+    });
+    let save = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        if let Some(title) = renaming.get_untracked()
+            && !title.trim().is_empty()
+        {
+            client.rename(&id, title.trim());
+        }
+        renaming.set(None);
+    };
+    view! {
+        <form class="rename" on:submit=save>
+            <input
+                type="text"
+                aria-label="Title"
+                node_ref=input
+                prop:value=move || renaming.get().unwrap_or_default()
+                on:input=move |ev| renaming.set(Some(event_target_value(&ev)))
+                on:keydown=move |ev: leptos::ev::KeyboardEvent| if ev.key() == "Escape" { renaming.set(None) }
+                on:blur=move |_| renaming.set(None)
+            />
+        </form>
+    }
+}
+
+/// The `⋯` button beside a session in the list, and the menu it opens of what can be done to the session as a whole: rename it, archive it or bring it back, and delete it.
+///
+/// A session that created others is offered the same for it together with every session created from it.
+/// Deleting can't be undone, so it asks to be confirmed by choosing it again.
+/// The menu closes once something is chosen, on Escape, or when focus leaves it.
+#[component]
+pub fn SessionMenu(
+    id: SessionId,
+    index: Memo<Index>,
+    open: RwSignal<bool>,
+    renaming: RwSignal<Option<String>>,
+) -> impl IntoView {
+    let client = expect_context::<Client>();
+    let archived = Memo::new({
+        let id = id.clone();
+        move |_| index.with(|i| i.get(&id).is_some_and(|e| e.archived.is_some()))
+    });
+    let created = Memo::new({
+        let id = id.clone();
+        move |_| index.with(|i| i.descendants(&id).len())
+    });
+    // The delete awaiting confirmation, and whether it takes in the sessions created from it.
+    let confirming = RwSignal::new(None::<bool>);
+    let close = move || {
+        open.set(false);
+        confirming.set(None);
+    };
+    let targets = {
+        let id = id.clone();
+        move |tree: bool| {
+            let mut ids = vec![id.clone()];
+            if tree {
+                ids.extend(client.index().descendants(&id));
+            }
+            ids
+        }
+    };
+    let focusout = move |ev: leptos::ev::FocusEvent| {
+        use leptos::wasm_bindgen::JsCast;
+        let inside = ev
+            .related_target()
+            .and_then(|t| t.dyn_into::<leptos::web_sys::Node>().ok())
+            .zip(
+                ev.current_target()
+                    .and_then(|t| t.dyn_into::<leptos::web_sys::Node>().ok()),
+            )
+            .is_some_and(|(to, menu)| menu.contains(Some(&to)));
+        if !inside {
+            close();
+        }
+    };
+    let item = move |label: String, action: Box<dyn Fn() + Send + Sync>, danger: bool| {
+        view! {
+            <button type="button" role="menuitem" class:danger=danger on:click=move |_| action()>{label}</button>
+        }
+    };
+    let menu = {
+        let id = id.clone();
+        let targets = targets.clone();
+        move || {
+            let tree_label = |verb: &str| match created.get() {
+                1 => format!("{verb} with the session created from it"),
+                n => format!("{verb} with the {n} sessions created from it"),
+            };
+            let mut items = Vec::new();
+            items.push(item(
+                "Rename".to_owned(),
+                Box::new({
+                    let id = id.clone();
+                    move || {
+                        let title = client
+                            .index()
+                            .get(&id)
+                            .map(|e| e.title.clone())
+                            .unwrap_or_default();
+                        close();
+                        renaming.set(Some(title));
+                    }
+                }),
+                false,
+            ));
+            let verb = if archived.get() {
+                "Unarchive"
+            } else {
+                "Archive"
+            };
+            for tree in [false, true] {
+                if tree && created.get() == 0 {
+                    continue;
+                }
+                let label = if tree {
+                    tree_label(verb)
+                } else {
+                    verb.to_owned()
+                };
+                let targets = targets.clone();
+                items.push(item(
+                    label,
+                    Box::new(move || {
+                        client.set_archived(&targets(tree), !archived.get_untracked());
+                        close();
+                    }),
+                    false,
+                ));
+            }
+            for tree in [false, true] {
+                if tree && created.get() == 0 {
+                    continue;
+                }
+                let label = match (confirming.get() == Some(tree), tree) {
+                    (true, false) => "Delete for good?".to_owned(),
+                    (true, true) => format!("{} for good?", tree_label("Delete")),
+                    (false, false) => "Delete".to_owned(),
+                    (false, true) => tree_label("Delete"),
+                };
+                let targets = targets.clone();
+                items.push(item(
+                    label,
+                    Box::new(move || {
+                        if confirming.get_untracked() == Some(tree) {
+                            client.delete(&targets(tree));
+                            close();
+                        } else {
+                            confirming.set(Some(tree));
+                        }
+                    }),
+                    true,
+                ));
+            }
+            items.collect_view()
+        }
+    };
+    // Brought into view as it opens, as a row near the bottom of the list would otherwise open it out of sight.
+    let menu_ref = NodeRef::<leptos::html::Div>::new();
+    // Only in the browser, where web-sys has these.
+    #[cfg(target_arch = "wasm32")]
+    Effect::new(move || {
+        if let Some(menu) = menu_ref.get() {
+            let options = leptos::web_sys::ScrollIntoViewOptions::new();
+            options.set_block(leptos::web_sys::ScrollLogicalPosition::Nearest);
+            menu.scroll_into_view_with_scroll_into_view_options(&options);
+        }
+    });
+    view! {
+        <div
+            class="session-menu"
+            on:focusout=focusout
+            on:keydown=move |ev: leptos::ev::KeyboardEvent| if ev.key() == "Escape" { close() }
+        >
+            <button
+                type="button"
+                class="more"
+                aria-label="Session actions"
+                aria-haspopup="menu"
+                aria-expanded=move || if open.get() { "true" } else { "false" }
+                on:click=move |_| if open.get_untracked() { close() } else { open.set(true) }
+            >
+                "⋯"
+            </button>
+            <Show when=move || open.get()>
+                <div class="menu" role="menu" node_ref=menu_ref>{menu.clone()}</div>
+            </Show>
+        </div>
     }
 }
 
@@ -357,6 +596,20 @@ pub fn SessionView(
         move |_: leptos::ev::MouseEvent| client.stop(&id)
     });
 
+    let archived = Memo::new({
+        let id = id.clone();
+        move |_| {
+            client
+                .index()
+                .get(&id)
+                .is_some_and(|e| e.archived.is_some())
+        }
+    });
+    let deleted = Memo::new({
+        let id = id.clone();
+        move |_| client.deleted(&id)
+    });
+
     let id_for_links = id.clone();
     let id_for_session_links = id.clone();
     // Whether the session's details show beside it: as the user last left them where there's room, and otherwise only once asked for, over the session.
@@ -370,6 +623,8 @@ pub fn SessionView(
     let hidden = RwSignal::new(false);
     // Why the draft couldn't be sent, until it changes.
     let error = RwSignal::new(None::<String>);
+    // A draft whose command has to be confirmed, sent once, so sending it again runs it.
+    let armed = RwSignal::new(None::<String>);
     let help = Memo::new(move |_| {
         if hidden.get() {
             return None;
@@ -405,6 +660,7 @@ pub fn SessionView(
         picked.set(0);
         hidden.set(false);
         error.set(None);
+        armed.set(None);
     };
     let keydown = move |ev: leptos::ev::KeyboardEvent| {
         let names = candidates();
@@ -426,6 +682,7 @@ pub fn SessionView(
             "Escape" => {
                 hidden.set(true);
                 error.set(None);
+                armed.set(None);
             }
             _ => {}
         }
@@ -438,7 +695,18 @@ pub fn SessionView(
         }
         match commands::parse(&text, commands::Client::Web) {
             Draft::Message(message) => client.post(&id, message),
-            Draft::Command(invocation) => client.run(&id, &invocation),
+            Draft::Command(invocation) => {
+                if let Some(confirm) = invocation.confirm()
+                    && armed.get_untracked().as_deref() != Some(text.as_str())
+                {
+                    armed.set(Some(text.clone()));
+                    hidden.set(false);
+                    error.set(Some(confirm.to_owned()));
+                    return;
+                }
+                armed.set(None);
+                client.run(&id, &invocation);
+            }
             Draft::Invalid(why) => {
                 // Completing replaces the whole draft, so only a draft that is just a name is completed.
                 let only_name = !text.trim().contains(char::is_whitespace);
@@ -463,6 +731,7 @@ pub fn SessionView(
                     <button type="button" class="back" aria-label="Back to sessions" on:click=move |_| back.run(())>"‹"</button>
                 })}
                 <h2>{title}</h2>
+                {move || archived.get().then(|| view! { <span class="badge">"archived"</span> })}
                 <button
                     type="button"
                     class="details-toggle"
@@ -580,12 +849,14 @@ pub fn SessionView(
                 }}
             </aside>
             <Show
-                when=move || session.with(Option::is_some)
+                when=move || session.with(Option::is_some) && !deleted.get()
                 fallback=move || {
                     view! {
                         <p class="placeholder">
                             {move || {
-                                if client.connected.get() {
+                                if deleted.get() {
+                                    "This session has been deleted."
+                                } else if client.connected.get() {
                                     "Loading…"
                                 } else {
                                     "This session hasn't been opened on this device while connected, so it can't be shown until it reconnects."
@@ -606,7 +877,7 @@ pub fn SessionView(
                 </ol>
             </Show>
             // A message posted to a copy that isn't whole wouldn't show, nor be stored if the page closed before it was sent.
-            <Show when=move || session.with(Option::is_some)>
+            <Show when=move || session.with(Option::is_some) && !deleted.get()>
                 <form class="post" on:submit=post.clone()>
                     <CommandHelp help=help picked error pick/>
                     <input

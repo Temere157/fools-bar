@@ -98,6 +98,15 @@ impl Repositories {
             .clone()
     }
 
+    /// Holds each of `sessions` against anything else pulling out of its sandbox or cloning into it, for as long as what's returned is kept, as their sandboxes and refs are removed once they've been deleted.
+    pub async fn hold(&self, sessions: &[SessionId]) -> Vec<tokio::sync::OwnedMutexGuard<()>> {
+        let mut guards = Vec::with_capacity(sessions.len());
+        for session in sessions {
+            guards.push(self.lock(format!("session {session}")).lock_owned().await);
+        }
+        guards
+    }
+
     fn git(&self) -> anyhow::Result<Git<'_>> {
         let program = self
             .git
@@ -314,6 +323,50 @@ impl Repositories {
         git.format_patch(&mirror, &base, &tip).await
     }
 
+    /// Deletes the refs of every one of `sessions` in every mirror, its base, the branches pulled out of it and its exports, for sessions that have been deleted.
+    ///
+    /// Every mirror is looked through, rather than those of the repositories a session listed, so it works from the session's id alone after its document is gone.
+    /// Their commits stay in the mirror until git collects them, as other sessions may have the same ones.
+    pub async fn remove_sessions(&self, sessions: &[SessionId]) -> anyhow::Result<()> {
+        if sessions.is_empty() {
+            return Ok(());
+        }
+        // A server without git never made any refs.
+        let Ok(git) = self.git() else {
+            return Ok(());
+        };
+        let mut entries = match tokio::fs::read_dir(&self.root).await {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => {
+                return Err(e).with_context(|| format!("listing {}", self.root.display()));
+            }
+        };
+        while let Some(entry) = entries.next_entry().await? {
+            let mirror = entry.path();
+            if !mirror.join("HEAD").exists() {
+                continue;
+            }
+            let lock = self.lock(format!("mirror {}", mirror.display()));
+            let _guard = lock.lock().await;
+            let listed = git
+                .run(
+                    &mirror,
+                    &["for-each-ref", "--format=%(refname)", "refs/sessions/"],
+                )
+                .await?;
+            for reference in String::from_utf8_lossy(&listed).lines() {
+                let session = reference
+                    .strip_prefix("refs/sessions/")
+                    .and_then(|r| r.split('/').next());
+                if sessions.iter().any(|s| Some(s.as_str()) == session) {
+                    git.run(&mirror, &["update-ref", "-d", reference]).await?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Brings the commits of `export`, made in the session `from`, into the clone of the same repository in the session `into`, as the ref `refs/imports/<from>/<id>`.
     ///
     /// Commits are sent as a bundle from the mirror holding everything the export's tip needs that isn't in the clone's base, so the clone needn't have the export's base, and the commits keep their ids.
@@ -465,6 +518,9 @@ impl Repositories {
         branch: Option<&str>,
     ) -> anyhow::Result<Pulled> {
         let git = self.git()?;
+        // Held so a session deleted meanwhile isn't removed as its branch is pulled, or pulled from once it's been removed, which the store refuses below.
+        let lock = self.lock(format!("session {session}"));
+        let _guard = lock.lock().await;
         let entry = store.get(&DocId::Session(session.clone()))?;
         let repository = entry
             .read(Session::read)?

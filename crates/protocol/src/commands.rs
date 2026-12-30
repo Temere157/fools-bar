@@ -4,12 +4,13 @@
 //! A message that has to start with `/` is typed with `//`, and posted with one `/` removed.
 //! [`help`] says what to show while a draft is typed, from the same parsing, so the help and what running it does always agree.
 //!
-//! Most commands are edits to the session's document, which any client can make.
+//! Most commands are edits to the session's document, or to the session's entry in the index, which any client can make.
+//! One that can't be undone, such as deleting the session, asks to be confirmed: the client runs it only once the user sends the same draft twice in a row.
 //! A few are actions of the client itself, such as quitting, and only the clients that can do them offer them: the others neither list nor take them.
 
 use automerge::transaction::Transaction;
 
-use crate::schema;
+use crate::{SessionId, schema};
 
 /// A command the user can type, as `/` followed by its name and arguments.
 pub struct Command {
@@ -18,6 +19,8 @@ pub struct Command {
     /// What the command does, in one line.
     pub summary: &'static str,
     pub action: Action,
+    /// What to tell the user before running the command, given its arguments, for a command that can't be undone; the client runs it only when the same draft is sent again.
+    pub confirm: Option<fn(&[&str]) -> &'static str>,
 }
 
 /// What running a command does.
@@ -25,6 +28,8 @@ pub struct Command {
 pub enum Action {
     /// An edit to the session's document, given the command's arguments.
     Edit(fn(&mut Transaction<'_>, &[&str], &Context<'_>)),
+    /// An edit to the index, given the session it's typed in and the command's arguments.
+    IndexEdit(fn(&mut Transaction<'_>, &SessionId, &[&str], &Context<'_>)),
     /// Quits the client, which only the terminal client can do; a browser won't let a page close its own tab.
     Quit,
 }
@@ -53,6 +58,8 @@ pub struct Argument {
     pub kind: Kind,
     /// What the argument is for, in one line.
     pub description: &'static str,
+    /// The words it can be, if it can't be just anything.
+    pub choices: &'static [&'static str],
 }
 
 /// How much of the draft an argument takes.
@@ -74,38 +81,116 @@ pub const COMMANDS: &[Command] = &[
                 optional: false,
                 kind: Kind::Word,
                 description: "where to clone the repository from",
+                choices: &[],
             },
             Argument {
                 name: "branch",
                 optional: true,
                 kind: Kind::Word,
                 description: "the branch to start from, by default the repository's default branch",
+                choices: &[],
             },
         ],
         summary: "add a repository for the next command to clone into the sandbox",
         action: Action::Edit(|tx, args, _| {
             schema::add_repository_at(tx, args[0], args.get(1).copied())
         }),
+        confirm: None,
+    },
+    Command {
+        name: "rename",
+        arguments: &[Argument {
+            name: "title",
+            optional: false,
+            kind: Kind::Rest,
+            description: "the session's new title",
+            choices: &[],
+        }],
+        summary: "give the session a new title",
+        action: Action::IndexEdit(|tx, id, args, _| schema::rename_session(tx, id, args[0])),
+        confirm: None,
     },
     Command {
         name: "stop",
         arguments: &[],
         summary: "stop the session until you write again",
         action: Action::Edit(|tx, _, cx| stop(tx, cx)),
+        confirm: None,
     },
     Command {
         name: "continue",
         arguments: &[],
         summary: "carry on without a new message",
         action: Action::Edit(|tx, _, cx| continue_session(tx, cx)),
+        confirm: None,
+    },
+    Command {
+        name: "archive",
+        arguments: &[TREE],
+        summary: "hide the session away and hold it until you write in it again",
+        action: Action::IndexEdit(|tx, id, args, cx| {
+            for id in with_tree(tx, id, args) {
+                schema::archive_session(tx, &id, cx.now);
+            }
+        }),
+        confirm: None,
+    },
+    Command {
+        name: "unarchive",
+        arguments: &[TREE],
+        summary: "bring the session back from the archive",
+        action: Action::IndexEdit(|tx, id, args, _| {
+            for id in with_tree(tx, id, args) {
+                schema::unarchive_session(tx, &id);
+            }
+        }),
+        confirm: None,
+    },
+    Command {
+        name: "delete",
+        arguments: &[TREE],
+        summary: "delete the session, its sandbox and its commits for good",
+        action: Action::IndexEdit(|tx, id, args, cx| {
+            for id in with_tree(tx, id, args) {
+                schema::delete_session(tx, &id, cx.now);
+            }
+        }),
+        confirm: Some(|args| {
+            if args.is_empty() {
+                "send again to delete this session for good"
+            } else {
+                "send again to delete this session and every session it created for good"
+            }
+        }),
     },
     Command {
         name: "quit",
         arguments: &[],
         summary: "quit the client",
         action: Action::Quit,
+        confirm: None,
     },
 ];
+
+/// The argument of the commands that can act on the sessions a session created too.
+const TREE: Argument = Argument {
+    name: "tree",
+    optional: true,
+    kind: Kind::Word,
+    description: "tree to do the same to every session it created, and those they created",
+    choices: &["tree"],
+};
+
+/// The session `id`, followed by every session it created if the command was given `tree`.
+fn with_tree(tx: &Transaction<'_>, id: &SessionId, args: &[&str]) -> Vec<SessionId> {
+    let mut ids = vec![id.clone()];
+    if args.first() == Some(&"tree")
+        && let Ok(index) = schema::Index::read(tx)
+    {
+        ids.extend(index.descendants(id));
+    }
+    ids
+}
 
 /// Stops the session, as `/stop` and the clients' buttons for it do.
 pub fn stop(tx: &mut Transaction<'_>, cx: &Context<'_>) {
@@ -130,7 +215,7 @@ impl Command {
     /// Whether `client` can run the command.
     pub fn offered_by(&self, client: Client) -> bool {
         match self.action {
-            Action::Edit(_) => true,
+            Action::Edit(_) | Action::IndexEdit(..) => true,
             Action::Quit => client == Client::Terminal,
         }
     }
@@ -199,16 +284,38 @@ impl PartialEq for Command {
 impl Eq for Command {}
 
 impl Invocation<'_> {
-    /// Makes the command's edit to the session's document, if it's an edit.
+    /// Makes the command's edit to the session's document, if it edits that.
     pub fn run(&self, tx: &mut Transaction<'_>, cx: &Context<'_>) {
         if let Action::Edit(edit) = self.command.action {
             edit(tx, &self.arguments, cx);
         }
     }
 
-    /// Whether the command edits the session's document, rather than being an action of the client's own.
+    /// Makes the command's edit to the index, for the session `id` it was typed in, if it edits that.
+    pub fn run_on_index(&self, tx: &mut Transaction<'_>, id: &SessionId, cx: &Context<'_>) {
+        if let Action::IndexEdit(edit) = self.command.action {
+            edit(tx, id, &self.arguments, cx);
+        }
+    }
+
+    /// Whether the command edits the session's document, rather than the index or being an action of the client's own.
     pub fn edits(&self) -> bool {
         matches!(self.command.action, Action::Edit(_))
+    }
+
+    /// Whether the command edits the index.
+    pub fn edits_index(&self) -> bool {
+        matches!(self.command.action, Action::IndexEdit(_))
+    }
+
+    /// What to tell the user before running it, if it has to be confirmed by sending it again.
+    pub fn confirm(&self) -> Option<&'static str> {
+        self.command.confirm.map(|confirm| confirm(&self.arguments))
+    }
+
+    /// Whether it asks the session for a reply, as a message would, so a client takes the session out of the archive along with it.
+    pub fn wakes(&self) -> bool {
+        self.command.name == "continue"
     }
 }
 
@@ -237,6 +344,15 @@ pub fn parse(text: &str, client: Client) -> Draft<'_> {
     }
     if arguments.len() > command.arguments.len() {
         return Draft::Invalid(too_many(command));
+    }
+    for (argument, typed) in command.arguments.iter().zip(&arguments) {
+        if !argument.choices.is_empty() && !argument.choices.contains(typed) {
+            return Draft::Invalid(format!(
+                "{} can only be {}, not {typed}",
+                argument.placeholder(),
+                argument.choices.join(" or ")
+            ));
+        }
     }
     Draft::Command(Invocation { command, arguments })
 }
@@ -455,6 +571,34 @@ mod tests {
     }
 
     #[test]
+    fn an_argument_with_choices_takes_only_those() {
+        let archive = Command::named("archive", Client::Terminal).unwrap();
+        assert_eq!(archive.usage(), "/archive [tree]");
+        assert!(matches!(parse("/archive"), Draft::Command(i) if i.arguments.is_empty()));
+        assert!(matches!(parse("/archive tree"), Draft::Command(i) if i.arguments == ["tree"]));
+        assert_eq!(
+            parse("/archive all"),
+            Draft::Invalid("[tree] can only be tree, not all".to_owned())
+        );
+    }
+
+    #[test]
+    fn deleting_asks_to_be_confirmed() {
+        let Draft::Command(delete) = parse("/delete") else {
+            panic!("/delete is a command");
+        };
+        assert!(delete.edits_index());
+        assert_eq!(
+            delete.confirm(),
+            Some("send again to delete this session for good")
+        );
+        let Draft::Command(archive) = parse("/archive") else {
+            panic!("/archive is a command");
+        };
+        assert_eq!(archive.confirm(), None);
+    }
+
+    #[test]
     fn an_argument_can_take_the_rest_of_the_line() {
         static REST: Command = Command {
             name: "title",
@@ -463,9 +607,11 @@ mod tests {
                 optional: false,
                 kind: Kind::Rest,
                 description: "",
+                choices: &[],
             }],
             summary: "",
             action: Action::Edit(|_, _, _| {}),
+            confirm: None,
         };
         assert_eq!(REST.usage(), "/title <title…>");
         assert_eq!(split_arguments(&REST, "  a b  c "), vec!["a b  c"]);

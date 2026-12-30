@@ -1,0 +1,74 @@
+---
+source: crates/web/tests/ui.rs
+expression: "harness.render(|| view! { <App/> }.into_any())"
+---
+<div class="app">
+<aside>
+<nav>
+<h2>Sessions</h2>
+<div class="session-list">
+<img class="logo" src="logo.svg" alt="fools-bar">
+<div class="scroll">
+<ul class="sessions">
+<li class="">
+<a href="sessions/1Ajszg3RAw2" title="Open session 1Ajszg3RAw2">
+<span class="activity idle">
+</span>kept, renamed<!>
+</a>
+<div class="session-menu">
+<button type="button" aria-label="Session actions" aria-haspopup="menu" aria-expanded="false" class="more">⋯</button>
+<!>
+<!--<() />-->
+</div>
+</li>
+<!>
+</ul>
+<details class="archived">
+<summary>Archived (2)</summary>
+<ul class="sessions">
+<li class="">
+<a href="sessions/1LUkzM5qLs3" title="Open session 1LUkzM5qLs3">
+<span class="activity idle">
+</span>lead<!>
+</a>
+<div class="session-menu">
+<button type="button" aria-label="Session actions" aria-haspopup="menu" aria-expanded="false" class="more">⋯</button>
+<!>
+<!--<() />-->
+</div>
+</li>
+<li class="created" style="--depth: 1;">
+<a href="sessions/1WDdz28FWo4" title="Open session 1WDdz28FWo4">
+<span class="activity idle">
+</span>helper<!>
+</a>
+<div class="session-menu">
+<button type="button" aria-label="Session actions" aria-haspopup="menu" aria-expanded="false" class="more">⋯</button>
+<!>
+<!--<() />-->
+</div>
+</li>
+<!>
+</ul>
+</details>
+</div>
+</div>
+<form class="new-session">
+<input type="text" placeholder="New session title">
+<select title="Agent">
+<option value="default" selected>default</option>
+<!>
+</select>
+<button type="submit">Start</button>
+</form>
+</nav>
+</aside>
+<main>
+<p class="placeholder">Pick a session or start one.</p>
+</main>
+<footer class="status">
+<span class="state">connected</span>
+<!>
+<!--<() />-->
+</footer>
+</div>

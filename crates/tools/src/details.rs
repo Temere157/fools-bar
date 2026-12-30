@@ -25,6 +25,9 @@ pub struct SessionSummary {
     /// The ids of its agents.
     #[serde(default)]
     pub agents: Vec<String>,
+    /// Whether the user had archived it, holding it until they bring it back.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub archived: bool,
 }
 
 /// A page of another session's conversation, as `read_session` found it.
@@ -75,6 +78,9 @@ pub struct SendMessage {
     /// What it said.
     #[serde(default)]
     pub text: String,
+    /// Whether the user had archived the session, so it won't answer until they bring it back.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub archived: bool,
 }
 
 /// The session `create_session` made.

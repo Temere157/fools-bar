@@ -68,7 +68,13 @@ The first kinds that can do so are those whose values a client already holds: an
 Kinds whose values only the server knows, such as a repository's branches, have none, since asking would require a request API that the documents are meant to make unnecessary.
 They could come later through a document that the server keeps of them.
 
+## Commands that can't be undone
+
+A command that can't be undone, such as deleting the session, isn't run the first time it's sent: the client says what it would do instead, and runs it only when the same draft is sent again.
+Editing the draft, or hiding the help, cancels it.
+Asking with a dialog was turned down: the terminal client has none, and a second send keeps the user's hands where they already are.
+
 ## Still to do
 
 - Completing arguments, with the first command to take an agent or a template, such as one adding an agent to a running session, as [agents](agents.md#a-sessions-agents) plans.
-- More commands, once the things they edit exist, such as adding an agent, renaming the session, and removing a repository.
+- More commands, once the things they edit exist, such as adding an agent and removing a repository.

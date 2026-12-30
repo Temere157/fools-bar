@@ -4,9 +4,11 @@
 //! A crash can leave the last append torn; loading drops it, and rewrites the file whole so later appends follow a clean end.
 //! Since no change leaves the server before it's on disk, a change a crash loses was never seen by a client, so nothing a client holds can bring it back later.
 //!
+//! A deleted session's document is removed, file and all, and the store refuses to load or create it again, so neither a client's copy nor anything on the server brings it back; the index's tombstones are what tell the server which those are each time it starts.
+//!
 //! The documents' directory also holds the state's id, made up the first time the server finds none there, so wiping the documents gives the state a new one and clients don't merge their copies of the old documents into it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -29,8 +31,27 @@ const ID_FILE: &str = "id";
 pub struct Store {
     dir: PathBuf,
     id: ServerId,
-    docs: Mutex<HashMap<DocId, Arc<Entry>>>,
+    docs: Mutex<Docs>,
 }
+
+#[derive(Default)]
+struct Docs {
+    loaded: HashMap<DocId, Arc<Entry>>,
+    /// The documents removed, which are never loaded or created again.
+    gone: HashSet<DocId>,
+}
+
+/// The error for a document that has been [removed](Store::remove).
+#[derive(Debug)]
+pub struct Gone(pub DocId);
+
+impl std::fmt::Display for Gone {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} has been deleted", self.0)
+    }
+}
+
+impl std::error::Error for Gone {}
 
 impl Store {
     pub fn new(dir: &Path) -> anyhow::Result<Self> {
@@ -50,15 +71,67 @@ impl Store {
     }
 
     /// The document, loaded from disk the first time it's asked for, or created empty if it has never been saved.
+    ///
+    /// Fails with [`Gone`] for one that has been removed.
     pub fn get(&self, id: &DocId) -> anyhow::Result<Arc<Entry>> {
         let mut docs = self.docs.lock().expect("store lock poisoned");
-        if let Some(entry) = docs.get(id) {
+        if docs.gone.contains(id) {
+            return Err(Gone(id.clone()).into());
+        }
+        if let Some(entry) = docs.loaded.get(id) {
             return Ok(entry.clone());
         }
         let entry = Arc::new(Entry::load(&self.dir, id)?);
-        docs.insert(id.clone(), entry.clone());
+        docs.loaded.insert(id.clone(), entry.clone());
         Ok(entry)
     }
+
+    /// Whether the document has been removed.
+    pub fn is_gone(&self, id: &DocId) -> bool {
+        self.docs
+            .lock()
+            .expect("store lock poisoned")
+            .gone
+            .contains(id)
+    }
+
+    /// Removes a document for good: its file is deleted, anything still holding it can no longer change it, and it's never loaded or created again while the server runs.
+    ///
+    /// Those subscribed to it are notified, and find it [gone](Store::is_gone).
+    /// Removing one already removed, or never saved, does nothing more than mark it gone.
+    pub fn remove(&self, id: &DocId) -> anyhow::Result<()> {
+        let entry = {
+            let mut docs = self.docs.lock().expect("store lock poisoned");
+            docs.gone.insert(id.clone());
+            docs.loaded.remove(id)
+        };
+        let path = self.dir.join(format!("{}.automerge", id.file_stem()));
+        match &entry {
+            Some(entry) => {
+                entry.lock().gone = true;
+                // Told before the file is removed, so they're told even if it can't be.
+                entry.changed.send_replace(());
+                remove_file(&path)
+            }
+            None => remove_file(&path),
+        }
+    }
+}
+
+/// Removes a document's file, and any copy a compaction cut off left beside it, if they're there.
+fn remove_file(path: &Path) -> anyhow::Result<()> {
+    let mut removed = false;
+    for path in [path.to_owned(), path.with_extension("automerge.tmp")] {
+        match fs::remove_file(&path) {
+            Ok(()) => removed = true,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e).with_context(|| format!("removing {}", path.display())),
+        }
+    }
+    if removed {
+        sync_dir(path)?;
+    }
+    Ok(())
 }
 
 /// One document, shared by everything on the server that reads or changes it.
@@ -68,11 +141,14 @@ pub struct Entry {
 }
 
 struct State {
+    id: DocId,
     doc: Automerge,
     path: PathBuf,
     /// The heads as of the last write, so the next one appends only what came after.
     saved: Vec<ChangeHash>,
     appends: usize,
+    /// Whether the document has been removed, after which it's never changed or saved again.
+    gone: bool,
 }
 
 impl Entry {
@@ -86,19 +162,23 @@ impl Entry {
                 )
                 .with_context(|| format!("loading {}", path.display()))?;
                 let mut state = State {
+                    id: id.clone(),
                     saved: doc.get_heads(),
                     doc,
                     path,
                     appends: 0,
+                    gone: false,
                 };
                 state.compact()?;
                 state
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => State {
+                id: id.clone(),
                 doc: new_doc(id),
                 path,
                 saved: Vec::new(),
                 appends: 0,
+                gone: false,
             },
             Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
         };
@@ -117,9 +197,19 @@ impl Entry {
         f(&self.lock().doc)
     }
 
+    /// Wakes those [subscribed](Self::subscribe) without changing the document, for a change elsewhere that decides what to do with it, such as the session being archived.
+    pub fn poke(&self) {
+        self.changed.send_replace(());
+    }
+
     /// Edits the document in one transaction, saving the change before anyone hears of it.
+    ///
+    /// Fails with [`Gone`] once the document has been removed.
     pub fn change<R>(&self, f: impl FnOnce(&mut Transaction<'_>) -> R) -> anyhow::Result<R> {
         let mut state = self.lock();
+        if state.gone {
+            return Err(Gone(state.id.clone()).into());
+        }
         let mut tx = state.doc.transaction();
         let result = f(&mut tx);
         let changed = tx.commit().0.is_some();
@@ -132,8 +222,13 @@ impl Entry {
     }
 
     /// Applies a sync message from a peer, saving what it brought before anyone hears of it.
+    ///
+    /// What a peer sends for a removed document is dropped, as it would only bring the document back.
     pub fn receive(&self, peer: &mut sync::State, message: sync::Message) -> anyhow::Result<()> {
         let mut state = self.lock();
+        if state.gone {
+            return Ok(());
+        }
         let before = state.doc.get_heads();
         state.doc.receive_sync_message(peer, message)?;
         if state.doc.get_heads() != before {

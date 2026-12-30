@@ -67,6 +67,8 @@ struct Inner {
     opened: BTreeSet<SessionId>,
     /// The open sessions to be scrolled to their end once: on opening, to the end of the copy there is, and again once found to have nothing new.
     to_end: BTreeSet<SessionId>,
+    /// The archived and deleted sessions whose stored copies have been removed since the page loaded, so each is only removed once.
+    dropped: BTreeSet<SessionId>,
 }
 
 impl Inner {
@@ -158,6 +160,37 @@ impl Inner {
         }
     }
 
+    /// Removes the stored copies of sessions that have been archived or deleted, unless they're open, so they don't take up room the sessions in use could have.
+    ///
+    /// An archived one opened again is stored again when it's left, and removed on the next visit.
+    fn drop_copies(&mut self) {
+        let Some(copies) = &self.copies else {
+            return;
+        };
+        let Some(index) = self
+            .replica
+            .doc(&DocId::Index)
+            .and_then(|d| Index::read(d).ok())
+        else {
+            return;
+        };
+        let server = self.replica.server().cloned();
+        let archived = index
+            .sessions
+            .iter()
+            .filter(|e| e.archived.is_some())
+            .map(|e| &e.id);
+        for id in archived.chain(index.deleted.iter().map(|d| &d.id)) {
+            let doc = DocId::Session(id.clone());
+            if self.replica.is_open(&doc) || self.dropped.contains(id) {
+                continue;
+            }
+            copies.remove(server.as_ref(), &doc);
+            self.stored.remove(&doc);
+            self.dropped.insert(id.clone());
+        }
+    }
+
     /// Stores the open documents that changed since they were last stored.
     fn store(&mut self) {
         let Some(copies) = &self.copies else {
@@ -222,6 +255,7 @@ impl Client {
             looking: BTreeSet::new(),
             to_end: BTreeSet::new(),
             opened: BTreeSet::new(),
+            dropped: BTreeSet::new(),
         };
         inner.open(DocId::Index);
         inner.open(DocId::Agents);
@@ -283,7 +317,20 @@ impl Client {
         let result = self.update_inner(|inner| {
             let received = inner.replica.receive(message)?;
             match &received {
+                Received::Sync(Some(DocId::Index)) => inner.drop_copies(),
                 Received::Sync(_) => {}
+                Received::Gone(doc) => {
+                    if let Some(copies) = &inner.copies {
+                        copies.remove(inner.replica.server(), doc);
+                    }
+                    inner.stored.remove(doc);
+                    if let DocId::Session(id) = doc {
+                        inner.first_new.remove(id);
+                        inner.looking.remove(id);
+                        inner.to_end.remove(id);
+                        inner.opened.remove(id);
+                    }
+                }
                 Received::Greeted => {
                     if let (Some(copies), Some(server)) = (&inner.copies, inner.replica.server()) {
                         copies.reached(server);
@@ -307,6 +354,7 @@ impl Client {
                     inner.looking.clear();
                     inner.to_end.clear();
                     inner.opened.clear();
+                    inner.dropped.clear();
                     inner.open(DocId::Index);
                     inner.open(DocId::Agents);
                 }
@@ -320,7 +368,7 @@ impl Client {
                 self.connected.set(true);
                 self.server_changes.update(|n| *n += 1);
             }
-            Ok(Received::Sync(_)) => {}
+            Ok(Received::Sync(_) | Received::Gone(_)) => {}
             Err(ReceiveError::Incompatible(e)) => self.refuse(e),
             Err(e) => leptos::logging::warn!("dropping a message from the server: {e}"),
         }
@@ -341,9 +389,7 @@ impl Client {
 
     pub fn index(&self) -> Index {
         self.with(|r| r.doc(&DocId::Index).and_then(|d| Index::read(d).ok()))
-            .unwrap_or(Index {
-                sessions: Vec::new(),
-            })
+            .unwrap_or_default()
     }
 
     /// The agent templates the server offers.
@@ -377,6 +423,16 @@ impl Client {
         self.inner
             .try_update_value(|inner| inner.to_end.remove(id))
             .unwrap_or(false)
+    }
+
+    /// Whether the session has been deleted, as the index says or the server did when asked for it.
+    pub fn deleted(&self, id: &SessionId) -> bool {
+        self.with(|r| {
+            r.is_gone(&DocId::Session(id.clone()))
+                || r.doc(&DocId::Index)
+                    .and_then(|d| Index::read(d).ok())
+                    .is_some_and(|i| i.is_deleted(id))
+        })
     }
 
     /// Whether the copy of the session is as up to date as the server's, which it can't be while disconnected.
@@ -453,7 +509,54 @@ impl Client {
 
     /// Runs a command the user typed in the session.
     pub fn run(&self, id: &SessionId, invocation: &Invocation<'_>) {
+        if invocation.edits_index() {
+            self.edit_index(|tx, cx| invocation.run_on_index(tx, id, cx));
+            return;
+        }
+        if invocation.wakes() {
+            self.edit_index(|tx, _| schema::unarchive_session(tx, id));
+        }
         self.edit(id, |tx, cx| invocation.run(tx, cx));
+    }
+
+    /// Renames the session.
+    pub fn rename(&self, id: &SessionId, title: &str) {
+        self.edit_index(|tx, _| schema::rename_session(tx, id, title));
+    }
+
+    /// Archives the sessions, or brings them back.
+    pub fn set_archived(&self, ids: &[SessionId], archived: bool) {
+        self.edit_index(|tx, cx| {
+            for id in ids {
+                if archived {
+                    schema::archive_session(tx, id, cx.now);
+                } else {
+                    schema::unarchive_session(tx, id);
+                }
+            }
+        });
+    }
+
+    /// Deletes the sessions for good.
+    pub fn delete(&self, ids: &[SessionId]) {
+        self.edit_index(|tx, cx| {
+            for id in ids {
+                schema::delete_session(tx, id, cx.now);
+            }
+        });
+    }
+
+    /// Makes a change to the index the user asked for, given what it needs to know of this client.
+    fn edit_index(&self, f: impl FnOnce(&mut Transaction<'_>, &Context<'_>)) {
+        let (now, user_agent) = self
+            .inner
+            .with_value(|inner| ((inner.sources.now_ms)(), inner.sources.user_agent.clone()));
+        let cx = Context {
+            now,
+            client: CLIENT,
+            user_agent: user_agent.as_deref(),
+        };
+        self.update(|r| r.change(&DocId::Index, |tx| f(tx, &cx)));
     }
 
     /// Stops the session, as `/stop` does.
@@ -490,6 +593,8 @@ impl Client {
             if !r.is_open(&doc) {
                 return;
             }
+            // Writing in an archived session brings it back, to answer.
+            r.change(&DocId::Index, |tx| schema::unarchive_session(tx, id));
             r.change(&doc, |tx| {
                 let message = schema::new_message_id();
                 schema::push_message(
