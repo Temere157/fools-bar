@@ -85,6 +85,16 @@ Agents are defined in Markdown files in an `agents` directory beside the configu
 Without any, sessions receive a `default` agent with no instructions.
 Git ignores a `config` directory at the root of the checkout, so a development configuration, including its agents, can be kept there and passed to either command above with `--config $PWD/config/config.toml`.
 
+Agents can also call tools from remote MCP servers that the configuration's `[mcp]` table lists, as described by [MCP](docs/design/mcp.md).
+A server signed in to with OAuth sends the browser back to the server, so `public_url` gives the address the browser reaches the server at; signing in starts from the MCP servers page in either client, or from the card a waiting session shows.
+An authorization server that takes client id metadata documents fetches one from a public HTTPS URL, which the server, being behind an authenticating proxy, can't provide, so it's hosted separately:
+
+1. Copy [the template](docs/mcp-client.json), setting `client_id` to the URL the copy will be served at and the redirect to `public_url` followed by `/api/mcp/callback`.
+2. Serve it at that URL as `application/json`, for example by pushing it to a public repository with GitHub Pages turned on, which serves `client.json` at `https://<user>.github.io/<repository>/client.json`.
+3. Set `oauth = { metadata_url = "<that URL>" }` on each server that should use it.
+
+An authorization server that takes neither metadata documents nor clients registering themselves needs a client registered by hand, with that same redirect, given as `client_id` and, if it has one, `client_secret`.
+
 To install it, the server's package includes template units for [user](systemd/user/fools-bar@.service) and [system](systemd/system/fools-bar@.service) services under `lib/systemd/user` and `lib/systemd/system`.
 Enable an instance's socket, and also its service so that sessions carry on at boot or login rather than at the first connection; for example, `systemctl --user enable --now fools-bar@default.socket fools-bar@default.service`.
 A system instance's socket is only open to root until a drop-in sets `SocketUser=` to the user it serves.

@@ -145,7 +145,7 @@ impl fmt::Display for ServerId {
     }
 }
 
-/// A document: the index, the catalogue of agents, the grants, or one session's.
+/// A document: the index, the catalogue of agents, the grants, the MCP servers, or one session's.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum DocId {
     Index,
@@ -154,6 +154,8 @@ pub enum DocId {
     Agents,
     /// What the user has granted and denied agents, and what agents are waiting to be granted.
     Grants,
+    /// The MCP servers the server is configured with, and what the user asks to be done with them.
+    Mcp,
 }
 
 impl DocId {
@@ -163,6 +165,7 @@ impl DocId {
             DocId::Index => "index".to_owned(),
             DocId::Agents => "agents".to_owned(),
             DocId::Grants => "grants".to_owned(),
+            DocId::Mcp => "mcp".to_owned(),
             DocId::Session(id) => format!("session-{id}"),
         }
     }
@@ -173,6 +176,7 @@ impl DocId {
             "index" => return Some(DocId::Index),
             "agents" => return Some(DocId::Agents),
             "grants" => return Some(DocId::Grants),
+            "mcp" => return Some(DocId::Mcp),
             _ => {}
         }
         SessionId::parse(stem.strip_prefix("session-")?)

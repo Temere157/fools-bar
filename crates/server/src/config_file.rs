@@ -33,6 +33,25 @@
 //! max_bytes = 67108864
 //! timeout_secs = 60
 //! user_agent = "fools-bar"
+//!
+//! # The MCP servers agents can use tools from, each named as templates name it.
+//! [mcp]
+//! # Where the user's browser reaches the server, which servers using OAuth send it back to once signed in.
+//! public_url = "https://fools-bar.example.com"
+//!
+//! [mcp.servers.docs]
+//! url = "https://mcp.example.com/mcp"
+//!
+//! # Headers sent with every request, each a value, or read from a file or a systemd credential with an optional prefix.
+//! [mcp.servers.github]
+//! url = "https://api.githubcopilot.com/mcp/"
+//! headers = { Authorization = { credential = "github-token", prefix = "Bearer " } }
+//!
+//! # Signed in to with OAuth, registering the client as the authorization server allows: a client registered by hand if `client_id` is given, else a client id metadata document at `metadata_url` if the server takes them, else registering itself.
+//! [mcp.servers.linear]
+//! url = "https://mcp.linear.app/mcp"
+//! # The metadata document is hosted by the user, from the template in docs/mcp-client.json.
+//! oauth = { metadata_url = "https://example.github.io/fools-bar-client/client.json" }
 //! ```
 //!
 //! Without a file the server runs just the echo provider, as `echo`, and its default is that provider's `echo` model.
@@ -41,7 +60,9 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use fools_bar_server::{Commits, FetchConfig};
+use anyhow::Context;
+
+use fools_bar_server::{Commits, FetchConfig, McpAuth, McpConfig, McpOAuth, McpServer};
 use serde::Deserialize;
 
 #[derive(Debug, Deserialize)]
@@ -57,6 +78,150 @@ pub struct ConfigFile {
     /// How agents' fetches from the web are limited; each has a default.
     #[serde(default)]
     pub fetch: FetchConfig,
+    /// The MCP servers agents can use tools from.
+    #[serde(default)]
+    pub mcp: McpFile,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct McpFile {
+    /// The address the user's browser reaches the server at, which the redirect back from signing in to a server with OAuth is made from.
+    pub public_url: Option<String>,
+    /// The servers, by the names templates name them by.
+    #[serde(default)]
+    pub servers: BTreeMap<String, McpServerFile>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct McpServerFile {
+    /// Its Streamable HTTP endpoint.
+    pub url: String,
+    /// Headers sent with every request, such as a bearer token.
+    #[serde(default)]
+    pub headers: BTreeMap<String, Secret>,
+    /// Signing in with OAuth, rather than sending headers.
+    pub oauth: Option<OAuthFile>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OAuthFile {
+    /// The id of a client registered by hand with the authorization server.
+    pub client_id: Option<String>,
+    /// Its secret, if it has one.
+    pub client_secret: Option<Secret>,
+    /// The URL of a client id metadata document, hosted where the authorization server can fetch it.
+    pub metadata_url: Option<String>,
+    /// The scopes to ask for, or those the server suggests if left out.
+    #[serde(default)]
+    pub scopes: Vec<String>,
+}
+
+/// A value that may be secret: given as it is, or read from a file or a systemd credential, with `prefix` before what's read, such as `Bearer `.
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+pub enum Secret {
+    Value(String),
+    File(SecretFile),
+    Credential(SecretCredential),
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SecretFile {
+    pub file: PathBuf,
+    #[serde(default)]
+    pub prefix: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SecretCredential {
+    /// The name of a credential the unit passes with `LoadCredential=`.
+    pub credential: String,
+    #[serde(default)]
+    pub prefix: String,
+}
+
+impl Secret {
+    /// The value, read from where it's kept, without the whitespace a file ends with.
+    pub fn read(&self) -> anyhow::Result<String> {
+        let (path, prefix) = match self {
+            Secret::Value(value) => return Ok(value.clone()),
+            Secret::File(file) => (file.file.clone(), &file.prefix),
+            Secret::Credential(credential) => {
+                let dir = std::env::var_os("CREDENTIALS_DIRECTORY").with_context(|| {
+                    format!(
+                        "credential {} needs CREDENTIALS_DIRECTORY, which systemd sets for a unit with LoadCredential=",
+                        credential.credential
+                    )
+                })?;
+                (
+                    std::path::Path::new(&dir).join(&credential.credential),
+                    &credential.prefix,
+                )
+            }
+        };
+        let value = std::fs::read_to_string(&path)
+            .with_context(|| format!("reading {}", path.display()))?;
+        Ok(format!("{prefix}{}", value.trim()))
+    }
+}
+
+impl McpServerFile {
+    /// How the server is authenticated to, with its secrets read.
+    fn auth(&self) -> anyhow::Result<McpAuth> {
+        Ok(match (self.headers.is_empty(), &self.oauth) {
+            (true, None) => McpAuth::None,
+            (false, None) => McpAuth::Headers(
+                self.headers
+                    .iter()
+                    .map(|(header, value)| {
+                        let value = value.read().with_context(|| format!("header {header}"))?;
+                        Ok((header.clone(), value))
+                    })
+                    .collect::<anyhow::Result<_>>()?,
+            ),
+            (true, Some(oauth)) => McpAuth::OAuth(McpOAuth {
+                client_id: oauth.client_id.clone(),
+                client_secret: oauth
+                    .client_secret
+                    .as_ref()
+                    .map(Secret::read)
+                    .transpose()
+                    .context("its client_secret")?,
+                metadata_url: oauth.metadata_url.clone(),
+                scopes: oauth.scopes.clone(),
+            }),
+            (false, Some(_)) => anyhow::bail!("it can't have both headers and oauth"),
+        })
+    }
+}
+
+impl McpFile {
+    /// The servers as the server takes them, with their secrets read.
+    pub fn resolve(self) -> anyhow::Result<McpConfig> {
+        let servers = self
+            .servers
+            .into_iter()
+            .map(|(name, server)| {
+                let auth = server
+                    .auth()
+                    .with_context(|| format!("in MCP server {name}"))?;
+                Ok(McpServer {
+                    name,
+                    url: server.url,
+                    auth,
+                })
+            })
+            .collect::<anyhow::Result<_>>()?;
+        Ok(McpConfig {
+            public_url: self.public_url,
+            servers,
+        })
+    }
 }
 
 impl Default for ConfigFile {
@@ -73,6 +238,7 @@ impl Default for ConfigFile {
             .into(),
             commits: Commits::default(),
             fetch: FetchConfig::default(),
+            mcp: McpFile::default(),
         }
     }
 }

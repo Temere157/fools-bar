@@ -22,7 +22,7 @@ Every tool, wherever it comes from, is the same to a model and to the session:
 - Whether it is idempotent, so that a call cut off by a crash can be run again, as [recovering](#recovering-from-a-crash) describes.
 
 The tools are built into the server, with their definitions in its code alongside their implementations, so the two cannot drift apart.
-Tools from MCP servers running in the sandbox may come [later](#still-to-do), using the same definition, so the conversation, the document and clients never need to know where a tool came from.
+Tools from [MCP](mcp.md) servers use the same definition, so the conversation, the document and clients never need to know where a tool came from.
 
 Tools defined by the user in files—each a program run in the sandbox with the call's arguments—were turned down.
 An agent with `shell` can already run any program in its sandbox, and a repository's own scripts are on its path through its Nix shell.
@@ -196,10 +196,6 @@ The call is handed back to the model with an empty object as its arguments, sinc
 
 These are left until the tools above work, but explain why the design keeps room for them:
 
-- MCP servers as a source of tools, run inside the sandbox like any other program, with their tools given to templates under the server's prefix, such as `github__create_issue`.
-  Their set of tools can change while they run, so the catalogue will need to follow it as it does the agents directory.
-  They would use the generic renderer, and MCP's annotation for an idempotent tool would identify them as such.
-- Tools from MCP servers acting on services outside the sandbox asking for [grants](grants.md) as fetching does, with each service or account a kind of resource, rather than the user approving each call.
 - A budget on a loop: the number of calls, or the time an agent can spend, before it stops and waits for the user.
 - The file tools, with the code and diff blocks they need, and the terminal block for `shell`'s output, which until then is shown with its colours stripped.
 - Progress: tools writing their details while they run, and renderers told the time, for anything that counts up.

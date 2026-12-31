@@ -1,0 +1,14 @@
+---
+source: crates/tui/tests/tui.rs
+expression: "harness.screen_sized(400, 10)"
+---
+"┌reader────┐"
+"│ │"
+"│── waiting for you ── │"
+"│default is waiting for you to sign in to docs │"
+"│  sign in at [sign-in link] │"
+"└────┘"
+"┌message────┐"
+"│▏ │"
+"└────┘"
+"connected · enter send · ctrl+c stop · esc back                                                                                                                                                                                                                                                                                                                                                                 "

@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::{DocId, ServerId};
 
 /// The version of these messages, which a client must match exactly to talk to a server.
-pub const PROTOCOL_VERSION: u32 = 3;
+pub const PROTOCOL_VERSION: u32 = 4;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ClientMessage {

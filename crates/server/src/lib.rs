@@ -6,6 +6,7 @@
 mod agents;
 mod fetch;
 mod grants;
+mod mcp;
 mod provider;
 mod repositories;
 mod sandbox;
@@ -19,7 +20,7 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::Router;
-use axum::extract::{Path, State, WebSocketUpgrade};
+use axum::extract::{Path, RawQuery, State, WebSocketUpgrade};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get};
@@ -33,6 +34,10 @@ use tokio_util::sync::CancellationToken;
 use tower_http::services::{ServeDir, ServeFile};
 
 pub use fetch::FetchConfig;
+pub use mcp::{
+    AuthConfig as McpAuth, CALLBACK_PATH, McpConfig, OAuthConfig as McpOAuth,
+    ServerConfig as McpServer,
+};
 pub use provider::{
     Counted, ECHO_REASONING, Echo, ModelRef, Native, OpenAi, Part, Piece, Provider, ProviderEntry,
     Providers, Resume, Slots, ToolSpec, Turn,
@@ -51,6 +56,8 @@ pub struct Config {
     pub sandbox: Option<SandboxConfig>,
     /// How agents' fetches from the web are limited.
     pub fetch: FetchConfig,
+    /// The MCP servers agents can use tools from.
+    pub mcp: McpConfig,
     pub clock: Box<dyn Clock>,
 }
 
@@ -80,6 +87,7 @@ struct AppState {
     store: Arc<store::Store>,
     sandboxes: Arc<sandbox::Sandboxes>,
     repositories: Arc<repositories::Repositories>,
+    mcp: Arc<mcp::Mcp>,
     shutdown: CancellationToken,
 }
 
@@ -93,7 +101,10 @@ pub async fn run(
 ) -> anyhow::Result<()> {
     let store = Arc::new(store::Store::new(&config.state_dir)?);
     let web_root = config.web_root.clone();
-    let templates = Arc::new(agents::Templates::new(config.agents_dir.clone()));
+    let templates = Arc::new(agents::Templates::new(
+        config.agents_dir.clone(),
+        config.mcp.servers.iter().map(|s| s.name.clone()).collect(),
+    ));
     let sandboxes = Arc::new(sandbox::Sandboxes::new(
         config.state_dir.join("sandboxes"),
         config.sandbox.clone(),
@@ -107,11 +118,13 @@ pub async fn run(
         config.fetch.clone(),
     ));
     let config = Arc::new(config);
+    let mcp = Arc::new(mcp::Mcp::new(store.clone(), config.clone())?);
 
     // Everything but the web UI is under one path, so every other path can be one of the UI's pages.
     let mut router = Router::new()
         .route(SYNC_PATH, get(sync_socket))
         .route(&format!("{API_PATH}/health"), get(|| async { "ok" }))
+        .route(CALLBACK_PATH, get(mcp_callback))
         .route(
             &format!("{API_PATH}/sessions/{{session}}/repositories/{{file}}"),
             get(repository_patch),
@@ -137,6 +150,7 @@ pub async fn run(
         store: store.clone(),
         sandboxes: sandboxes.clone(),
         repositories: repositories.clone(),
+        mcp: mcp.clone(),
         shutdown: shutdown.clone(),
     });
 
@@ -148,12 +162,17 @@ pub async fn run(
         config.clone(),
         shutdown.clone(),
     ));
-    tasks.spawn(sessions::supervise(
-        store,
+    tasks.spawn(mcp.clone().serve(shutdown.clone()));
+    let services = sessions::Services {
         templates,
         sandboxes,
         repositories,
         fetches,
+        mcp,
+    };
+    tasks.spawn(sessions::supervise(
+        store,
+        services,
         config,
         shutdown.clone(),
     ));
@@ -209,6 +228,34 @@ async fn check_providers(config: Arc<Config>, shutdown: CancellationToken) {
         () = shutdown.cancelled() => {}
         () = check => {}
     }
+}
+
+/// Where an MCP server's authorization server sends the user's browser back to once they've signed in, finishing it.
+async fn mcp_callback(State(state): State<AppState>, RawQuery(query): RawQuery) -> Response {
+    let (status, heading, text) = match state.mcp.finish_sign_in(&query.unwrap_or_default()).await {
+        Ok(server) => (
+            StatusCode::OK,
+            "Signed in",
+            format!("Signed in to {server}. You can close this page."),
+        ),
+        Err(e) => (StatusCode::BAD_REQUEST, "Couldn't sign in", e),
+    };
+    let escape = |s: &str| {
+        s.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+    };
+    let page = format!(
+        "<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\"><title>{heading}</title></head><body><h1>{heading}</h1><p>{}</p></body></html>\n",
+        escape(&text)
+    );
+    (
+        status,
+        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+        page,
+    )
+        .into_response()
 }
 
 /// The branch checked out in a session's repository, as a patch of its commits after the session's base, at `<name>.patch`.

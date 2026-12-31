@@ -8,6 +8,7 @@ expression: "harness.render(|| view! { <RequestsView/> }.into_any())"
 <h2>Requests</h2>
 </header>
 <div class="page-body">
+<!>
 <div role="group" aria-label="Request to fetch from docs.example.com" class="request">
 <p class="asking">
 <strong>default</strong> wants to fetch from <code>docs.example.com</code>

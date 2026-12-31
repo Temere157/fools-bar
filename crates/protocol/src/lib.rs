@@ -7,6 +7,7 @@
 pub mod commands;
 pub mod grants;
 pub mod id;
+pub mod mcp;
 pub mod replica;
 pub mod schema;
 pub mod wire;

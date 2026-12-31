@@ -1,7 +1,9 @@
 //! The screens of what the user lets agents do: the requests waiting on them, the grants held beyond single sessions, and what one session was granted.
 
 use crossterm::event::{KeyCode, KeyEvent};
-use fools_bar_protocol::grants::{self, Choice, Effect, Grant, Grants, Reach, Request, Scope};
+use fools_bar_protocol::grants::{
+    self, Choice, Effect, Grant, Grants, Reach, Request, Resource, Scope,
+};
 use fools_bar_protocol::schema::{DEFAULT_AGENT, Session};
 use fools_bar_protocol::{DocId, SessionId};
 use ratatui::Frame;
@@ -224,17 +226,22 @@ impl App {
         }
     }
 
-    /// The lines under a session's messages for the requests it's waiting on the user to answer: the first in full with its choices numbered for `/allow` and `/deny`, and how many more there are.
+    /// The lines under a session's messages for what it's waiting on the user for: signing in to MCP servers, then the first request in full with its choices numbered for `/allow` and `/deny`, and how many more there are.
     pub(crate) fn waiting_lines(&self, id: &SessionId) -> Vec<Line<'static>> {
         let grants = self.grants();
         let waiting = grants.waiting_in(id);
-        let Some(first) = waiting.first() else {
+        let sign_in = self.sign_in_lines(Some(id));
+        if waiting.is_empty() && sign_in.is_empty() {
             return Vec::new();
-        };
+        }
         let mut lines = vec![
             Line::default(),
             Line::from("── waiting for you ──").magenta(),
         ];
+        lines.extend(sign_in);
+        let Some(first) = waiting.first() else {
+            return lines;
+        };
         lines.extend(self.request_lines(&grants, std::slice::from_ref(*first), None, false));
         lines.push(
             Line::from("/allow <choice> [where] or /deny <choice> [where], where is once, session, agent or everywhere").dim(),
@@ -256,11 +263,24 @@ impl App {
         let first = &requests[0];
         let mut agents: Vec<&str> = requests.iter().map(|r| r.agent.as_str()).collect();
         agents.dedup();
-        let mut lines = vec![Line::from(vec![
-            Span::raw(agents.join(", ")).bold().cyan(),
-            Span::raw(format!(" wants to {} from ", first.action)),
-            Span::raw(first.resource.label()).magenta(),
-        ])];
+        let asking = match &first.resource {
+            Resource::McpTool {
+                server,
+                tool: Some(tool),
+            } => vec![
+                Span::raw(" wants to call "),
+                Span::raw(tool.clone()).magenta(),
+                Span::raw(" on "),
+                Span::raw(server.clone()).magenta(),
+            ],
+            resource => vec![
+                Span::raw(format!(" wants to {} from ", first.action)),
+                Span::raw(resource.label()).magenta(),
+            ],
+        };
+        let mut lines = vec![Line::from(
+            [vec![Span::raw(agents.join(", ")).bold().cyan()], asking].concat(),
+        )];
         let mut reasons: Vec<&str> = requests
             .iter()
             .filter_map(|r| r.reason.as_deref())
@@ -299,6 +319,30 @@ impl App {
             } => {
                 let grants = self.grants();
                 let groups = grants.groups();
+                let sign_in = self.sign_in_lines(None);
+                let area = if sign_in.is_empty() {
+                    area
+                } else {
+                    let paragraph = Paragraph::new(Text::from(sign_in))
+                        .wrap(Wrap { trim: false })
+                        .block(Block::bordered().title("waiting to sign in"));
+                    let height = if groups.is_empty() {
+                        area.height
+                    } else {
+                        (paragraph.line_count(area.width.saturating_sub(2)) as u16)
+                            .min(area.height / 2)
+                    };
+                    let [top, rest] = ratatui::layout::Layout::vertical([
+                        ratatui::layout::Constraint::Length(height),
+                        ratatui::layout::Constraint::Fill(1),
+                    ])
+                    .areas(area);
+                    frame.render_widget(paragraph, top);
+                    if groups.is_empty() {
+                        return;
+                    }
+                    rest
+                };
                 if groups.is_empty() {
                     frame.render_widget(
                         Paragraph::new(Line::from("nothing is waiting on you").dim())

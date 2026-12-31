@@ -4,6 +4,7 @@
 //! An entry also records when the user archived the session, while it's archived, and when they deleted it, once they have: a deleted session's entry stays as its tombstone, so its title still labels what it wrote elsewhere and the server and every client know not to bring its document back.
 //! The catalogue is a map from the name of each agent template the server offers to what clients show of it.
 //! The grants document holds what the user has allowed, denied or asked to be asked about, and the requests waiting on them, as the [grants](crate::grants) module describes.
+//! The MCP document holds the MCP servers the server is configured with, as the [mcp](crate::mcp) module describes.
 //! A session's document holds the list of its messages, and once it has chosen them, its agents and its repositories.
 //! Each repository is a map under the name of its directory in the sandbox, holding the URL it's cloned from and the branch to start on, written by the client that adds it, and the commit it was cloned at or why it couldn't be, and what the session's agents have been told of it, written by the server.
 //! Each export of a branch's commits is a map under its id, written by the server, naming the repository and branch it was taken from and the commits it holds.
@@ -46,6 +47,7 @@ pub fn new_doc(id: &DocId) -> Automerge {
         DocId::Session(_) => ("messages", ObjType::List),
         DocId::Agents => ("agents", ObjType::Map),
         DocId::Grants => ("grants", ObjType::Map),
+        DocId::Mcp => ("servers", ObjType::Map),
     };
     tx.put_object(ROOT, key, kind).expect("root is a map");
     // Requests are kept beside the grants that answer them.

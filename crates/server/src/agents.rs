@@ -18,6 +18,7 @@
 //!
 //! Every field is optional, and a file without front matter is all instructions; a template without a model uses the default one, and one without tools has none.
 //! Tools are named as the server knows them, and a template naming one it doesn't know doesn't check out, rather than its agent replying without a tool it's told it has.
+//! A configured MCP server's name stands for every tool it lists, and `server__tool` for one of them; those are only known once the server lists them, so a template naming a tool its server doesn't list still checks out.
 //! Files are read when they're needed, so an edit applies from the next reply without restarting the server.
 //! Without a `default.md`, the `default` template has no instructions and uses the default model.
 
@@ -84,11 +85,13 @@ struct ModelSpec {
 pub struct Templates {
     /// The agents directory, or `None` if the server has no configuration directory and so only the built-in `default`.
     dir: Option<PathBuf>,
+    /// The names of the configured MCP servers, whose tools templates can name.
+    mcp: Vec<String>,
 }
 
 impl Templates {
-    pub fn new(dir: Option<PathBuf>) -> Self {
-        Self { dir }
+    pub fn new(dir: Option<PathBuf>, mcp: Vec<String>) -> Self {
+        Self { dir, mcp }
     }
 
     /// Reads the template `name`, checking its model against `providers`.
@@ -110,7 +113,7 @@ impl Templates {
             None => None,
         };
         match text {
-            Some(text) => parse(name, &text, providers)
+            Some(text) => parse(name, &text, providers, &self.mcp)
                 .with_context(|| format!("in the template of agent {name}")),
             None if name == DEFAULT_AGENT => Ok(Template {
                 name: name.to_owned(),
@@ -177,7 +180,12 @@ fn valid_name(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-fn parse(name: &str, text: &str, providers: &Providers) -> anyhow::Result<Template> {
+fn parse(
+    name: &str,
+    text: &str,
+    providers: &Providers,
+    mcp: &[String],
+) -> anyhow::Result<Template> {
     let (front, body) = split_front_matter(text);
     let front: FrontMatter = match front {
         Some(front) => serde_saphyr::from_str(front).context("in the front matter")?,
@@ -189,8 +197,9 @@ fn parse(name: &str, text: &str, providers: &Providers) -> anyhow::Result<Templa
         },
     };
     for tool in &front.tools {
-        if crate::tools::get(tool).is_none() {
-            bail!("there's no tool named {tool:?}");
+        let server = fools_bar_tools::details::mcp_name(tool).map_or(tool.as_str(), |(s, _)| s);
+        if crate::tools::get(tool).is_none() && !mcp.iter().any(|s| s == server) {
+            bail!("there's no tool or MCP server named {server:?}");
         }
     }
     let model = match front.model {

@@ -7,15 +7,25 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use fools_bar_protocol::SessionId;
 use fools_bar_protocol::connection::Connection;
 use fools_bar_protocol::grants::{Grants, Scope};
+use fools_bar_protocol::mcp::Servers;
 use fools_bar_protocol::schema::{
     self, Author, Catalogue, Index, Instance, Link, LinkKind, MessageStatus, Session, SessionStatus,
 };
 use fools_bar_protocol::{DocId, Replica};
-use fools_bar_server::{Clock, Config, ECHO_REASONING, Echo, Listener, Providers, SandboxConfig};
+use fools_bar_server::{
+    Clock, Config, ECHO_REASONING, Echo, FetchConfig, Listener, McpAuth, McpConfig, McpOAuth,
+    McpServer, Providers, SandboxConfig,
+};
 use fools_bar_tui::{App, CLIENT, QUIT_WINDOW, Sources, socket_candidates};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use tokio_util::sync::CancellationToken;
+
+#[path = "../../server/tests/common/mcp.rs"]
+#[allow(dead_code)]
+mod fake_mcp;
+
+use fake_mcp::{FakeMcp, Requires};
 
 struct FixedClock;
 
@@ -36,6 +46,21 @@ fn start_server_with_agents(
     reasons: bool,
     agents: Option<PathBuf>,
 ) -> (PathBuf, CancellationToken) {
+    start_server_with_mcp(dir, reasons, agents, Default::default())
+}
+
+/// Starts a server as [`start_server_with_agents`] does, calling tools from the MCP servers `mcp` configures.
+fn start_server_with_mcp(
+    dir: &Path,
+    reasons: bool,
+    agents: Option<PathBuf>,
+    mcp: McpConfig,
+) -> (PathBuf, CancellationToken) {
+    // MCP servers' authorization servers are discovered as fetches are, and the fakes listen on loopback.
+    let fetch = FetchConfig {
+        private_addresses: !mcp.servers.is_empty(),
+        ..FetchConfig::default()
+    };
     let socket = dir.join("server.sock");
     let listener = tokio::net::UnixListener::bind(&socket).unwrap();
     let shutdown = CancellationToken::new();
@@ -53,7 +78,8 @@ fn start_server_with_agents(
         ),
         agents_dir: agents,
         sandbox: SandboxConfig::from_env(),
-        fetch: Default::default(),
+        fetch,
+        mcp,
         clock: Box::new(FixedClock),
     };
     tokio::spawn(fools_bar_server::run(
@@ -1022,5 +1048,100 @@ async fn asks_before_a_fetch_and_lists_what_was_granted() {
         grants.grants.iter().all(|g| g.scope != Scope::Global),
         "{grants:?}"
     );
+    shutdown.cancel();
+}
+
+/// Runs on the real clock, since the MCP servers are reached over the network, whose waits would pass at once on a paused one.
+#[tokio::test]
+async fn lists_mcp_servers_and_asks_to_sign_in_for_a_waiting_reply() {
+    // The fake servers listen on whichever port was free, and a link to sign in with carries values made afresh each time, so screens showing one are wide enough for it to fit on a line.
+    let mut settings = insta::Settings::clone_current();
+    settings.add_filter(r"127\.0\.0\.1:\d{3,}", "127.0.0.1:[port]");
+    settings.add_filter(
+        r"http://127\.0\.0\.1:\[port\]/authorize\?\S*",
+        "[sign-in link]",
+    );
+    settings.add_filter(r" {8,}│", " │");
+    settings.add_filter(r"─{8,}", "────");
+    settings.add_filter(r#" {8,}"$"#, "\"");
+    let _settings = settings.bind_to_scope();
+    let dir = tempfile::tempdir().unwrap();
+    let agents = dir.path().join("agents");
+    std::fs::create_dir(&agents).unwrap();
+    std::fs::write(agents.join("default.md"), "---\ntools: [docs]\n---\n").unwrap();
+    std::fs::write(agents.join("searcher.md"), "---\ntools: [search]\n---\n").unwrap();
+    let docs = FakeMcp::start(Requires::OAuth {
+        cimd: false,
+        dcr: true,
+    })
+    .await;
+    let search = FakeMcp::start(Requires::None).await;
+    let mcp = McpConfig {
+        public_url: Some("https://fools-bar.test".into()),
+        servers: vec![
+            McpServer {
+                name: "docs".into(),
+                url: docs.url.clone(),
+                auth: McpAuth::OAuth(McpOAuth::default()),
+            },
+            McpServer {
+                name: "search".into(),
+                url: search.url.clone(),
+                auth: McpAuth::None,
+            },
+        ],
+    };
+    let (socket, shutdown) = start_server_with_mcp(dir.path(), false, Some(agents), mcp);
+    let mut harness = Harness::connect(&socket).await;
+    let servers = |r: &Replica| Servers::read(r.doc(&DocId::Mcp)?).ok();
+    harness
+        .pump_until(|r| (servers(r)?.servers.len() == 2).then_some(()))
+        .await;
+
+    // Listing a server's tools again shows them with what they say of themselves.
+    harness.keys("mj").await;
+    harness.keys("l").await;
+    harness
+        .pump_until(|r| servers(r)?.get("search")?.listed.map(|_| ()))
+        .await;
+
+    // A reply offering docs' tools waits for the user to sign in to it.
+    harness.key(KeyCode::Esc).await;
+    harness.keys("n").await;
+    harness.keys("reader").await;
+    harness.key(KeyCode::Enter).await;
+    harness.keys("hello").await;
+    harness.key(KeyCode::Enter).await;
+    harness
+        .pump_until(|r| {
+            let docs = servers(r)?.get("docs")?.clone();
+            let index = Index::read(r.doc(&DocId::Index)?).ok()?;
+            let status = index.get(&SessionId::from_bytes([1; 8]))?.status;
+            (!docs.waiting.is_empty() && docs.sign_in.is_some() && status == SessionStatus::Waiting)
+                .then_some(())
+        })
+        .await;
+    insta::assert_snapshot!("mcp_waiting", harness.screen_sized(400, 10));
+
+    // A call to a server's tool asks the user first, listed below the wait to sign in.
+    harness.key(KeyCode::Esc).await;
+    harness.keys("n").await;
+    harness.key(KeyCode::Down).await;
+    harness.keys("searcher").await;
+    harness.key(KeyCode::Enter).await;
+    harness.keys(r#"!call search__echo {"text": "hi"}"#).await;
+    harness.key(KeyCode::Enter).await;
+    harness
+        .pump_until(|r| {
+            let grants = Grants::read(r.doc(&DocId::Grants)?).ok()?;
+            (!grants.requests.is_empty()).then_some(())
+        })
+        .await;
+    harness.key(KeyCode::Esc).await;
+    harness.keys("r").await;
+    insta::assert_snapshot!("mcp_requests", harness.screen_sized(400, 14));
+    harness.key(KeyCode::Esc).await;
+    harness.keys("m").await;
+    insta::assert_snapshot!("mcp_servers", harness.screen_sized(400, 22));
     shutdown.cancel();
 }

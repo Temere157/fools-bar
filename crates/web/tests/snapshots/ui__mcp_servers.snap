@@ -1,0 +1,70 @@
+---
+source: crates/web/tests/ui.rs
+expression: "harness.render(|| view! { <McpView/> }.into_any())"
+---
+<section class="page mcp">
+<header>
+<!>
+<h2>MCP servers</h2>
+</header>
+<div class="page-body">
+<p class="explain">The servers agents can call tools from. A template names a server to offer all its tools, or one of them as server__tool.</p>
+<section aria-label="docs" class="mcp-server">
+<h3>docs</h3>
+<p class="url">
+<code>http://127.0.0.1:[port]/mcp</code>
+</p>
+<p class="status">Signing in</p>
+<!>
+<p class="waiting">1 call is waiting for you to sign in.</p>
+<div class="actions">
+<a href="[sign-in link]" target="_blank" rel="noopener noreferrer" class="sign-in">Open the sign-in page</a>
+<button type="button" class="sign-out">Stop signing in</button>
+<button type="button" class="refresh">List tools again</button>
+</div>
+<p class="placeholder">Its tools haven't been listed yet.</p>
+</section>
+<section aria-label="search" class="mcp-server">
+<h3>search</h3>
+<p class="url">
+<code>http://127.0.0.1:[port]/mcp</code>
+</p>
+<p class="status">Uses no authentication</p>
+<!>
+<!>
+<div class="actions">
+<!>
+<!>
+<button type="button" class="refresh">List tools again</button>
+</div>
+<ul class="mcp-tools">
+<li class="mcp-tool">
+<div class="name">
+<code>echo</code>
+<!>
+<span class="note read-only">read-only</span>
+<!>
+</div>
+<p class="description">Says the text back.</p>
+</li>
+<li class="mcp-tool">
+<div class="name">
+<code>fail</code>
+<!>
+<!>
+</div>
+<p class="description">Always fails.</p>
+</li>
+<li class="mcp-tool">
+<div class="name">
+<code>files.write</code> <span class="offered">offered as search__files_write</span>
+<!>
+</div>
+<p class="description">Writes a file.</p>
+</li>
+<!>
+</ul>
+</section>
+<!>
+</div>
+</section>

@@ -11,18 +11,28 @@ use std::time::Duration;
 use fools_bar_protocol::commands::{self, Command, Draft, Help};
 use fools_bar_protocol::connection::Connection;
 use fools_bar_protocol::grants::{self, Choice, Effect, Grants, Reach, Resource, Scope};
+use fools_bar_protocol::mcp::{Action, Servers};
 use fools_bar_protocol::schema::{
     self, Author, Catalogue, Index, Instance, Link, LinkKind, MessageStatus, Session, SessionStatus,
 };
 use fools_bar_protocol::wire::{Hello, Incompatible, ServerMessage};
 use fools_bar_protocol::{DocId, Replica, ServerId, SessionId};
-use fools_bar_server::{Clock, Config, Echo, Listener, Providers, SandboxConfig};
+use fools_bar_server::{
+    Clock, Config, Echo, FetchConfig, Listener, McpAuth, McpConfig, McpOAuth, McpServer, Providers,
+    SandboxConfig,
+};
 use fools_bar_web::{
-    App, CLIENT, Client, CommandHelp, GrantsView, Reconnect, RequestsView, SessionGrantsView,
-    SessionMenu, SessionView, Sources, Storage,
+    App, CLIENT, Client, CommandHelp, GrantsView, McpView, Reconnect, RequestsView,
+    SessionGrantsView, SessionMenu, SessionView, Sources, Storage,
 };
 use leptos::prelude::*;
 use tokio_util::sync::CancellationToken;
+
+#[path = "../../server/tests/common/mcp.rs"]
+#[allow(dead_code)]
+mod fake_mcp;
+
+use fake_mcp::{FakeMcp, Requires};
 
 struct FixedClock;
 
@@ -43,6 +53,21 @@ fn start_server_with_agents(
     reasons: bool,
     agents: Option<std::path::PathBuf>,
 ) -> CancellationToken {
+    start_server_with_mcp(dir, reasons, agents, Default::default())
+}
+
+/// Starts a server as [`start_server_with_agents`] does, calling tools from the MCP servers `mcp` configures.
+fn start_server_with_mcp(
+    dir: &Path,
+    reasons: bool,
+    agents: Option<std::path::PathBuf>,
+    mcp: McpConfig,
+) -> CancellationToken {
+    // MCP servers' authorization servers are discovered as fetches are, and the fakes listen on loopback.
+    let fetch = FetchConfig {
+        private_addresses: !mcp.servers.is_empty(),
+        ..FetchConfig::default()
+    };
     let listener = tokio::net::UnixListener::bind(dir.join("server.sock")).unwrap();
     let shutdown = CancellationToken::new();
     let config = Config {
@@ -59,7 +84,8 @@ fn start_server_with_agents(
         ),
         agents_dir: agents,
         sandbox: SandboxConfig::from_env(),
-        fetch: Default::default(),
+        fetch,
+        mcp,
         clock: Box::new(FixedClock),
     };
     tokio::spawn(fools_bar_server::run(
@@ -1431,5 +1457,105 @@ async fn asks_before_a_fetch_and_lists_what_was_granted() {
         "session_grants_denied",
         harness.render(move || view! { <SessionGrantsView id=view_id/> }.into_any())
     );
+    shutdown.cancel();
+}
+
+/// Waits until the MCP servers document satisfies `f`.
+async fn wait_mcp(harness: &mut Harness, mut f: impl FnMut(&Servers) -> bool) {
+    harness
+        .pump_until(|r| f(&Servers::read(r.doc(&DocId::Mcp)?).ok()?).then_some(()))
+        .await;
+}
+
+#[tokio::test]
+async fn lists_mcp_servers_and_asks_to_sign_in_for_a_waiting_reply() {
+    // The fake servers listen on whichever port was free, and a link to sign in with carries values made afresh each time.
+    let mut settings = insta::Settings::clone_current();
+    settings.add_filter(r"127\.0\.0\.1:\d{3,}", "127.0.0.1:[port]");
+    settings.add_filter(
+        r#"http://127\.0\.0\.1:\[port\]/authorize\?[^"<\s]*"#,
+        "[sign-in link]",
+    );
+    let _settings = settings.bind_to_scope();
+    let dir = tempfile::tempdir().unwrap();
+    let agents = dir.path().join("agents");
+    std::fs::create_dir(&agents).unwrap();
+    std::fs::write(agents.join("default.md"), "---\ntools: [docs]\n---\n").unwrap();
+    std::fs::write(agents.join("searcher.md"), "---\ntools: [search]\n---\n").unwrap();
+    let docs = FakeMcp::start(Requires::OAuth {
+        cimd: false,
+        dcr: true,
+    })
+    .await;
+    let search = FakeMcp::start(Requires::None).await;
+    let mcp = McpConfig {
+        public_url: Some("https://fools-bar.test".into()),
+        servers: vec![
+            McpServer {
+                name: "docs".into(),
+                url: docs.url.clone(),
+                auth: McpAuth::OAuth(McpOAuth::default()),
+            },
+            McpServer {
+                name: "search".into(),
+                url: search.url.clone(),
+                auth: McpAuth::None,
+            },
+        ],
+    };
+    let shutdown = start_server_with_mcp(dir.path(), false, Some(agents), mcp);
+    let mut harness = Harness::connect(dir.path()).await;
+    wait_mcp(&mut harness, |s| s.servers.len() == 2).await;
+    let page = harness.render(|| view! { <McpView/> }.into_any());
+    assert!(
+        page.contains("Its tools haven't been listed yet."),
+        "{page}"
+    );
+
+    // Listing a server's tools again shows them with what they say of themselves.
+    harness.client.want_mcp("search", Action::Refresh);
+    harness.flush().await;
+    let page = harness.render(|| view! { <McpView/> }.into_any());
+    assert!(page.contains("Listing…"), "{page}");
+    wait_mcp(&mut harness, |s| {
+        s.get("search").is_some_and(|d| d.listed.is_some())
+    })
+    .await;
+
+    // A reply offering the server's tools waits for the user to sign in to it.
+    let id = harness.client.create_session("reader", "default");
+    harness.client.open(&id);
+    harness.client.post(&id, "hello");
+    harness.flush().await;
+    wait_mcp(&mut harness, |s| {
+        s.get("docs")
+            .is_some_and(|d| !d.waiting.is_empty() && d.sign_in.is_some())
+    })
+    .await;
+
+    // A call to a server's tool asks the user first, alongside the wait to sign in.
+    let searcher = harness.client.create_session("searcher", "searcher");
+    harness.client.open(&searcher);
+    harness
+        .client
+        .post(&searcher, r#"!call search__echo {"text": "hi"}"#);
+    harness.flush().await;
+    wait_asked(&mut harness, &searcher).await;
+    insta::assert_snapshot!(
+        "mcp_sign_in_requests",
+        harness.render(|| view! { <RequestsView/> }.into_any())
+    );
+    let view_id = id.clone();
+    let session = harness.render(move || view! { <SessionView id=view_id/> }.into_any());
+    assert!(session.contains("sign-in-request"), "{session}");
+    insta::assert_snapshot!(
+        "mcp_servers",
+        harness.render(|| view! { <McpView/> }.into_any())
+    );
+
+    // Stopping the reply withdraws its wait.
+    harness.client.stop(&id);
+    harness.flush().await;
+    wait_mcp(&mut harness, |s| s.needing_user().is_empty()).await;
     shutdown.cancel();
 }

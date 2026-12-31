@@ -10,6 +10,7 @@ use automerge::ChangeHash;
 use automerge::transaction::Transaction;
 use fools_bar_protocol::commands::{self, Context, Invocation};
 use fools_bar_protocol::grants::Grants;
+use fools_bar_protocol::mcp::{self, Servers};
 use fools_bar_protocol::replica::ReceiveError;
 use fools_bar_protocol::wire::{Incompatible, ServerMessage};
 use fools_bar_protocol::{DocId, Received, Replica, SessionId};
@@ -261,6 +262,7 @@ impl Client {
         inner.open(DocId::Index);
         inner.open(DocId::Agents);
         inner.open(DocId::Grants);
+        inner.open(DocId::Mcp);
         Self {
             inner: StoredValue::new_local(inner),
             version: RwSignal::new(0),
@@ -360,6 +362,7 @@ impl Client {
                     inner.open(DocId::Index);
                     inner.open(DocId::Agents);
                     inner.open(DocId::Grants);
+                    inner.open(DocId::Mcp);
                 }
             }
             inner.mark_seen();
@@ -413,6 +416,22 @@ impl Client {
         self.update(|r| {
             if r.is_open(&DocId::Grants) {
                 r.change(&DocId::Grants, |tx| f(tx, now));
+            }
+        });
+    }
+
+    /// The MCP servers the server is configured with, as it last showed them.
+    pub fn mcp(&self) -> Servers {
+        self.with(|r| r.doc(&DocId::Mcp).and_then(|d| Servers::read(d).ok()))
+            .unwrap_or_default()
+    }
+
+    /// Asks for `action` on the MCP server `server`, at the time by this client's clock.
+    pub fn want_mcp(&self, server: &str, action: mcp::Action) {
+        let now = self.inner.with_value(|inner| (inner.sources.now_ms)());
+        self.update(|r| {
+            if r.is_open(&DocId::Mcp) {
+                r.change(&DocId::Mcp, |tx| mcp::want(tx, server, action, now));
             }
         });
     }

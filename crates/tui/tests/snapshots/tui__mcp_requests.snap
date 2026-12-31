@@ -1,0 +1,18 @@
+---
+source: crates/tui/tests/tui.rs
+expression: "harness.screen_sized(400, 14)"
+---
+"┌waiting to sign in────┐"
+"│default is waiting for you to sign in to docs │"
+"│  sign in at [sign-in link] │"
+"└────┘"
+"┌requests · answering in this session────┐"
+"│▌searcher wants to call echo on search │"
+"│   in searcher │"
+"│ > 1 echo of search │"
+"│   2 every tool of search │"
+"│ │"
+"│ │"
+"│ │"
+"└────┘"
+"connected · ↑↓ request · ←→ choice · w where · y allow · n deny · enter open · esc back                                                                                                                                                                                                                                                                                                                         "
