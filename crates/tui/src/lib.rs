@@ -839,7 +839,16 @@ fn message_lines(
     }
     // Every message's text starts in the same column, after the widest label.
     // Results are shown with the calls they answer, not as messages of their own.
-    let messages = || session.messages.iter().filter(|m| m.result.is_none());
+    // A reply that only makes calls that aren't shown isn't shown either.
+    let messages = || {
+        session.messages.iter().filter(|m| {
+            m.result.is_none()
+                && !(m.text.is_empty()
+                    && m.reasoning.is_empty()
+                    && !m.calls.is_empty()
+                    && !m.calls.iter().any(fools_bar_tools::shows))
+        })
+    };
     let width = messages()
         .map(|m| names.speaker(m).chars().count() + 1)
         .max()
@@ -892,13 +901,18 @@ fn message_lines(
             MessageStatus::Interrupted => text.push(Span::raw(" (interrupted)").dim()),
         }
         // A reply that only calls tools has no line of text, so its calls start beside its label.
-        let mut who = if message.text.is_empty() && !message.calls.is_empty() {
+        let calls: Vec<_> = message
+            .calls
+            .iter()
+            .filter(|c| fools_bar_tools::shows(c))
+            .collect();
+        let mut who = if message.text.is_empty() && !calls.is_empty() {
             text.swap_remove(0)
         } else {
             lines.push(Line::from(text));
             Span::raw(indent.clone())
         };
-        for call in &message.calls {
+        for call in calls {
             let result = session.result(&call.id);
             let state = State::of(message.status, result.map(|r| r.status));
             let rendered = fools_bar_tools::render(
@@ -933,6 +947,20 @@ fn message_lines(
                 };
                 lines.push(Line::from(Span::raw(format!("{indent}  {tokens}")).dim()));
             }
+        }
+        // Each emoji with who added it, as there's no hovering over one to find out.
+        let reactions = message.reactions_by_emoji();
+        if !reactions.is_empty() {
+            let mut line = vec![Span::raw(indent.clone())];
+            for (at, (emoji, by)) in reactions.into_iter().enumerate() {
+                if at > 0 {
+                    line.push(Span::raw("  "));
+                }
+                let by: Vec<&str> = by.iter().map(|a| a.label()).collect();
+                line.push(Span::raw(format!("{emoji} ")));
+                line.push(Span::raw(by.join(", ")).dim());
+            }
+            lines.push(Line::from(line));
         }
         let summary = message.metadata.summary();
         if message.status != MessageStatus::Streaming && !summary.is_empty() {

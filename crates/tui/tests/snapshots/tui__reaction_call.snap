@@ -1,0 +1,16 @@
+---
+source: crates/tui/tests/tui.rs
+expression: "harness.screen_sized(80, 12)"
+---
+"┌reacting──────────────────────────────────────────────────────────────────────┐"
+"│you     !call react {"emoji":"👍"}                                            │" Hidden by multi-width symbols: [(32, " ")]
+"│        👍 default                                                            │" Hidden by multi-width symbols: [(10, " ")]
+"│default Reacted 👍 on the message starting "!call react                       │" Hidden by multi-width symbols: [(18, " ")]
+"│{"emoji":"👍"}".(Finished at 2023-11-14T22:13:20Z.)                           │" Hidden by multi-width symbols: [(12, " ")]
+"│        echo · 11 tokens · 1.0 tok/s                                          │"
+"│                                                                              │"
+"└──────────────────────────────────────────────────────────────────────────────┘"
+"┌message───────────────────────────────────────────────────────────────────────┐"
+"│▏                                                                             │"
+"└──────────────────────────────────────────────────────────────────────────────┘"
+"connected · enter send · tab unfold · esc back                                  "

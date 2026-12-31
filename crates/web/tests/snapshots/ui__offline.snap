@@ -131,6 +131,12 @@ expression: "render(&owner, move ||\n{\n    view!\n    {\n        <App/><Session
 <!--<() />-->
 <span class="text">pack light</span>
 <!>
+<div class="reactions empty">
+<!>
+<button type="button" aria-label="Add a reaction" aria-haspopup="menu" aria-expanded="false" class="add-reaction">+</button>
+<!>
+<!--<() />-->
+</div>
 <!>
 <!--<() />-->
 <!>
@@ -147,6 +153,12 @@ expression: "render(&owner, move ||\n{\n    view!\n    {\n        <App/><Session
 <p>pack light</p>
 </div>
 <!>
+<div class="reactions empty">
+<!>
+<button type="button" aria-label="Add a reaction" aria-haspopup="menu" aria-expanded="false" class="add-reaction">+</button>
+<!>
+<!--<() />-->
+</div>
 <!>
 <!--<() />-->
 <div title="Model: default / echo
@@ -167,6 +179,12 @@ Finish reason: stop" class="meta">echo · 2 tokens · 1.0 tok/s</div>
 <!--<() />-->
 <span class="text">and an umbrella</span>
 <!>
+<div class="reactions empty">
+<!>
+<button type="button" aria-label="Add a reaction" aria-haspopup="menu" aria-expanded="false" class="add-reaction">+</button>
+<!>
+<!--<() />-->
+</div>
 <div class="meta pending">Not sent yet: waiting for a connection</div>
 <!>
 <!--<() />-->

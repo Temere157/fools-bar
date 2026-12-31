@@ -6,6 +6,7 @@ publish.workspace = true
 
 [dependencies]
 automerge = "0.12"
+emojis = "0.9"
 getrandom = "0.4"
 psl = "2"
 postcard = { version = "1", default-features = false, features = ["use-std"] }

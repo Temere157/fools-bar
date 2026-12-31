@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use fools_bar_tools::details::{
     Commit, CreateSession, Download, Export, Failure, Fetch, HostAccess, Import, ListSessions,
-    ReadMessage, ReadSession, RequestAccess, SendMessage, SessionSummary, Shell, size,
+    React, ReadMessage, ReadSession, RequestAccess, SendMessage, SessionSummary, Shell, size,
     strip_escapes,
 };
 use futures::FutureExt;
@@ -75,6 +75,7 @@ const TOOLS: &[&dyn Tool] = &[
     &FetchTool,
     &ImportTool,
     &ListSessionsTool,
+    &ReactTool,
     &ReadSessionTool,
     &RequestAccessTool,
     &SendMessageTool,
@@ -583,6 +584,104 @@ impl Tool for SendMessageTool {
         Some(format!(
             "Sent to {to} ({}). An answer will arrive as a new message from it.",
             details.title
+        ))
+    }
+}
+
+struct ReactTool;
+
+impl Tool for ReactTool {
+    fn name(&self) -> &'static str {
+        "react"
+    }
+
+    fn description(&self) -> &'static str {
+        "Reacts with an emoji to the latest message someone else wrote before your reply, such as 👍 to acknowledge it, or ✅ to say it's done. \
+        It's for when a whole reply would say no more than the emoji: the user sees it on the message, but nobody is asked to answer it. \
+        A message from another session is reacted to here only, so its sender isn't told; answer it with send_message instead."
+    }
+
+    fn parameters(&self) -> Json {
+        json!({
+            "type": "object",
+            "properties": {
+                "emoji": { "type": "string", "description": "A single emoji, or its shortcode, such as 👍 or :+1:." },
+                "remove": { "type": "boolean", "description": "Take the reaction off rather than adding it." },
+            },
+            "required": ["emoji"],
+        })
+    }
+
+    /// Adding a reaction already there, or removing one that isn't, changes nothing.
+    fn idempotent(&self) -> bool {
+        true
+    }
+
+    fn run<'a>(&'a self, cx: Context<'a>, arguments: Json) -> BoxFuture<'a, Result<Json, String>> {
+        async move {
+            let Some(given) = arguments.get("emoji").and_then(Json::as_str) else {
+                return Err("`emoji` must be a string".to_owned());
+            };
+            let emoji = schema::emoji(given)
+                .ok_or_else(|| format!("{given:?} isn't a single emoji or an emoji's shortcode"))?;
+            let removed = match arguments.get("remove") {
+                None | Some(Json::Null) => false,
+                Some(Json::Bool(remove)) => *remove,
+                Some(_) => return Err("`remove` must be true or false".to_owned()),
+            };
+            let doc = cx
+                .store
+                .get(&DocId::Session(cx.session.clone()))
+                .map_err(|e| format!("couldn't read the session: {e:#}"))?;
+            let session = doc
+                .read(Session::read)
+                .map_err(|e| format!("couldn't read the session: {e:#}"))?;
+            let reply = session
+                .messages
+                .iter()
+                .position(|m| m.calls.iter().any(|c| c.id == cx.call))
+                .unwrap_or(session.messages.len());
+            let message = session.messages[..reply]
+                .iter()
+                .rev()
+                .find(|m| {
+                    &m.author != cx.agent
+                        && m.visible_to(cx.agent)
+                        && m.status == MessageStatus::Complete
+                        && m.reactable()
+                })
+                .ok_or("there's no message from anyone else to react to")?;
+            let now = cx.clock.now_ms();
+            doc.change(|tx| {
+                if removed {
+                    schema::remove_reaction(tx, &message.id, emoji, cx.agent);
+                } else {
+                    schema::add_reaction(tx, &message.id, emoji, cx.agent, now);
+                }
+            })
+            .map_err(|e| format!("couldn't react: {e:#}"))?;
+            let details = React {
+                emoji: emoji.to_owned(),
+                message: message.id.clone(),
+                author: message.author.label().to_owned(),
+                excerpt: crate::sessions::excerpt(&message.text, 60),
+                removed,
+            };
+            Ok(serde_json::to_value(details).expect("details serialize"))
+        }
+        .boxed()
+    }
+
+    fn for_model(&self, details: &Json) -> Option<String> {
+        let details: React = serde_json::from_value(details.clone()).ok()?;
+        let did = if details.removed {
+            "Took off"
+        } else {
+            "Reacted"
+        };
+        Some(format!(
+            "{did} {} on the message starting \"{}\".",
+            details.emoji, details.excerpt
         ))
     }
 }

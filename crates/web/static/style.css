@@ -837,6 +837,7 @@ h2 {
 }
 
 .message {
+  position: relative;
   display: flex;
   gap: 0.75rem;
   padding: 0.5rem 0.6rem;
@@ -860,6 +861,116 @@ h2 {
 .message .body {
   flex: 1;
   min-width: 0;
+}
+
+/* Reactions sit under the message, aligned right with the button to add one last; with none yet, that button floats in the message's bottom right corner, so it takes no room and barely moves once the first is added. */
+.reactions {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.3rem;
+  margin-top: 0.3rem;
+  white-space: normal;
+  font-style: normal;
+}
+
+.reactions.empty {
+  position: absolute;
+  bottom: 0.3rem;
+  /* Level with the message's padding, where the button ends up once there are reactions. */
+  right: 0.6rem;
+  margin: 0;
+}
+
+.reactions button {
+  font-weight: normal;
+  color: var(--fg);
+}
+
+.reaction {
+  padding: 0.05rem 0.45rem;
+  background: var(--shade-2);
+  border: 1px solid transparent;
+  border-radius: 1rem;
+}
+
+.reaction.mine {
+  background: var(--accent-tint);
+  border-color: var(--accent);
+}
+
+.reaction .count {
+  margin-left: 0.25rem;
+  color: var(--muted);
+  font-size: 0.85em;
+}
+
+.add-reaction {
+  visibility: hidden;
+  padding: 0.05rem 0.45rem;
+  color: var(--muted);
+  background: none;
+  border-radius: 1rem;
+}
+
+.message:hover .add-reaction,
+.reactions:focus-within .add-reaction,
+.reactions.open .add-reaction {
+  visibility: visible;
+}
+
+.add-reaction:hover {
+  background: var(--shade-3);
+}
+
+/* With no hovering, the button shows wherever there are reactions already, and faintly elsewhere. */
+@media (hover: none) {
+  .add-reaction {
+    visibility: visible;
+  }
+
+  .reactions.empty:not(.open) .add-reaction {
+    opacity: 0.5;
+  }
+}
+
+.reactions .picker {
+  position: absolute;
+  z-index: 1;
+  right: 0;
+  top: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  padding: 0.4rem;
+  background: var(--shade-2);
+  border-radius: 0.5rem;
+  box-shadow: 0 0.25rem 1rem rgb(0 0 0 / 0.2);
+}
+
+.picker .quick {
+  display: flex;
+  gap: 0.15rem;
+}
+
+.picker .quick button {
+  font-size: 1.2rem;
+  padding: 0.1rem 0.3rem;
+  background: none;
+}
+
+.picker .quick button:hover {
+  background: var(--shade-3);
+}
+
+.picker form {
+  display: flex;
+  gap: 0.3rem;
+}
+
+.picker input {
+  width: 10rem;
 }
 
 .reasoning {

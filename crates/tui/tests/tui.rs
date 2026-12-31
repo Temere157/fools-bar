@@ -331,6 +331,56 @@ async fn stops_and_continues_a_session_with_commands() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn reacts_to_messages_with_a_command() {
+    let dir = tempfile::tempdir().unwrap();
+    let (socket, shutdown) = start_server(dir.path(), false);
+    let mut harness = Harness::connect(&socket).await;
+
+    harness.keys("n").await;
+    harness.keys("greeting").await;
+    harness.key(KeyCode::Enter).await;
+    harness.keys("hello").await;
+    harness.key(KeyCode::Enter).await;
+    harness.reply_is("hello", MessageStatus::Complete).await;
+    harness.wait_idle().await;
+    // A shortcode, then an emoji, then the first again, which takes it off.
+    for draft in ["/react :+1:", "/react 🎉", "/react thumbsup"] {
+        harness.keys(draft).await;
+        harness.key(KeyCode::Enter).await;
+    }
+    harness.keys("/react :tada:").await;
+    harness.key(KeyCode::Enter).await;
+    harness.keys("/react 🚀").await;
+    harness.key(KeyCode::Enter).await;
+    let doc = DocId::Session(SessionId::from_bytes([1; 8]));
+    harness
+        .pump_until(|r| {
+            let session = Session::read(r.doc(&doc)?).ok()?;
+            let emoji: Vec<&str> = session.messages[1]
+                .reactions
+                .iter()
+                .map(|r| r.emoji.as_str())
+                .collect();
+            (emoji == ["🚀"]).then_some(())
+        })
+        .await;
+    harness.keys("/react 👀").await;
+    harness.key(KeyCode::Enter).await;
+    harness
+        .pump_until(|r| {
+            let session = Session::read(r.doc(&doc)?).ok()?;
+            (session.messages[1].reactions.len() == 2).then_some(())
+        })
+        .await;
+    insta::assert_snapshot!("reactions", harness.screen());
+
+    harness.keys("/react nope").await;
+    harness.key(KeyCode::Enter).await;
+    insta::assert_snapshot!("reaction_invalid", harness.screen());
+    shutdown.cancel();
+}
+
+#[tokio::test(start_paused = true)]
 async fn ctrl_c_stops_a_running_session_and_quits_an_idle_one_when_pressed_twice() {
     let dir = tempfile::tempdir().unwrap();
     let (socket, shutdown) = start_server(dir.path(), false);
@@ -608,6 +658,35 @@ async fn shows_a_reply_s_reasoning_folded_until_tab() {
         .await;
     harness.wait_idle().await;
     insta::assert_snapshot!("thought_complete", harness.screen());
+    shutdown.cancel();
+}
+
+#[tokio::test(start_paused = true)]
+async fn hides_an_agent_s_reaction_calls() {
+    let dir = tempfile::tempdir().unwrap();
+    let agents = dir.path().join("agents");
+    std::fs::create_dir(&agents).unwrap();
+    std::fs::write(agents.join("default.md"), "---\ntools: [react]\n---\n").unwrap();
+    let (socket, shutdown) = start_server_with_agents(dir.path(), false, Some(agents));
+    let mut harness = Harness::connect(&socket).await;
+
+    harness.keys("n").await;
+    harness.keys("reacting").await;
+    harness.key(KeyCode::Enter).await;
+    harness.keys(r#"!call react {"emoji":"👍"}"#).await;
+    harness.key(KeyCode::Enter).await;
+    let doc = DocId::Session(SessionId::from_bytes([1; 8]));
+    harness
+        .pump_until(|r| {
+            let session = Session::read(r.doc(&doc)?).ok()?;
+            let last = session.messages.last()?;
+            (session.messages.len() == 4 && last.status == MessageStatus::Complete).then_some(())
+        })
+        .await;
+    harness.wait_idle().await;
+    // The reply making the call shows as nothing but the reaction it added, even unfolded.
+    harness.key(KeyCode::Tab).await;
+    insta::assert_snapshot!("reaction_call", harness.screen_sized(80, 12));
     shutdown.cancel();
 }
 
