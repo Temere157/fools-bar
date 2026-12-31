@@ -5,8 +5,8 @@ use fools_bar_protocol::schema::{MessageStatus, ToolCall, ToolResult, export_pat
 use serde_json::Value as Json;
 
 use crate::details::{
-    Commit, CreateSession, Export, Failure, Import, ListSessions, ReadMessage, ReadSession,
-    SendMessage, Shell, strip_escapes,
+    Commit, CreateSession, Download, Export, Failure, Fetch, Import, ListSessions, ReadMessage,
+    ReadSession, SendMessage, Shell, size, strip_escapes,
 };
 use crate::styled::{Line, Span, Style, bold, link, page, span};
 
@@ -53,7 +53,9 @@ trait Renderer: Sync {
 fn renderer(tool: &str) -> Option<&'static dyn Renderer> {
     match tool {
         "create_session" => Some(&CreateSessionRenderer),
+        "download" => Some(&DownloadRenderer),
         "export" => Some(&ExportRenderer),
+        "fetch" => Some(&FetchRenderer),
         "import" => Some(&ImportRenderer),
         "list_sessions" => Some(&ListSessionsRenderer),
         "read_session" => Some(&ReadSessionRenderer),
@@ -352,8 +354,7 @@ impl Renderer for SendMessageRenderer {
         let mut lines = vec![summary];
         if expanded {
             lines.extend(
-                details
-                    .text
+                strip_escapes(&details.text)
                     .lines()
                     .map(|line| vec![span(Style::Plain, line.to_owned())]),
             );
@@ -466,6 +467,162 @@ impl Renderer for ShellRenderer {
                     .iter()
                     .map(|line| vec![span(Style::Plain, (*line).to_owned())]),
             );
+        }
+        Some(lines)
+    }
+}
+
+struct FetchRenderer;
+
+impl Renderer for FetchRenderer {
+    /// The URL, followed by what the call asks of it beyond reading it from the start.
+    fn call(&self, arguments: Option<&Json>, _expanded: bool) -> Vec<Line> {
+        let mut line = vec![bold(Style::Title, "fetch")];
+        let Some(arguments) = arguments else {
+            return vec![line];
+        };
+        if let Some(url) = arguments.get("url").and_then(Json::as_str) {
+            line.push(span(Style::Plain, " "));
+            line.push(span(Style::Accent, url.to_owned()));
+        }
+        let mut flags = Vec::new();
+        if let Some(pattern) = arguments.get("pattern").and_then(Json::as_str) {
+            flags.push(format!("/{pattern}/"));
+        }
+        match (
+            arguments.get("offset").and_then(Json::as_u64),
+            arguments.get("limit").and_then(Json::as_u64),
+        ) {
+            (Some(offset), Some(limit)) => flags.push(format!("lines {offset}+{limit}")),
+            (Some(offset), None) => flags.push(format!("from line {offset}")),
+            (None, Some(limit)) => flags.push(format!("{limit} lines")),
+            (None, None) => {}
+        }
+        for flag in ["raw", "refresh"] {
+            if arguments.get(flag).and_then(Json::as_bool) == Some(true) {
+                flags.push(flag.to_owned());
+            }
+        }
+        if !flags.is_empty() {
+            line.push(span(Style::Muted, format!(" ({})", flags.join(", "))));
+        }
+        vec![line]
+    }
+
+    fn result(&self, details: &Json, state: State, expanded: bool) -> Option<Vec<Line>> {
+        if state == State::Running && details.is_null() {
+            return Some(vec![vec![span(Style::Warning, "⋮ fetching…")]]);
+        }
+        let details: Fetch = serde_json::from_value(details.clone()).ok()?;
+        let mut summary = fetched_spans(
+            details.status,
+            &details.content_type,
+            details.bytes,
+            details.cached,
+        );
+        let read = if details.form == "binary" {
+            "not text".to_owned()
+        } else if details.pattern.is_some() {
+            match details.matches {
+                1 => "1 match".to_owned(),
+                n => format!("{n} matches"),
+            }
+        } else if details.first == 0 {
+            format!("nothing past line {}", details.lines)
+        } else if details.first == 1 && details.last == details.lines {
+            match details.lines {
+                1 => "1 line".to_owned(),
+                n => format!("{n} lines"),
+            }
+        } else {
+            format!(
+                "lines {} to {} of {}",
+                details.first, details.last, details.lines
+            )
+        };
+        summary.insert(1, span(Style::Muted, format!(" · {read}")));
+        let mut lines = vec![summary];
+        if let Some(title) = &details.title {
+            lines.push(vec![span(Style::Plain, strip_escapes(title))]);
+        }
+        if expanded {
+            if !details.final_url.is_empty() && details.final_url != details.url {
+                lines.push(vec![
+                    span(Style::Muted, "redirected to "),
+                    span(Style::Accent, details.final_url.clone()),
+                ]);
+            }
+            lines.extend(
+                details
+                    .text
+                    .lines()
+                    .map(|line| vec![span(Style::Plain, line.to_owned())]),
+            );
+        }
+        Some(lines)
+    }
+}
+
+/// The spans summing up a fetch: its status, coloured by what it says, then what was fetched and whether it came from the cache.
+fn fetched_spans(status: u16, content_type: &str, bytes: u64, cached: bool) -> Vec<Span> {
+    let style = match status {
+        200..=299 => Style::Success,
+        300..=399 => Style::Warning,
+        _ => Style::Error,
+    };
+    let mut what = String::new();
+    let essence = content_type.split(';').next().unwrap_or_default().trim();
+    if !essence.is_empty() {
+        what.push_str(&format!(" · {essence}"));
+    }
+    what.push_str(&format!(" · {}", size(bytes)));
+    if cached {
+        what.push_str(" · cached");
+    }
+    vec![span(style, status.to_string()), span(Style::Muted, what)]
+}
+
+struct DownloadRenderer;
+
+impl Renderer for DownloadRenderer {
+    fn call(&self, arguments: Option<&Json>, _expanded: bool) -> Vec<Line> {
+        let mut line = vec![bold(Style::Title, "download")];
+        let Some(arguments) = arguments else {
+            return vec![line];
+        };
+        if let Some(url) = arguments.get("url").and_then(Json::as_str) {
+            line.push(span(Style::Plain, " "));
+            line.push(span(Style::Accent, url.to_owned()));
+        }
+        if let Some(path) = arguments.get("path").and_then(Json::as_str) {
+            line.push(span(Style::Muted, " to "));
+            line.push(span(Style::Accent, path.to_owned()));
+        }
+        if arguments.get("refresh").and_then(Json::as_bool) == Some(true) {
+            line.push(span(Style::Muted, " (refresh)"));
+        }
+        vec![line]
+    }
+
+    fn result(&self, details: &Json, state: State, expanded: bool) -> Option<Vec<Line>> {
+        if state == State::Running && details.is_null() {
+            return Some(vec![vec![span(Style::Warning, "⋮ downloading…")]]);
+        }
+        let details: Download = serde_json::from_value(details.clone()).ok()?;
+        let mut summary = fetched_spans(
+            details.status,
+            &details.content_type,
+            details.bytes,
+            details.cached,
+        );
+        summary.push(span(Style::Muted, " · written to "));
+        summary.push(span(Style::Plain, details.path.clone()));
+        let mut lines = vec![summary];
+        if expanded && !details.final_url.is_empty() && details.final_url != details.url {
+            lines.push(vec![
+                span(Style::Muted, "redirected to "),
+                span(Style::Accent, details.final_url.clone()),
+            ]);
         }
         Some(lines)
     }
@@ -852,6 +1009,103 @@ mod tests {
                 "0123456789ab one",
                 "fedcba987654 two",
             ]
+        );
+    }
+
+    #[test]
+    fn renders_fetches() {
+        let result = ToolResult {
+            call: "c1".to_owned(),
+            tool: "fetch".to_owned(),
+            details: json!({
+                "url": "http://example.com/a",
+                "final_url": "https://example.com/a",
+                "status": 200,
+                "content_type": "text/html; charset=utf-8",
+                "bytes": 2048,
+                "cached": true,
+                "form": "markdown",
+                "title": "A page",
+                "lines": 300,
+                "first": 1,
+                "last": 2,
+                "text": "# A page\nSome text.",
+            }),
+            failed: false,
+        };
+        let call = call(
+            "fetch",
+            r#"{"url": "http://example.com/a", "limit": 2, "refresh": true}"#,
+        );
+        assert_eq!(
+            text(&render(&call, Some(&result), State::Complete, false)),
+            [
+                "fetch http://example.com/a (2 lines, refresh)",
+                "200 · lines 1 to 2 of 300 · text/html · 2.0 KiB · cached",
+                "A page",
+            ]
+        );
+        assert_eq!(
+            text(&render(&call, Some(&result), State::Complete, true))[3..],
+            [
+                "redirected to https://example.com/a",
+                "# A page",
+                "Some text."
+            ]
+        );
+    }
+
+    #[test]
+    fn renders_fetches_searched_and_of_binaries() {
+        let searched = ToolResult {
+            call: "c1".to_owned(),
+            tool: "fetch".to_owned(),
+            details: json!({ "url": "https://example.com/", "status": 404, "content_type": "text/plain", "bytes": 10, "form": "text", "lines": 3, "pattern": "x", "matches": 2, "text": "1: x\n2: x" }),
+            failed: false,
+        };
+        let call = call(
+            "fetch",
+            r#"{"url": "https://example.com/", "pattern": "x"}"#,
+        );
+        assert_eq!(
+            text(&render(&call, Some(&searched), State::Complete, false)),
+            [
+                "fetch https://example.com/ (/x/)",
+                "404 · 2 matches · text/plain · 10 B"
+            ]
+        );
+        let binary = ToolResult {
+            details: json!({ "url": "https://example.com/", "status": 200, "content_type": "image/png", "bytes": 3_145_728, "form": "binary" }),
+            ..searched
+        };
+        assert_eq!(
+            text(&render(&call, Some(&binary), State::Complete, true))[1..],
+            ["200 · not text · image/png · 3.0 MiB"]
+        );
+    }
+
+    #[test]
+    fn renders_downloads() {
+        let result = ToolResult {
+            call: "c1".to_owned(),
+            tool: "download".to_owned(),
+            details: json!({ "url": "https://example.com/a.tar.gz", "final_url": "https://example.com/a.tar.gz", "status": 200, "content_type": "application/gzip", "bytes": 512, "path": "/workspace/a.tar.gz" }),
+            failed: false,
+        };
+        let call = call(
+            "download",
+            r#"{"url": "https://example.com/a.tar.gz", "path": "a.tar.gz"}"#,
+        );
+        assert_eq!(
+            text(&render(&call, Some(&result), State::Complete, true)),
+            [
+                "download https://example.com/a.tar.gz to a.tar.gz",
+                "200 · application/gzip · 512 B · written to /workspace/a.tar.gz",
+            ]
+        );
+        assert_eq!(
+            text(&render(&call, None, State::Running, false)),
+            ["download https://example.com/a.tar.gz to a.tar.gz"]
         );
     }
 

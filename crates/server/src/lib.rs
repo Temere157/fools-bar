@@ -4,6 +4,7 @@
 //! The binary does only that and reading its configuration from the environment, so tests run the same server with listeners, a clock and a provider of their own.
 
 mod agents;
+mod fetch;
 mod provider;
 mod repositories;
 mod sandbox;
@@ -30,6 +31,7 @@ use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use tower_http::services::{ServeDir, ServeFile};
 
+pub use fetch::FetchConfig;
 pub use provider::{
     Counted, ECHO_REASONING, Echo, ModelRef, Native, OpenAi, Part, Piece, Provider, ProviderEntry,
     Providers, Resume, Slots, ToolSpec, Turn,
@@ -46,6 +48,8 @@ pub struct Config {
     pub agents_dir: Option<PathBuf>,
     /// How to make sessions' sandboxes, or `None` for a server whose agents can't run commands.
     pub sandbox: Option<SandboxConfig>,
+    /// How agents' fetches from the web are limited.
+    pub fetch: FetchConfig,
     pub clock: Box<dyn Clock>,
 }
 
@@ -97,6 +101,10 @@ pub async fn run(
         config.state_dir.join("mirrors"),
         config.sandbox.as_ref().map(|s| s.git.clone()),
     ));
+    let fetches = Arc::new(fetch::Fetches::new(
+        config.state_dir.join("fetches"),
+        config.fetch.clone(),
+    ));
     let config = Arc::new(config);
 
     // Everything but the web UI is under one path, so every other path can be one of the UI's pages.
@@ -144,6 +152,7 @@ pub async fn run(
         templates,
         sandboxes,
         repositories,
+        fetches,
         config,
         shutdown.clone(),
     ));

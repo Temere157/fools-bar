@@ -14,6 +14,21 @@ allow = [
   "Zlib",
 ]
 private = { ignore = true }
+# Servo's CSS crates, which dom_smoothie selects HTML elements with, are MPL-2.0, whose copyleft covers only their own files, used here as published.
+exceptions = [
+  { allow = [
+    "MPL-2.0",
+  ], crate = "cssparser" },
+  { allow = [
+    "MPL-2.0",
+  ], crate = "cssparser-macros" },
+  { allow = [
+    "MPL-2.0",
+  ], crate = "dtoa-short" },
+  { allow = [
+    "MPL-2.0",
+  ], crate = "selectors" },
+]
 
 [bans]
 multiple-versions = "warn"

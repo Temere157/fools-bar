@@ -7,6 +7,7 @@ Each is a living document, kept up to date as the project changes rather than tr
 - `README.md`: this guide to writing and keeping them.
 - `agents.md`: how agents are defined as templates and how sessions acquire them.
 - `commands.md`: how the user drives a session by typing commands and how clients explain them while they are typed.
+- `fetching.md`: how agents read pages from the web into their context and download files into their sandboxes, through a cache every session shares.
 - `goals.md`: what the project is for, its scope, and the questions still open.
 - `messaging.md`: how agents in different sessions read each other's conversations, send each other messages, and start new sessions.
 - `participants.md`: who writes a session's messages and how each writer reaches the model.

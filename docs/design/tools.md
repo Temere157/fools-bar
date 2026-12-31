@@ -10,7 +10,7 @@ Where commands run and how they are kept apart from the rest of the machine is l
 ## What a tool is
 
 No tool acts on the machine where the server runs.
-Running commands and changing files happen only inside a session's sandbox, and the server's own tools act only on its documents, such as a message to another session.
+Running commands and changing files happen only inside a session's sandbox, and the server's own tools act only on its documents, such as a message to another session, and on the downloads it [fetches](fetching.md) from the web.
 
 Every tool, wherever it comes from, is the same to a model and to the session:
 

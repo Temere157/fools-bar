@@ -1,6 +1,6 @@
 //! The tools agents can call, each built into the server: its definition as models are offered it, how it runs, and how its results are handed to the model.
 //!
-//! No tool acts on the machine the server runs on: a tool either reads the server's own documents or runs commands in the session's [sandbox](crate::sandbox).
+//! No tool acts on the machine the server runs on: a tool either reads the server's own documents, fetches from the web into the server's [cache](crate::fetch), or runs commands in the session's [sandbox](crate::sandbox).
 //! How clients show a tool's calls is kept apart, in the tools crate both clients share, so a tool removed from here keeps its renderer there.
 
 use fools_bar_protocol::schema::{
@@ -12,14 +12,15 @@ use sha2::{Digest, Sha256};
 use std::time::Duration;
 
 use fools_bar_tools::details::{
-    Commit, CreateSession, Export, Failure, Import, ListSessions, ReadMessage, ReadSession,
-    SendMessage, SessionSummary, Shell, strip_escapes,
+    Commit, CreateSession, Download, Export, Failure, Fetch, Import, ListSessions, ReadMessage,
+    ReadSession, SendMessage, SessionSummary, Shell, size, strip_escapes,
 };
 use futures::FutureExt;
 use futures::future::BoxFuture;
 use serde_json::{Value as Json, json};
 
 use crate::Clock;
+use crate::fetch::{Fetches, Form};
 use crate::provider::{ToolSpec, utc, wrap};
 use crate::repositories::Repositories;
 use crate::sandbox::{self, Ending, Finished, Sandboxes};
@@ -30,6 +31,7 @@ pub struct Context<'a> {
     pub store: &'a Store,
     pub sandboxes: &'a Sandboxes,
     pub repositories: &'a Repositories,
+    pub fetches: &'a Fetches,
     /// The session the call was made in.
     pub session: &'a SessionId,
     /// The agent that made it.
@@ -61,7 +63,9 @@ pub trait Tool: Send + Sync + 'static {
 
 const TOOLS: &[&dyn Tool] = &[
     &CreateSessionTool,
+    &DownloadTool,
     &ExportTool,
+    &FetchTool,
     &ImportTool,
     &ListSessionsTool,
     &ReadSessionTool,
@@ -1125,9 +1129,475 @@ impl Tool for ShellTool {
     }
 }
 
+/// How much of a fetched text `fetch` reads at once, in bytes, so that a page and what's said around it are handed to the model whole, short of [`LIMIT`].
+const PAGE: usize = 24 * 1024;
+
+/// How many lines around each match `fetch` shows when searching, unless told otherwise.
+const CONTEXT: u64 = 2;
+
+/// The most lines around each match `fetch` shows, however many it's asked for.
+const MAX_CONTEXT: u64 = 50;
+
+struct FetchTool;
+
+impl Tool for FetchTool {
+    fn name(&self) -> &'static str {
+        "fetch"
+    }
+
+    fn description(&self) -> &'static str {
+        "Fetches an http or https URL and reads it as text: an HTML page as Markdown, reduced to its article, JSON pretty-printed, and other text as it is. \
+        A long text is read a page of lines at a time: call fetch again on the same URL with `offset` set to read on, or with `pattern` to find the lines matching a regular expression. \
+        Fetches are cached for every agent, so reading on doesn't fetch the URL again; a result from the cache says when it was fetched, and `refresh` fetches it again. \
+        A body that isn't text, such as an image, a PDF or an archive, isn't shown; download it into your sandbox with the download tool, if you have it, to work on it there."
+    }
+
+    fn parameters(&self) -> Json {
+        json!({
+            "type": "object",
+            "properties": {
+                "url": { "type": "string", "description": "The http or https URL to fetch." },
+                "raw": { "type": "boolean", "description": "Read HTML as it came, rather than as Markdown, and JSON without pretty-printing it." },
+                "refresh": { "type": "boolean", "description": "Fetch it again even if it's cached." },
+                "offset": { "type": "integer", "minimum": 1, "description": "The line to start reading at, counting from 1." },
+                "limit": { "type": "integer", "minimum": 1, "description": "The most lines to read; by default as many as fit in one result." },
+                "pattern": { "type": "string", "description": "A regular expression to search the text for, in Rust's syntax, such as `(?i)install`, showing the matching lines with those around them rather than reading in order." },
+                "context": { "type": "integer", "minimum": 0, "maximum": 50, "description": "How many lines to show around each match, 2 by default." },
+            },
+            "required": ["url"],
+        })
+    }
+
+    /// It only reads the cache, or fetches into it, and reading the web is assumed to change nothing.
+    fn idempotent(&self) -> bool {
+        true
+    }
+
+    fn run<'a>(&'a self, cx: Context<'a>, arguments: Json) -> BoxFuture<'a, Result<Json, String>> {
+        async move {
+            let Some(url) = arguments.get("url").and_then(Json::as_str) else {
+                return Err("`url` must be a string".to_owned());
+            };
+            let raw = optional_bool(&arguments, "raw")?;
+            let refresh = optional_bool(&arguments, "refresh")?;
+            let offset = optional_count(&arguments, "offset")?.unwrap_or(1).max(1);
+            let limit = optional_count(&arguments, "limit")?;
+            let pattern = optional_string(&arguments, "pattern")?;
+            let context = optional_count(&arguments, "context")?
+                .unwrap_or(CONTEXT)
+                .min(MAX_CONTEXT);
+            let pattern = pattern
+                .map(|p| regex::Regex::new(p).map(|r| (p, r)))
+                .transpose()
+                .map_err(|e| format!("`pattern` isn't a regular expression: {e}"))?;
+            let (download, cached) = cx.fetches.get(url, refresh, cx.clock.now_ms()).await?;
+            let (form, text) = cx
+                .fetches
+                .text(&download, raw)
+                .await
+                .map_err(|e| format!("{e:#}"))?;
+            let mut details = Fetch {
+                url: download.url,
+                final_url: download.final_url,
+                status: download.status,
+                content_type: download.content_type,
+                bytes: download.bytes,
+                fetched_at: download.fetched_at,
+                cached,
+                download: download.id,
+                form: if raw && form == Form::Html {
+                    "html"
+                } else {
+                    form.name()
+                }
+                .to_owned(),
+                ..Fetch::default()
+            };
+            let Some(text) = text else {
+                return Ok(serde_json::to_value(details).expect("details serialize"));
+            };
+            details.title = text.title;
+            let lines: Vec<&str> = text.text.lines().collect();
+            details.lines = lines.len() as u64;
+            match pattern {
+                Some((source, pattern)) => {
+                    details.pattern = Some(source.to_owned());
+                    let (matches, shown) = search(&lines, &pattern, context);
+                    details.matches = matches;
+                    details.text = shown;
+                }
+                None => {
+                    let (first, last, shown) = page(&lines, offset, limit);
+                    (details.first, details.last, details.text) = (first, last, shown);
+                }
+            }
+            Ok(serde_json::to_value(details).expect("details serialize"))
+        }
+        .boxed()
+    }
+
+    fn for_model(&self, details: &Json) -> Option<String> {
+        let details: Fetch = serde_json::from_value(details.clone()).ok()?;
+        let mut text = fetched(
+            &details.url,
+            &details.final_url,
+            details.status,
+            &details.content_type,
+            details.bytes,
+            details.fetched_at,
+            details.cached,
+        );
+        if details.form == "binary" {
+            text.push_str("\n\nIt isn't text, so it isn't shown. To work on it, download it into your sandbox with the download tool, if you have it.");
+            return Some(text);
+        }
+        if let Some(title) = &details.title {
+            text.push_str(&format!("\nTitle: {title}"));
+        }
+        if details.lines == 0 {
+            text.push_str("\n\n(It's empty.)");
+            return Some(text);
+        }
+        if let Some(pattern) = &details.pattern {
+            if details.matches == 0 {
+                text.push_str(&format!(
+                    "\n\nNo line of its {} matches `{pattern}`.",
+                    details.lines
+                ));
+                return Some(text);
+            }
+            text.push_str(&format!("\n\n{}", details.text));
+            let shown = details.text.lines().filter(|l| is_match_line(l)).count() as u64;
+            text.push_str(&format!(
+                "\n\n({} of its {} lines match `{pattern}`{}; read around one with `offset`.)",
+                details.matches,
+                details.lines,
+                if shown < details.matches {
+                    format!(", of which the first {shown} are shown")
+                } else {
+                    String::new()
+                },
+            ));
+            return Some(text);
+        }
+        if details.first == 0 {
+            text.push_str(&format!(
+                "\n\n(It has {} lines, so there's nothing from line {}.)",
+                details.lines,
+                details.lines + 1
+            ));
+            return Some(text);
+        }
+        text.push_str(&format!("\n\n{}", details.text));
+        if details.first == 1 && details.last == details.lines {
+            return Some(text);
+        }
+        text.push_str(&format!(
+            "\n\n(Lines {} to {} of {}.",
+            details.first, details.last, details.lines
+        ));
+        if details.last < details.lines {
+            text.push_str(&format!(" Read on with `offset` {}.", details.last + 1));
+        }
+        text.push(')');
+        Some(text)
+    }
+}
+
+/// The line heading a result of `fetch` or `download`, saying what was fetched, from where and when.
+fn fetched(
+    url: &str,
+    final_url: &str,
+    status: u16,
+    content_type: &str,
+    bytes: u64,
+    fetched_at: i64,
+    cached: bool,
+) -> String {
+    let content_type = if content_type.is_empty() {
+        "no content type"
+    } else {
+        content_type
+    };
+    let mut text = format!(
+        "{final_url}: status {status}, {content_type}, {}, fetched at {}",
+        size(bytes),
+        utc(fetched_at)
+    );
+    if cached {
+        text.push_str(" (cached: set `refresh` to fetch it again)");
+    }
+    if final_url != url {
+        text.push_str(&format!(", redirected from {url}"));
+    }
+    text.push('.');
+    text
+}
+
+/// Lines from `offset`, counting from 1, as many as `limit` allows and fit in a [`PAGE`], at least one, cut if it alone is too long, with the first and last line's numbers, both 0 if `offset` is past the end.
+fn page(lines: &[&str], offset: u64, limit: Option<u64>) -> (u64, u64, String) {
+    let start = (offset - 1) as usize;
+    if start >= lines.len() {
+        return (0, 0, String::new());
+    }
+    let most = limit.map_or(usize::MAX, |l| l.max(1) as usize);
+    let mut text = String::new();
+    let mut last = start;
+    for (i, line) in lines.iter().enumerate().skip(start).take(most) {
+        if i > start && text.len() + 1 + line.len() > PAGE {
+            break;
+        }
+        if i > start {
+            text.push('\n');
+        }
+        text.push_str(&cut_line(line, PAGE));
+        last = i;
+    }
+    (offset, last as u64 + 1, text)
+}
+
+/// The lines matching `pattern`, numbered and marked with `:` as grep does, with `context` lines around each marked with `-`, groups apart separated by `--`, as many as fit in a [`PAGE`]; and how many lines matched in all.
+fn search(lines: &[&str], pattern: &regex::Regex, context: u64) -> (u64, String) {
+    let matching: Vec<usize> = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| pattern.is_match(l))
+        .map(|(i, _)| i)
+        .collect();
+    let context = context as usize;
+    let mut text = String::new();
+    let mut shown_to: Option<usize> = None;
+    for &m in &matching {
+        let from = m.saturating_sub(context).max(shown_to.map_or(0, |s| s + 1));
+        let to = m.saturating_add(context).min(lines.len() - 1);
+        if from > to {
+            continue;
+        }
+        let mut group = String::new();
+        if shown_to.is_some_and(|s| from > s + 1) {
+            group.push_str("--\n");
+        }
+        let mut full = false;
+        for (i, line) in lines.iter().enumerate().take(to + 1).skip(from) {
+            let mark = if pattern.is_match(line) { ':' } else { '-' };
+            let line = format!("{}{mark} {}\n", i + 1, cut_line(line, 1000));
+            // The first group is cut to fit, past its match, rather than left out.
+            if text.is_empty() && i > m && group.len() + line.len() > PAGE {
+                full = true;
+                break;
+            }
+            group.push_str(&line);
+        }
+        if !text.is_empty() && text.len() + group.len() > PAGE {
+            break;
+        }
+        text.push_str(&group);
+        if full {
+            break;
+        }
+        shown_to = Some(to);
+    }
+    (matching.len() as u64, text.trim_end().to_owned())
+}
+
+/// Whether a line `search` showed is one that matched, rather than one around a match.
+fn is_match_line(line: &str) -> bool {
+    let digits = line.bytes().take_while(u8::is_ascii_digit).count();
+    digits > 0 && line[digits..].starts_with(':')
+}
+
+/// `line`, cut to at most `most` bytes with a note of how much was cut.
+fn cut_line(line: &str, most: usize) -> std::borrow::Cow<'_, str> {
+    if line.len() <= most {
+        return line.into();
+    }
+    let mut end = most;
+    while !line.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!(
+        "{} [{} more bytes on this line]",
+        &line[..end],
+        line.len() - end
+    )
+    .into()
+}
+
+/// Writes standard input to `$1`, or to `$2` in it if it's a directory or ends in `/`, making the directories it's in, and prints where it wrote it.
+const DOWNLOAD_SCRIPT: &str = r#"set -e
+path=$1
+case $path in
+  */) path=$path$2 ;;
+  *) if [ -d "$path" ]; then path=$path/$2; fi ;;
+esac
+mkdir -p -- "$(dirname -- "$path")"
+cat > "$path"
+printf %s "$(realpath -s -- "$path")""#;
+
+/// How long `download` lets writing the file into the sandbox take.
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(60);
+
+struct DownloadTool;
+
+impl Tool for DownloadTool {
+    fn name(&self) -> &'static str {
+        "download"
+    }
+
+    fn description(&self) -> &'static str {
+        "Fetches an http or https URL and writes its body, as it came, to a file in your sandbox, making the directories it's in, and says where it wrote it, without the content. \
+        Given a directory, or nothing, it names the file as the server named it, or else by the last part of the URL. \
+        Use it for what fetch can't show or you'd rather work on with commands, such as an archive, a PDF or a large JSON document. \
+        Fetches are cached for every agent, so downloading what was just fetched doesn't fetch it again; `refresh` fetches it again."
+    }
+
+    fn parameters(&self) -> Json {
+        json!({
+            "type": "object",
+            "properties": {
+                "url": { "type": "string", "description": "The http or https URL to fetch." },
+                "path": { "type": "string", "description": "Where to write it, relative to /workspace or absolute: a file, which is replaced if it's there, or a directory, an existing one or one ending in `/`, to write it into under its own name; /workspace if left out." },
+                "refresh": { "type": "boolean", "description": "Fetch it again even if it's cached." },
+            },
+            "required": ["url"],
+        })
+    }
+
+    /// Writing the whole file again leaves what the first write did.
+    fn idempotent(&self) -> bool {
+        true
+    }
+
+    fn run<'a>(&'a self, cx: Context<'a>, arguments: Json) -> BoxFuture<'a, Result<Json, String>> {
+        async move {
+            let Some(url) = arguments.get("url").and_then(Json::as_str) else {
+                return Err("`url` must be a string".to_owned());
+            };
+            let path = optional_string(&arguments, "path")?
+                .map(str::trim)
+                .filter(|p| !p.is_empty())
+                .unwrap_or("/workspace/");
+            let refresh = optional_bool(&arguments, "refresh")?;
+            let path = if path.starts_with('/') {
+                path.to_owned()
+            } else {
+                format!("{}/{path}", sandbox::WORKSPACE)
+            };
+            let (download, cached) = cx.fetches.get(url, refresh, cx.clock.now_ms()).await?;
+            let body = cx
+                .fetches
+                .body(&download)
+                .await
+                .map_err(|e| format!("{e:#}"))?;
+            let finished = cx
+                .run(sandbox::Command {
+                    args: vec![
+                        "sh".to_owned(),
+                        "-c".to_owned(),
+                        DOWNLOAD_SCRIPT.to_owned(),
+                        "sh".to_owned(),
+                        path.clone(),
+                        download.name().to_owned(),
+                    ],
+                    dir: String::new(),
+                    env: Vec::new(),
+                    stdin: body,
+                    timeout: DOWNLOAD_TIMEOUT,
+                    combine_output: false,
+                    limit: 4096,
+                })
+                .await
+                .map_err(|e| format!("{e:#}"))?;
+            if finished.ending != Ending::Exited(0) {
+                let output = finished.stderr.lossy();
+                return Err(format!("couldn't write {path}: {}", output.trim()));
+            }
+            let path = finished.stdout.lossy();
+            let details = Download {
+                url: download.url,
+                final_url: download.final_url,
+                status: download.status,
+                content_type: download.content_type,
+                bytes: download.bytes,
+                fetched_at: download.fetched_at,
+                cached,
+                download: download.id,
+                path,
+            };
+            Ok(serde_json::to_value(details).expect("details serialize"))
+        }
+        .boxed()
+    }
+
+    fn for_model(&self, details: &Json) -> Option<String> {
+        let details: Download = serde_json::from_value(details.clone()).ok()?;
+        let text = fetched(
+            &details.url,
+            &details.final_url,
+            details.status,
+            &details.content_type,
+            details.bytes,
+            details.fetched_at,
+            details.cached,
+        );
+        Some(format!("{text}\nWritten to {}.", details.path))
+    }
+}
+
+fn optional_bool(arguments: &Json, name: &str) -> Result<bool, String> {
+    match arguments.get(name) {
+        None | Some(Json::Null) => Ok(false),
+        Some(Json::Bool(b)) => Ok(*b),
+        Some(_) => Err(format!("`{name}` must be true or false")),
+    }
+}
+
+fn optional_count(arguments: &Json, name: &str) -> Result<Option<u64>, String> {
+    match arguments.get(name) {
+        None | Some(Json::Null) => Ok(None),
+        Some(n) => n
+            .as_u64()
+            .map(Some)
+            .ok_or_else(|| format!("`{name}` must be a whole number, 0 or more")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn searches_merging_matches_close_together() {
+        let lines: Vec<String> = (1..=20).map(|n| format!("l{n}")).collect();
+        let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let pattern = regex::Regex::new("^l(3|5|12)$").unwrap();
+        let (matches, text) = search(&lines, &pattern, 1);
+        assert_eq!(matches, 3);
+        assert_eq!(
+            text,
+            "2- l2\n3: l3\n4- l4\n5: l5\n6- l6\n--\n11- l11\n12: l12\n13- l13"
+        );
+    }
+
+    #[test]
+    fn searches_within_a_page_however_much_context_is_asked_for() {
+        let line = "y".repeat(100);
+        let lines: Vec<&str> = std::iter::repeat_n(line.as_str(), 5000).collect();
+        let pattern = regex::Regex::new("y").unwrap();
+        let (matches, text) = search(&lines, &pattern, u64::MAX);
+        assert_eq!(matches, 5000);
+        assert!(text.len() <= PAGE, "{}", text.len());
+        assert!(text.starts_with("1: y"), "{text}");
+    }
+
+    #[test]
+    fn pages_at_least_one_line_cut_to_fit() {
+        let long = "x".repeat(PAGE + 10);
+        let (first, last, text) = page(&[&long, "next"], 1, None);
+        assert_eq!((first, last), (1, 1));
+        assert!(text.ends_with(" [10 more bytes on this line]"), "{text}");
+        assert_eq!(page(&["a"], 2, None), (0, 0, String::new()));
+    }
 
     #[test]
     fn cuts_the_middle_of_long_results() {
