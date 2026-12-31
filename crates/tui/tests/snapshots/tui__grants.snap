@@ -1,0 +1,12 @@
+---
+source: crates/tui/tests/tui.rs
+expression: "harness.screen_sized(100, 8)"
+---
+"┌grants beyond single sessions─────────────────────────────────────────────────────────────────────┐"
+"│> denied  fetch docs.example.org and its subdomains  everywhere                                   │"
+"│                                                                                                  │"
+"│                                                                                                  │"
+"│                                                                                                  │"
+"│                                                                                                  │"
+"└──────────────────────────────────────────────────────────────────────────────────────────────────┘"
+"connected · ↑↓ grant · x remove · esc back                                                          "

@@ -199,10 +199,7 @@ These are left until the tools above work, but explain why the design keeps room
 - MCP servers as a source of tools, run inside the sandbox like any other program, with their tools given to templates under the server's prefix, such as `github__create_issue`.
   Their set of tools can change while they run, so the catalogue will need to follow it as it does the agents directory.
   They would use the generic renderer, and MCP's annotation for an idempotent tool would identify them as such.
-- The user approving calls before they run.
-  The sandbox makes running calls without approval safe enough to begin with, but tools from MCP servers may act on services outside it.
-  A tool, or a template's entry for it, would be marked as needing approval; its result would wait in the document marked as awaiting it; and clients would write the approval, as they write everything else the user decides.
-  Writing the result message before running the call leaves room for that state.
+- Tools from MCP servers acting on services outside the sandbox asking for [grants](grants.md) as fetching does, with each service or account a kind of resource, rather than the user approving each call.
 - A budget on a loop: the number of calls, or the time an agent can spend, before it stops and waits for the user.
 - The file tools, with the code and diff blocks they need, and the terminal block for `shell`'s output, which until then is shown with its colours stripped.
 - Progress: tools writing their details while they run, and renderers told the time, for anything that counts up.

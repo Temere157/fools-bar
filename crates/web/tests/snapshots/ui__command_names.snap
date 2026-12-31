@@ -25,6 +25,15 @@ expression: "render_help(\"/\", None)"
 <li id="command-delete" role="option" aria-selected="false" class="">
 <code>/delete [tree]</code> <span class="summary">delete the session, its sandbox and its commits for good</span>
 </li>
+<li id="command-allow" role="option" aria-selected="false" class="">
+<code>/allow &lt;choice&gt; [where]</code> <span class="summary">allow what the session's first request asks, as the choice numbered</span>
+</li>
+<li id="command-deny" role="option" aria-selected="false" class="">
+<code>/deny &lt;choice&gt; [where]</code> <span class="summary">deny what the session's first request asks, as the choice numbered</span>
+</li>
+<li id="command-grants" role="option" aria-selected="false" class="">
+<code>/grants</code> <span class="summary">show what's allowed and denied in this session</span>
+</li>
 <!>
 </ul>
 <!>

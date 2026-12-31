@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use fools_bar_protocol::commands::{self, Command, Draft, Help};
 use fools_bar_protocol::connection::Connection;
+use fools_bar_protocol::grants::{self, Choice, Effect, Grants, Reach, Resource, Scope};
 use fools_bar_protocol::schema::{
     self, Author, Catalogue, Index, Instance, Link, LinkKind, MessageStatus, Session, SessionStatus,
 };
@@ -17,7 +18,8 @@ use fools_bar_protocol::wire::{Hello, Incompatible, ServerMessage};
 use fools_bar_protocol::{DocId, Replica, ServerId, SessionId};
 use fools_bar_server::{Clock, Config, Echo, Listener, Providers, SandboxConfig};
 use fools_bar_web::{
-    App, CLIENT, Client, CommandHelp, Reconnect, SessionMenu, SessionView, Sources, Storage,
+    App, CLIENT, Client, CommandHelp, GrantsView, Reconnect, RequestsView, SessionGrantsView,
+    SessionMenu, SessionView, Sources, Storage,
 };
 use leptos::prelude::*;
 use tokio_util::sync::CancellationToken;
@@ -1179,5 +1181,163 @@ async fn deletes_a_session_with_its_command() {
     harness.pump_until(|r| r.is_gone(&doc).then_some(())).await;
     assert!(harness.client.deleted(&id));
     assert!(harness.client.index().sessions.is_empty());
+    shutdown.cancel();
+}
+
+/// Waits until `id` has a request waiting on the user, returning it.
+async fn wait_asked(harness: &mut Harness, id: &SessionId) -> grants::Request {
+    harness
+        .pump_until(|r| {
+            let grants = Grants::read(r.doc(&DocId::Grants)?).ok()?;
+            let request = grants.waiting_in(id).first().cloned().cloned()?;
+            let index = Index::read(r.doc(&DocId::Index)?).ok()?;
+            // The reply making the call is finished before the call asks, but its document can arrive after the grants'.
+            let session = Session::read(r.doc(&DocId::Session(id.clone()))?).ok()?;
+            let reply = session.messages.get(1)?;
+            (index.get(id)?.status == SessionStatus::Waiting
+                && reply.status == MessageStatus::Complete)
+                .then_some(request)
+        })
+        .await
+}
+
+#[tokio::test(start_paused = true)]
+async fn asks_before_a_fetch_and_lists_what_was_granted() {
+    let dir = tempfile::tempdir().unwrap();
+    let agents = dir.path().join("agents");
+    std::fs::create_dir(&agents).unwrap();
+    std::fs::write(agents.join("default.md"), "---\ntools: [fetch]\n---\n").unwrap();
+    let shutdown = start_server_with_agents(dir.path(), false, Some(agents));
+    let mut harness = Harness::connect(dir.path()).await;
+
+    // A grant to widen, which the card offers since the host asked about is under it.
+    harness.client.edit_grants(|tx, now| {
+        grants::put_grant(
+            tx,
+            &Scope::Template("default".into()),
+            &Resource::host("example.com"),
+            grants::FETCH,
+            Effect::Allow,
+            now,
+        );
+    });
+    let id = harness.client.create_session("fetcher", "default");
+    harness.client.open(&id);
+    harness.flush().await;
+    harness
+        .pump_until(|r| r.loaded(&DocId::Session(id.clone())).then_some(()))
+        .await;
+    harness.client.post(
+        &id,
+        r#"!call fetch {"url": "https://docs.example.com/guide"}"#,
+    );
+    harness.flush().await;
+    let request = wait_asked(&mut harness, &id).await;
+    let view_id = id.clone();
+    insta::assert_snapshot!(
+        "asking",
+        harness.render(move || view! { <SessionView id=view_id/> }.into_any())
+    );
+    insta::assert_snapshot!(
+        "requests",
+        harness.render(|| view! { <RequestsView/> }.into_any())
+    );
+    let sidebar = harness.render(|| view! { <App/> }.into_any());
+    assert!(
+        sidebar.contains("<span class=\"count\">1</span>"),
+        "{sidebar}"
+    );
+    assert!(sidebar.contains("Waiting for you"), "{sidebar}");
+
+    // Denied everywhere, the call fails, and offers to ask in this session instead.
+    harness.client.edit_grants(move |tx, now| {
+        grants::answer_all(
+            tx,
+            &[request],
+            &Choice::New(Resource::Domain {
+                host: "example.com".into(),
+                subdomains: true,
+            }),
+            Effect::Deny,
+            Reach::Global,
+            now,
+        );
+    });
+    harness.flush().await;
+    harness
+        .pump_until(|r| {
+            let session = Session::read(r.doc(&DocId::Session(id.clone()))?).ok()?;
+            let last = session.messages.last()?;
+            (session.messages.len() == 4 && last.status == MessageStatus::Complete).then_some(())
+        })
+        .await;
+    harness.wait_idle(&id).await;
+    let view_id = id.clone();
+    let refused = harness.render(move || view! { <SessionView id=view_id/> }.into_any());
+    assert!(refused.contains("Ask me in this session"), "{refused}");
+    assert!(!refused.contains("class=\"request\""), "{refused}");
+    insta::assert_snapshot!(
+        "grants",
+        harness.render(|| view! { <GrantsView/> }.into_any())
+    );
+
+    let override_id = id.clone();
+    harness.client.edit_grants(move |tx, now| {
+        let resource = Resource::Domain {
+            host: "example.com".into(),
+            subdomains: true,
+        };
+        grants::put_grant(
+            tx,
+            &Scope::Session(override_id),
+            &resource,
+            grants::FETCH,
+            Effect::Ask,
+            now,
+        );
+    });
+    let view_id = id.clone();
+    let asked_again = harness.render(move || view! { <SessionView id=view_id/> }.into_any());
+    assert!(
+        !asked_again.contains("Ask me in this session"),
+        "{asked_again}"
+    );
+    let view_id = id.clone();
+    insta::assert_snapshot!(
+        "session_grants",
+        harness.render(move || view! { <SessionGrantsView id=view_id/> }.into_any())
+    );
+
+    // A denial of the session's own isn't offered to be asked about again, since it's the user's answer in this session.
+    let deny_id = id.clone();
+    harness.client.edit_grants(move |tx, now| {
+        let resource = Resource::Domain {
+            host: "example.com".into(),
+            subdomains: true,
+        };
+        grants::put_grant(
+            tx,
+            &Scope::Session(deny_id),
+            &resource,
+            grants::FETCH,
+            Effect::Deny,
+            now,
+        );
+    });
+    let view_id = id.clone();
+    let denied_here = harness.render(move || view! { <SessionView id=view_id/> }.into_any());
+    assert!(
+        !denied_here.contains("Ask me in this session"),
+        "{denied_here}"
+    );
+    assert!(
+        denied_here.contains("class=\"grants-summary\""),
+        "{denied_here}"
+    );
+    let view_id = id.clone();
+    insta::assert_snapshot!(
+        "session_grants_denied",
+        harness.render(move || view! { <SessionGrantsView id=view_id/> }.into_any())
+    );
     shutdown.cancel();
 }

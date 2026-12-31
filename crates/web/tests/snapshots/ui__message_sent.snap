@@ -84,6 +84,10 @@ expression: "harness.render(move || view! { <SessionView id=view_id/> }.into_any
 </div>
 <!>
 <!>
+<h3>Grants</h3>
+<!>
+<!--<() />-->
+<a href="sessions/1Ajszg3RAw2/grants" class="all-grants">Nothing granted yet</a>
 </aside>
 <ol class="messages">
 <li class="message user">
@@ -129,6 +133,7 @@ expression: "harness.render(move || view! { <SessionView id=view_id/> }.into_any
 <!>
 </div>
 <!>
+<!>
 </div>
 <!>
 <!>
@@ -163,6 +168,8 @@ Finish reason: stop" class="meta">echo · 17 tokens · 1.0 tok/s</div>
 <!>
 <!>
 </ol>
+<!>
+<!--<() />-->
 <form class="post">
 <!>
 <!--<() />-->

@@ -1,0 +1,20 @@
+---
+source: crates/tui/tests/tui.rs
+expression: "harness.screen_sized(100, 16)"
+---
+"┌requests · answering everywhere───────────────────────────────────────────────────────────────────┐"
+"│▌default wants to fetch from docs.example.org                                                     │"
+"│   in fetcher                                                                                     │"
+"│   1 docs.example.org                                                                             │"
+"│ > 2 docs.example.org and its subdomains                                                          │"
+"│   3 example.org and its subdomains                                                               │"
+"│   4 any public address                                                                           │"
+"│                                                                                                  │"
+"│                                                                                                  │"
+"│                                                                                                  │"
+"│                                                                                                  │"
+"│                                                                                                  │"
+"│                                                                                                  │"
+"│                                                                                                  │"
+"└──────────────────────────────────────────────────────────────────────────────────────────────────┘"
+"connected · ↑↓ request · ←→ choice · w where · y allow · n deny · enter open · esc back             "

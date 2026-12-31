@@ -9,6 +9,7 @@ use std::rc::Rc;
 use automerge::ChangeHash;
 use automerge::transaction::Transaction;
 use fools_bar_protocol::commands::{self, Context, Invocation};
+use fools_bar_protocol::grants::Grants;
 use fools_bar_protocol::replica::ReceiveError;
 use fools_bar_protocol::wire::{Incompatible, ServerMessage};
 use fools_bar_protocol::{DocId, Received, Replica, SessionId};
@@ -259,6 +260,7 @@ impl Client {
         };
         inner.open(DocId::Index);
         inner.open(DocId::Agents);
+        inner.open(DocId::Grants);
         Self {
             inner: StoredValue::new_local(inner),
             version: RwSignal::new(0),
@@ -357,6 +359,7 @@ impl Client {
                     inner.dropped.clear();
                     inner.open(DocId::Index);
                     inner.open(DocId::Agents);
+                    inner.open(DocId::Grants);
                 }
             }
             inner.mark_seen();
@@ -396,6 +399,22 @@ impl Client {
     pub fn catalogue(&self) -> Catalogue {
         self.with(|r| r.doc(&DocId::Agents).and_then(|d| Catalogue::read(d).ok()))
             .unwrap_or_default()
+    }
+
+    /// What the user has granted, and the requests waiting on them.
+    pub fn grants(&self) -> Grants {
+        self.with(|r| r.doc(&DocId::Grants).and_then(|d| Grants::read(d).ok()))
+            .unwrap_or_default()
+    }
+
+    /// Makes a change to the grants the user asked for, given the time by this client's clock.
+    pub fn edit_grants(&self, f: impl FnOnce(&mut Transaction<'_>, i64)) {
+        let now = self.inner.with_value(|inner| (inner.sources.now_ms)());
+        self.update(|r| {
+            if r.is_open(&DocId::Grants) {
+                r.change(&DocId::Grants, |tx| f(tx, now));
+            }
+        });
     }
 
     /// The session, once the server has sent it.
@@ -509,6 +528,18 @@ impl Client {
 
     /// Runs a command the user typed in the session.
     pub fn run(&self, id: &SessionId, invocation: &Invocation<'_>) {
+        if invocation.edits_grants() {
+            let (now, user_agent) = self
+                .inner
+                .with_value(|inner| ((inner.sources.now_ms)(), inner.sources.user_agent.clone()));
+            let cx = Context {
+                now,
+                client: CLIENT,
+                user_agent: user_agent.as_deref(),
+            };
+            self.update(|r| r.change(&DocId::Grants, |tx| invocation.run_on_grants(tx, id, &cx)));
+            return;
+        }
         if invocation.edits_index() {
             self.edit_index(|tx, cx| invocation.run_on_index(tx, id, cx));
             return;

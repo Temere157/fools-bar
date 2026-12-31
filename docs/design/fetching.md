@@ -41,16 +41,16 @@ A page Readability finds no article in is converted whole.
 
 Parsers written in C, such as those for PDFs and archives, are where a hostile file is likelier to reach the host, so the server leaves those formats to programs in sandboxes, as [below](#still-to-do).
 
-## Reaching any URL
+## Reaching hosts
 
-An agent with either tool can fetch any `http` or `https` URL, with no list of allowed hosts.
-That is a way out of the sandbox: anything an agent has read can be put in a URL it fetches, so a hostile page could have an agent send the contents of its workspace elsewhere.
-Any URL includes the server's own machine and network: loopback, link-local addresses such as a cloud's metadata service, and hosts on the local network, directly or through a redirect.
+A fetch is a way out of the sandbox: anything an agent has read can be put in a URL it fetches, so a hostile page could have an agent send the contents of its workspace elsewhere.
+So an agent fetches only from hosts the user has allowed, and is asked about any other, as [grants](grants.md) describes, checking each host a redirect reaches as well as the first.
+A URL could also reach the server's own machine and network: loopback, link-local addresses such as a cloud's metadata service, and hosts on the local network.
 A server listening on TCP serves every session's conversation over HTTP without authenticating, as the [goals](goals.md#scope) leave to a proxy in front of it, so an agent fetching from the server's own address could read them.
-Both are accepted for now, since the user chooses which templates have the tools, and it is the same boundary the [network proxy](sandboxes.md#still-to-do) would draw for sandboxes.
-A list of the hosts each template may fetch from, or the user approving a fetch from a new host, can come later in the same place.
+So fetches refuse private addresses whatever the grants say, checked after resolving each host and on every redirect.
+A setting in the server's configuration allows them, for developing against servers on the same machine and for tests, which fetch from a site they run themselves.
 
-Requests carry no cookies or credentials, and follow redirects.
+Requests carry no cookies or credentials, and follow redirects, up to ten.
 
 ## Still to do
 
@@ -66,4 +66,3 @@ Requests carry no cookies or credentials, and follow redirects.
 - Showing a download's progress while it runs, once tools can write their details while they run.
 - Serving downloads to clients, so the user can open what an agent fetched.
 - Evicting old downloads, by age or by the space they take.
-- Limiting which hosts a template can fetch from, as [above](#reaching-any-url), and refusing private and loopback addresses, checked after resolving each host and at every redirect, until then.

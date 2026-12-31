@@ -1,0 +1,30 @@
+---
+source: crates/web/tests/ui.rs
+expression: "harness.render(|| view! { <GrantsView/> }.into_any())"
+---
+<section class="page grants">
+<header>
+<!>
+<h2>Grants</h2>
+</header>
+<div class="page-body">
+<p class="explain">What you've allowed or denied every agent, or every agent of a kind. A session's own grants are shown from it.</p>
+<h3>Everywhere</h3>
+<ul class="grant-list">
+<li class="grant">
+<span class="effect deny">denied</span> <span class="action">fetch</span> <code>example.com and its subdomains</code>
+<button type="button" aria-label="Remove the rule for example.com and its subdomains" class="remove">Remove</button>
+</li>
+<!>
+</ul>
+<h3>For every default agent</h3>
+<ul class="grant-list">
+<li class="grant">
+<span class="effect allow">allowed</span> <span class="action">fetch</span> <code>example.com</code>
+<button type="button" aria-label="Remove the rule for example.com" class="remove">Remove</button>
+</li>
+<!>
+</ul>
+<!>
+</div>
+</section>

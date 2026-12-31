@@ -14,8 +14,10 @@ use axum::response::IntoResponse;
 use axum::routing::get;
 use common::{Client, TestServer};
 use fools_bar_protocol::SessionId;
+use fools_bar_protocol::grants::{self, Choice, Effect, Reach, Resource, Scope};
+use fools_bar_protocol::schema::SessionStatus;
 use fools_bar_protocol::schema::{Author, Message, MessageStatus, ToolResult};
-use fools_bar_server::{Echo, Providers, SandboxConfig};
+use fools_bar_server::{Echo, FetchConfig, Providers, SandboxConfig};
 use serde_json::{Value as Json, json};
 
 const PAGE: &str = r#"<html><head><title>Fetching</title><style>body { color: red }</style></head><body>
@@ -41,6 +43,9 @@ struct Site {
 impl Site {
     async fn start() -> Self {
         let hits = Arc::new(AtomicUsize::new(0));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let url = format!("http://127.0.0.1:{port}");
         let router = Router::new()
             .route(
                 "/page",
@@ -92,9 +97,16 @@ impl Site {
                 "/moved",
                 get(|| async { axum::response::Redirect::temporary("/data.json") }),
             )
+            // The same site under another name, which grants tell apart.
+            .route(
+                "/elsewhere",
+                get(move || async move {
+                    axum::response::Redirect::temporary(&format!(
+                        "http://localhost:{port}/data.json"
+                    ))
+                }),
+            )
             .layer(axum::middleware::from_fn_with_state(hits.clone(), count));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         Self { url, hits }
     }
@@ -117,13 +129,20 @@ async fn count(
     next.run(request).await
 }
 
+/// Lets every session fetch from the site, as the user would to get on with the tests that aren't about asking.
+async fn allow_site(client: &mut Client) {
+    client
+        .grant(Scope::Global, Resource::host("127.0.0.1"), Effect::Allow)
+        .await;
+}
+
 /// An agents directory in `dir` whose `default` template gives `fetch`, `download` and `shell`.
 fn agents(dir: &Path) -> PathBuf {
     let agents = dir.join("agents");
     std::fs::create_dir_all(&agents).unwrap();
     std::fs::write(
         agents.join("default.md"),
-        "---\ntools:\n  - fetch\n  - download\n  - shell\n---\n",
+        "---\ntools:\n  - fetch\n  - download\n  - shell\n  - request_access\n---\n",
     )
     .unwrap();
     agents
@@ -151,9 +170,24 @@ async fn call(
     tool: &str,
     arguments: Json,
 ) -> (ToolResult, String) {
+    let before = post_call(client, session, tool, arguments).await;
+    finish_call(client, session, before).await
+}
+
+/// Has the agent call `tool` with `arguments`, returning how many messages the session had before.
+async fn post_call(client: &mut Client, session: &SessionId, tool: &str, arguments: Json) -> usize {
     let before = client.session(session).messages.len();
     let text = format!("!call {tool} {arguments}");
     client.post(session, &format!("m{before}"), &text).await;
+    before
+}
+
+/// Waits for the call posted after the session's first `before` messages to finish, returning its result and what the model was handed of it.
+async fn finish_call(
+    client: &mut Client,
+    session: &SessionId,
+    before: usize,
+) -> (ToolResult, String) {
     let messages: Vec<Message> = client
         .wait_session(session, |s| {
             let last = s.messages.last()?;
@@ -175,6 +209,7 @@ async fn reads_a_page_as_markdown_cached_for_every_session() {
     let dir = tempfile::tempdir().unwrap();
     let server = start(dir.path());
     let mut client = Client::connect(&server.socket).await;
+    allow_site(&mut client).await;
     let first = client.create_session(1, "first").await;
     let second = client.create_session(2, "second").await;
 
@@ -241,6 +276,7 @@ async fn reads_a_long_text_a_page_at_a_time_and_searches_it() {
     let dir = tempfile::tempdir().unwrap();
     let server = start(dir.path());
     let mut client = Client::connect(&server.socket).await;
+    allow_site(&mut client).await;
     let session = client.create_session(1, "reading").await;
     let url = site.url("/long");
 
@@ -354,6 +390,7 @@ async fn pretty_prints_json_follows_redirects_and_describes_binaries() {
     let dir = tempfile::tempdir().unwrap();
     let server = start(dir.path());
     let mut client = Client::connect(&server.socket).await;
+    allow_site(&mut client).await;
     let session = client.create_session(1, "kinds").await;
 
     let moved = site.url("/moved");
@@ -413,6 +450,7 @@ async fn downloads_into_the_sandbox() {
     let dir = tempfile::tempdir().unwrap();
     let server = start(dir.path());
     let mut client = Client::connect(&server.socket).await;
+    allow_site(&mut client).await;
     let session = client.create_session(1, "downloading").await;
 
     let url = site.url("/image.png");
@@ -479,5 +517,411 @@ async fn downloads_into_the_sandbox() {
     )
     .await;
     assert_eq!(shell.details["output"], "a,b\n1,2\na,b\n1,2\n");
+    server.stop().await;
+}
+
+/// Waits until `session` is waiting on the user to answer requests, returning them.
+async fn wait_asked(client: &mut Client, session: &SessionId) -> Vec<grants::Request> {
+    client
+        .wait_grants(|g| {
+            let waiting: Vec<grants::Request> =
+                g.waiting_in(session).into_iter().cloned().collect();
+            (!waiting.is_empty()).then_some(waiting)
+        })
+        .await
+}
+
+/// Answers `request` as the user does, by picking `choice`, `effect` and `reach`.
+async fn answer(
+    client: &mut Client,
+    request: &grants::Request,
+    choice: Choice,
+    effect: Effect,
+    reach: Reach,
+) {
+    let request = request.clone();
+    client
+        .change_grants(move |tx| {
+            grants::answer_all(tx, &[request], &choice, effect, reach, 1);
+        })
+        .await;
+}
+
+fn status(client: &Client, session: &SessionId) -> SessionStatus {
+    client.index().get(session).unwrap().status
+}
+
+#[tokio::test]
+async fn asks_before_fetching_from_a_new_host_and_remembers_the_answer() {
+    let site = Site::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let server = start(dir.path());
+    let mut client = Client::connect(&server.socket).await;
+    let first = client.create_session(1, "first").await;
+    let second = client.create_session(2, "second").await;
+    let url = site.url("/page");
+
+    let before = post_call(&mut client, &first, "fetch", json!({ "url": url })).await;
+    let asked = wait_asked(&mut client, &first).await;
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].resource, Resource::host("127.0.0.1"));
+    assert_eq!(asked[0].template, "default");
+    assert_eq!(site.hits(), 0, "nothing is fetched before the user answers");
+    client
+        .wait_for(|r| {
+            let index =
+                fools_bar_protocol::schema::Index::read(r.doc(&fools_bar_protocol::DocId::Index)?)
+                    .ok()?;
+            (index.get(&first)?.status == SessionStatus::Waiting).then_some(())
+        })
+        .await;
+
+    answer(
+        &mut client,
+        &asked[0],
+        Choice::New(Resource::host("127.0.0.1")),
+        Effect::Allow,
+        Reach::Session,
+    )
+    .await;
+    let (result, _) = finish_call(&mut client, &first, before).await;
+    assert!(!result.failed, "{result:?}");
+    assert_eq!(site.hits(), 1);
+    client
+        .wait_grants(|g| g.requests.is_empty().then_some(()))
+        .await;
+    assert_ne!(status(&client, &first), SessionStatus::Waiting);
+
+    // The session's grant answers its next fetch.
+    let (again, _) = call(
+        &mut client,
+        &first,
+        "fetch",
+        json!({ "url": site.url("/long") }),
+    )
+    .await;
+    assert!(!again.failed, "{again:?}");
+
+    // Another session is asked, even for what's in the cache.
+    let before = post_call(&mut client, &second, "fetch", json!({ "url": url })).await;
+    let asked = wait_asked(&mut client, &second).await;
+    answer(
+        &mut client,
+        &asked[0],
+        Choice::New(Resource::host("127.0.0.1")),
+        Effect::Deny,
+        Reach::Global,
+    )
+    .await;
+    let (refused, handed) = finish_call(&mut client, &second, before).await;
+    assert!(refused.failed);
+    assert_eq!(
+        refused.details["error"],
+        "the user declined to let you fetch from 127.0.0.1"
+    );
+    assert!(handed.contains("declined"), "{handed}");
+
+    // A denial everywhere refuses without asking, but not where the session allows it.
+    let (refused, _) = call(&mut client, &second, "fetch", json!({ "url": url })).await;
+    assert_eq!(
+        refused.details["error"],
+        "the user doesn't allow agents to fetch from 127.0.0.1"
+    );
+    let (allowed, _) = call(&mut client, &first, "fetch", json!({ "url": url })).await;
+    assert!(!allowed.failed, "{allowed:?}");
+
+    // Asking again in the session overrides the denial.
+    client
+        .grant(
+            Scope::Session(second.clone()),
+            Resource::host("127.0.0.1"),
+            Effect::Ask,
+        )
+        .await;
+    let before = post_call(&mut client, &second, "fetch", json!({ "url": url })).await;
+    let asked = wait_asked(&mut client, &second).await;
+    answer(
+        &mut client,
+        &asked[0],
+        Choice::New(Resource::host("127.0.0.1")),
+        Effect::Allow,
+        Reach::Once,
+    )
+    .await;
+    let (allowed, _) = finish_call(&mut client, &second, before).await;
+    assert!(!allowed.failed, "{allowed:?}");
+    assert_eq!(site.hits(), 2, "the rest came from the cache");
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn a_redirect_back_to_the_same_host_isn_t_asked_about_again() {
+    let site = Site::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let server = start(dir.path());
+    let mut client = Client::connect(&server.socket).await;
+    let session = client.create_session(1, "redirected").await;
+
+    let before = post_call(
+        &mut client,
+        &session,
+        "fetch",
+        json!({ "url": site.url("/moved") }),
+    )
+    .await;
+    let asked = wait_asked(&mut client, &session).await;
+    answer(
+        &mut client,
+        &asked[0],
+        Choice::New(Resource::host("127.0.0.1")),
+        Effect::Allow,
+        Reach::Once,
+    )
+    .await;
+    let (result, _) = finish_call(&mut client, &session, before).await;
+    assert!(!result.failed, "{result:?}");
+    assert_eq!(result.details["final_url"], site.url("/data.json"));
+    let grants = client
+        .wait_grants(|g| g.requests.is_empty().then(|| g.grants.clone()))
+        .await;
+    assert!(grants.is_empty(), "once writes no grant: {grants:?}");
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn asks_about_each_host_a_redirect_reaches() {
+    let site = Site::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let server = start(dir.path());
+    let mut client = Client::connect(&server.socket).await;
+    allow_site(&mut client).await;
+    let session = client.create_session(1, "redirected").await;
+
+    let elsewhere = site.url("/elsewhere");
+    let before = post_call(&mut client, &session, "fetch", json!({ "url": elsewhere })).await;
+    let asked = wait_asked(&mut client, &session).await;
+    assert_eq!(asked[0].resource, Resource::host("localhost"));
+    answer(
+        &mut client,
+        &asked[0],
+        Choice::New(Resource::host("localhost")),
+        Effect::Deny,
+        Reach::Once,
+    )
+    .await;
+    let (refused, _) = finish_call(&mut client, &session, before).await;
+    let port = elsewhere
+        .split(':')
+        .nth(2)
+        .unwrap()
+        .split('/')
+        .next()
+        .unwrap();
+    assert_eq!(
+        refused.details["error"],
+        format!(
+            "{elsewhere} redirected to http://localhost:{port}/data.json, and the user declined to let you fetch from localhost"
+        )
+    );
+
+    client
+        .grant(Scope::Global, Resource::host("localhost"), Effect::Allow)
+        .await;
+    let (followed, _) = call(&mut client, &session, "fetch", json!({ "url": elsewhere })).await;
+    assert!(!followed.failed, "{followed:?}");
+
+    // What was cached through the redirect is checked against where it came from.
+    client
+        .grant(
+            Scope::Session(session.clone()),
+            Resource::host("localhost"),
+            Effect::Deny,
+        )
+        .await;
+    let (refused, _) = call(&mut client, &session, "fetch", json!({ "url": elsewhere })).await;
+    assert_eq!(
+        refused.details["error"],
+        "the user doesn't allow agents to fetch from localhost"
+    );
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn asks_for_several_hosts_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = start(dir.path());
+    let mut client = Client::connect(&server.socket).await;
+    client
+        .grant(
+            Scope::Global,
+            Resource::Domain {
+                host: "rust-lang.org".into(),
+                subdomains: true,
+            },
+            Effect::Allow,
+        )
+        .await;
+    client
+        .grant(Scope::Global, Resource::host("evil.example"), Effect::Deny)
+        .await;
+    let session = client.create_session(1, "planning").await;
+
+    let arguments = json!({
+        "hosts": ["doc.rust-lang.org", "https://docs.rs/serde", "crates.io", "evil.example"],
+        "reason": "to read the docs of the crates the task uses",
+    });
+    let before = post_call(&mut client, &session, "request_access", arguments).await;
+    let asked = wait_asked(&mut client, &session).await;
+    let mut hosts: Vec<_> = asked.iter().map(|r| r.host().unwrap().to_owned()).collect();
+    hosts.sort();
+    assert_eq!(
+        hosts,
+        ["crates.io", "docs.rs"],
+        "only what nothing decides is asked"
+    );
+    let docs = asked.iter().find(|r| r.host() == Some("docs.rs")).unwrap();
+    let crates = asked
+        .iter()
+        .find(|r| r.host() == Some("crates.io"))
+        .unwrap();
+    assert_eq!(
+        asked[0].reason.as_deref(),
+        Some("to read the docs of the crates the task uses")
+    );
+    answer(
+        &mut client,
+        docs,
+        Choice::New(Resource::host("docs.rs")),
+        Effect::Allow,
+        Reach::Session,
+    )
+    .await;
+    answer(
+        &mut client,
+        crates,
+        Choice::New(Resource::host("crates.io")),
+        Effect::Deny,
+        Reach::Session,
+    )
+    .await;
+    let (result, handed) = finish_call(&mut client, &session, before).await;
+    assert!(!result.failed, "{result:?}");
+    assert_eq!(
+        handed.split("\n\n").next().unwrap(),
+        "- doc.rust-lang.org: you may fetch from it\n\
+         - docs.rs: you may fetch from it\n\
+         - crates.io: refused, as the user declined to let you fetch from crates.io\n\
+         - evil.example: refused, as the user doesn't allow agents to fetch from evil.example"
+    );
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn stopping_a_call_waiting_on_the_user_withdraws_its_request() {
+    let site = Site::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let server = start(dir.path());
+    let mut client = Client::connect(&server.socket).await;
+    let session = client.create_session(1, "stopped").await;
+
+    post_call(
+        &mut client,
+        &session,
+        "fetch",
+        json!({ "url": site.url("/page") }),
+    )
+    .await;
+    wait_asked(&mut client, &session).await;
+    client.stop(&session, "stop").await;
+    client
+        .wait_grants(|g| g.requests.is_empty().then_some(()))
+        .await;
+    client
+        .wait_for(|r| {
+            let index =
+                fools_bar_protocol::schema::Index::read(r.doc(&fools_bar_protocol::DocId::Index)?)
+                    .ok()?;
+            (index.get(&session)?.status == SessionStatus::Idle).then_some(())
+        })
+        .await;
+    assert_eq!(site.hits(), 0);
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn refuses_private_addresses_whatever_the_grants_say() {
+    let site = Site::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let echo = Echo {
+        delay: Duration::ZERO,
+        word_delay: Duration::ZERO,
+        continues: true,
+        reasons: false,
+    };
+    let server = TestServer::with_fetch(
+        dir.path(),
+        Providers::single(echo, "test"),
+        Some(agents(dir.path())),
+        FetchConfig::default(),
+    );
+    let mut client = Client::connect(&server.socket).await;
+    client
+        .grant(Scope::Global, Resource::PublicInternet, Effect::Allow)
+        .await;
+    allow_site(&mut client).await;
+    let session = client.create_session(1, "private").await;
+
+    let (literal, _) = call(
+        &mut client,
+        &session,
+        "fetch",
+        json!({ "url": site.url("/page") }),
+    )
+    .await;
+    assert_eq!(
+        literal.details["error"],
+        "127.0.0.1 is a private address, which fetches can't reach"
+    );
+    let named = site.url("/page").replace("127.0.0.1", "localhost");
+    let (named, _) = call(&mut client, &session, "fetch", json!({ "url": named })).await;
+    let error = named.details["error"].as_str().unwrap();
+    assert!(
+        error.contains("localhost resolves to") && error.contains("a private address"),
+        "{error}"
+    );
+    assert_eq!(site.hits(), 0);
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn deleting_a_session_removes_its_grants() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = start(dir.path());
+    let mut client = Client::connect(&server.socket).await;
+    let kept = client.create_session(1, "kept").await;
+    let deleted = client.create_session(2, "deleted").await;
+    for session in [&kept, &deleted] {
+        client
+            .grant(
+                Scope::Session(session.clone()),
+                Resource::host("docs.rs"),
+                Effect::Allow,
+            )
+            .await;
+    }
+    // The server has to have the grants to remove them.
+    client
+        .wait_for(|r| r.synced(&fools_bar_protocol::DocId::Grants).then_some(()))
+        .await;
+    client
+        .replica
+        .change(&fools_bar_protocol::DocId::Index, |tx| {
+            fools_bar_protocol::schema::delete_session(tx, &deleted, 1)
+        });
+    client.flush().await;
+    let left = client
+        .wait_grants(|g| (g.grants.len() == 1).then(|| g.grants[0].scope.clone()))
+        .await;
+    assert_eq!(left, Scope::Session(kept));
     server.stop().await;
 }

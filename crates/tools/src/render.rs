@@ -6,7 +6,7 @@ use serde_json::Value as Json;
 
 use crate::details::{
     Commit, CreateSession, Download, Export, Failure, Fetch, Import, ListSessions, ReadMessage,
-    ReadSession, SendMessage, Shell, size, strip_escapes,
+    ReadSession, RequestAccess, SendMessage, Shell, size, strip_escapes,
 };
 use crate::styled::{Line, Span, Style, bold, link, page, span};
 
@@ -59,6 +59,7 @@ fn renderer(tool: &str) -> Option<&'static dyn Renderer> {
         "import" => Some(&ImportRenderer),
         "list_sessions" => Some(&ListSessionsRenderer),
         "read_session" => Some(&ReadSessionRenderer),
+        "request_access" => Some(&RequestAccessRenderer),
         "send_message" => Some(&SendMessageRenderer),
         "shell" => Some(&ShellRenderer),
         _ => None,
@@ -628,6 +629,64 @@ impl Renderer for DownloadRenderer {
     }
 }
 
+struct RequestAccessRenderer;
+
+impl Renderer for RequestAccessRenderer {
+    /// The hosts asked for, then why, unfolded.
+    fn call(&self, arguments: Option<&Json>, expanded: bool) -> Vec<Line> {
+        let mut line = vec![bold(Style::Title, "request access")];
+        let Some(arguments) = arguments else {
+            return vec![line];
+        };
+        let hosts: Vec<&str> = arguments
+            .get("hosts")
+            .and_then(Json::as_array)
+            .map(|hosts| hosts.iter().filter_map(Json::as_str).collect())
+            .unwrap_or_default();
+        if !hosts.is_empty() {
+            line.push(span(Style::Muted, " to fetch from "));
+            line.push(span(Style::Accent, cut(&hosts.join(", "))));
+        }
+        let mut lines = vec![line];
+        if expanded && let Some(reason) = arguments.get("reason").and_then(Json::as_str) {
+            lines.push(vec![span(Style::Plain, strip_escapes(reason))]);
+        }
+        lines
+    }
+
+    fn result(&self, details: &Json, state: State, expanded: bool) -> Option<Vec<Line>> {
+        if state == State::Running && details.is_null() {
+            return Some(vec![vec![span(
+                Style::Warning,
+                "⋮ waiting for your answer…",
+            )]]);
+        }
+        let details: RequestAccess = serde_json::from_value(details.clone()).ok()?;
+        let allowed = details.hosts.iter().filter(|h| h.allowed).count();
+        let refused = details.hosts.len() - allowed;
+        let mut summary = vec![span(Style::Success, format!("{allowed} allowed"))];
+        if refused > 0 {
+            summary.push(span(Style::Muted, " · "));
+            summary.push(span(Style::Error, format!("{refused} refused")));
+        }
+        let mut lines = vec![summary];
+        if expanded {
+            for host in &details.hosts {
+                let (style, mark) = if host.allowed {
+                    (Style::Success, "✓ ")
+                } else {
+                    (Style::Error, "✗ ")
+                };
+                lines.push(vec![
+                    span(style, mark),
+                    span(Style::Plain, host.host.clone()),
+                ]);
+            }
+        }
+        Some(lines)
+    }
+}
+
 /// How many commits there are, as a summary says it.
 fn commit_count(commits: &[Commit]) -> String {
     match commits.len() {
@@ -1106,6 +1165,41 @@ mod tests {
         assert_eq!(
             text(&render(&call, None, State::Running, false)),
             ["download https://example.com/a.tar.gz to a.tar.gz"]
+        );
+    }
+
+    #[test]
+    fn renders_requests_for_access() {
+        let result = ToolResult {
+            call: "c1".to_owned(),
+            tool: "request_access".to_owned(),
+            details: json!({ "reason": "docs", "hosts": [{ "host": "docs.rs", "allowed": true }, { "host": "crates.io", "refused": "no" }] }),
+            failed: false,
+        };
+        let call = call(
+            "request_access",
+            r#"{"hosts": ["docs.rs", "crates.io"], "reason": "to read the docs"}"#,
+        );
+        assert_eq!(
+            text(&render(&call, Some(&result), State::Complete, true)),
+            [
+                "request access to fetch from docs.rs, crates.io",
+                "to read the docs",
+                "1 allowed · 1 refused",
+                "✓ docs.rs",
+                "✗ crates.io",
+            ]
+        );
+        let running = ToolResult {
+            details: Json::Null,
+            ..result
+        };
+        assert_eq!(
+            text(&render(&call, Some(&running), State::Running, false)),
+            [
+                "request access to fetch from docs.rs, crates.io",
+                "⋮ waiting for your answer…",
+            ]
         );
     }
 

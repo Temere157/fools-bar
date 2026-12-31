@@ -12,10 +12,14 @@
 //! Archived sessions are left out of the list until `a` shows them, dim, after the rest; a session deleted, here or elsewhere, is left for the list as soon as the client hears of it.
 //! A draft starting with `/` is a command, with the commands it could be, or the arguments of the one it is, listed above the input as it's typed.
 //!
+//! Fetches and other actions agents wait on the user for are listed under the session's messages, with the ways of answering numbered for `/allow` and `/deny`; `r` lists every request waiting, from every session, and `g` the grants held beyond single sessions, while `/grants` in a session lists its own and those it inherits.
+//!
 //! Ctrl+C stops the session on screen while it's running, as `/stop` does.
 //! Otherwise it quits, but only if pressed twice within [`QUIT_WINDOW`], so a press meant to stop a session that has just gone idle doesn't also quit; the first press says so in the status line.
 //!
 //! [`App`] holds what's on screen and the client's copies of the documents, and does no I/O, so tests drive it with keys and render it to text; [`run`] connects it to the terminal and the server.
+
+mod grants;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -25,6 +29,7 @@ use tokio::time::Instant;
 use crossterm::event::{Event, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use fools_bar_protocol::commands::{self, Action, Draft, Help};
 use fools_bar_protocol::connection::{self, Connection};
+use fools_bar_protocol::grants::Reach;
 use fools_bar_protocol::replica::ReceiveError;
 use fools_bar_protocol::schema::{
     self, Author, Catalogue, DEFAULT_AGENT, Index, IndexEntry, Instance, MessageStatus, Names,
@@ -55,6 +60,7 @@ fn status_marker(status: SessionStatus, unseen: bool) -> Span<'static> {
         SessionStatus::Streaming => Span::raw(dot)
             .fg(Color::Green)
             .add_modifier(Modifier::SLOW_BLINK),
+        SessionStatus::Waiting => Span::raw(dot).fg(Color::Magenta),
     }
 }
 
@@ -110,6 +116,21 @@ enum Screen {
     Session {
         id: SessionId,
     },
+    /// Every request waiting on the user, those asking for the same thing together, with the group and the way of answering it picked, and how far the answer holds.
+    Requests {
+        selected: usize,
+        choice: usize,
+        reach: Reach,
+    },
+    /// The grants held in every session, or every session of an agent.
+    Grants {
+        selected: usize,
+    },
+    /// What the user granted a session, then the wider grants holding in it.
+    SessionGrants {
+        id: SessionId,
+        selected: usize,
+    },
 }
 
 pub struct App {
@@ -146,6 +167,7 @@ impl App {
         let mut replica = Replica::new();
         replica.open(DocId::Index);
         replica.open(DocId::Agents);
+        replica.open(DocId::Grants);
         Self {
             replica,
             screen: Screen::Sessions { selected: 0 },
@@ -191,6 +213,7 @@ impl App {
         if let Received::OtherServer { .. } = self.replica.receive(message)? {
             self.replica.open(DocId::Index);
             self.replica.open(DocId::Agents);
+            self.replica.open(DocId::Grants);
             self.input.clear();
             self.screen = Screen::Sessions { selected: 0 };
         }
@@ -318,6 +341,14 @@ impl App {
                             .unwrap_or(0);
                         self.screen = Screen::Sessions { selected };
                     }
+                    KeyCode::Char('r') => {
+                        self.screen = Screen::Requests {
+                            selected: 0,
+                            choice: 0,
+                            reach: Reach::Session,
+                        };
+                    }
+                    KeyCode::Char('g') => self.screen = Screen::Grants { selected: 0 },
                     KeyCode::Char('n') => {
                         self.input.clear();
                         let agent = catalogue
@@ -421,6 +452,9 @@ impl App {
                     }
                 }
             }
+            Screen::Requests { .. } | Screen::Grants { .. } | Screen::SessionGrants { .. } => {
+                self.grants_key(key);
+            }
         }
     }
 
@@ -508,6 +542,13 @@ impl App {
             Draft::Command(invocation) if matches!(invocation.command.action, Action::Quit) => {
                 self.quit = true;
             }
+            Draft::Command(invocation) if invocation.shows_grants() => {
+                self.clear_input();
+                self.screen = Screen::SessionGrants {
+                    id: id.clone(),
+                    selected: 0,
+                };
+            }
             Draft::Command(invocation) => {
                 if let Some(confirm) = invocation.confirm()
                     && self.armed.as_deref() != Some(self.input.as_str())
@@ -522,7 +563,10 @@ impl App {
                     client: CLIENT,
                     user_agent: None,
                 };
-                if invocation.edits_index() {
+                if invocation.edits_grants() {
+                    self.replica
+                        .change(&DocId::Grants, |tx| invocation.run_on_grants(tx, id, &cx));
+                } else if invocation.edits_index() {
                     self.replica
                         .change(&DocId::Index, |tx| invocation.run_on_index(tx, id, &cx));
                 } else {
@@ -551,7 +595,10 @@ impl App {
 
     pub fn draw(&self, frame: &mut Frame) {
         let input_title = match &self.screen {
-            Screen::Sessions { .. } => None,
+            Screen::Sessions { .. }
+            | Screen::Requests { .. }
+            | Screen::Grants { .. }
+            | Screen::SessionGrants { .. } => None,
             Screen::NewSession { .. } => Some("title"),
             Screen::Session { .. } => Some("message"),
         };
@@ -577,10 +624,21 @@ impl App {
             Screen::Sessions { .. }
                 if !self.index().sessions.iter().any(|e| e.archived.is_some()) =>
             {
-                "enter open · n new · q quit"
+                "enter open · n new · r requests · g grants · q quit"
             }
-            Screen::Sessions { .. } if self.show_archived => "enter open · n new · a hide archived",
-            Screen::Sessions { .. } => "enter open · n new · a show archived",
+            Screen::Sessions { .. } if self.show_archived => {
+                "enter open · n new · r requests · g grants · a hide archived"
+            }
+            Screen::Sessions { .. } => {
+                "enter open · n new · r requests · g grants · a show archived"
+            }
+            Screen::Requests { .. } => {
+                "↑↓ request · ←→ choice · w where · y allow · n deny · enter open · esc back"
+            }
+            Screen::Grants { .. } => "↑↓ grant · x remove · esc back",
+            Screen::SessionGrants { .. } => {
+                "↑↓ grant · y allow · n deny · a ask · x remove · esc back"
+            }
             Screen::NewSession { .. } => "enter create · ↑↓ agent · esc cancel",
             Screen::Session { .. } => match self.help() {
                 _ if self.error.is_some() => "esc hide",
@@ -711,6 +769,7 @@ impl App {
                     );
                     let before = lines.len();
                     lines.extend(messages);
+                    lines.extend(self.waiting_lines(id));
                     // The copy shown may be one from before it was last left, so it says when there may be more to come.
                     if self.connected && !self.replica.synced(&doc) {
                         lines.push(Line::from("loading the latest messages…").dim().italic());
@@ -735,6 +794,9 @@ impl App {
                 }
                 let paragraph = paragraph.scroll((scroll, 0));
                 frame.render_widget(paragraph, main);
+            }
+            Screen::Requests { .. } | Screen::Grants { .. } | Screen::SessionGrants { .. } => {
+                self.draw_grants(frame, main);
             }
         }
     }

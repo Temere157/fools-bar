@@ -9,6 +9,7 @@ Each is a living document, kept up to date as the project changes rather than tr
 - `commands.md`: how the user drives a session by typing commands and how clients explain them while they are typed.
 - `fetching.md`: how agents read pages from the web into their context and download files into their sandboxes, through a cache every session shares.
 - `goals.md`: what the project is for, its scope, and the questions still open.
+- `grants.md`: how the user decides what agents may do beyond their sandboxes, such as which hosts they may fetch from, without being asked about every call.
 - `messaging.md`: how agents in different sessions read each other's conversations, send each other messages, and start new sessions.
 - `participants.md`: who writes a session's messages and how each writer reaches the model.
 - `repositories.md`: how repositories are added to a session and cloned into its sandbox, how agents' commits are exported, and how a repository's devshell is activated.

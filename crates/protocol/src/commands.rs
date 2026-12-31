@@ -10,6 +10,7 @@
 
 use automerge::transaction::Transaction;
 
+use crate::grants::{self, Effect, Grants, Reach};
 use crate::{SessionId, schema};
 
 /// A command the user can type, as `/` followed by its name and arguments.
@@ -30,6 +31,10 @@ pub enum Action {
     Edit(fn(&mut Transaction<'_>, &[&str], &Context<'_>)),
     /// An edit to the index, given the session it's typed in and the command's arguments.
     IndexEdit(fn(&mut Transaction<'_>, &SessionId, &[&str], &Context<'_>)),
+    /// An edit to the grants, given the session it's typed in and the command's arguments.
+    GrantsEdit(fn(&mut Transaction<'_>, &SessionId, &[&str], &Context<'_>)),
+    /// Shows what the user has granted the session, which each client does in its own way.
+    ShowGrants,
     /// Quits the client, which only the terminal client can do; a browser won't let a page close its own tab.
     Quit,
 }
@@ -69,6 +74,8 @@ pub enum Kind {
     Word,
     /// The rest of the line, for an argument that is prose; only ever the last argument.
     Rest,
+    /// A single word that's a number from 1 up.
+    Number,
 }
 
 /// Every command, in the order they're listed.
@@ -164,6 +171,27 @@ pub const COMMANDS: &[Command] = &[
         }),
     },
     Command {
+        name: "allow",
+        arguments: &[CHOICE, REACH],
+        summary: "allow what the session's first request asks, as the choice numbered",
+        action: Action::GrantsEdit(|tx, id, args, cx| answer(tx, id, args, Effect::Allow, cx)),
+        confirm: None,
+    },
+    Command {
+        name: "deny",
+        arguments: &[CHOICE, REACH],
+        summary: "deny what the session's first request asks, as the choice numbered",
+        action: Action::GrantsEdit(|tx, id, args, cx| answer(tx, id, args, Effect::Deny, cx)),
+        confirm: None,
+    },
+    Command {
+        name: "grants",
+        arguments: &[],
+        summary: "show what's allowed and denied in this session",
+        action: Action::ShowGrants,
+        confirm: None,
+    },
+    Command {
         name: "quit",
         arguments: &[],
         summary: "quit the client",
@@ -180,6 +208,53 @@ const TREE: Argument = Argument {
     description: "tree to do the same to every session it created, and those they created",
     choices: &["tree"],
 };
+
+/// The choice of `/allow` and `/deny`.
+const CHOICE: Argument = Argument {
+    name: "choice",
+    optional: false,
+    kind: Kind::Number,
+    description: "the number of the choice, as the request lists them; widening a rule keeps whether it allows or denies",
+    choices: &[],
+};
+
+/// How far an answer of `/allow` and `/deny` holds.
+const REACH: Argument = Argument {
+    name: "where",
+    optional: true,
+    kind: Kind::Word,
+    description: "how far the answer holds: once, session (the default), agent for every agent like this one, or everywhere",
+    choices: &["once", "session", "agent", "everywhere"],
+};
+
+/// Answers the session's first request waiting on the user with the choice numbered in `args`, held as far as the reach after it says.
+fn answer(
+    tx: &mut Transaction<'_>,
+    id: &SessionId,
+    args: &[&str],
+    effect: Effect,
+    cx: &Context<'_>,
+) {
+    let Ok(read) = Grants::read(tx) else {
+        return;
+    };
+    let Some(request) = read.waiting_in(id).first().map(|r| (*r).clone()) else {
+        return;
+    };
+    let choices = read.choices(&request);
+    let Some(choice) = args[0]
+        .parse::<usize>()
+        .ok()
+        .and_then(|n| choices.get(n.checked_sub(1)?))
+    else {
+        return;
+    };
+    let reach = args
+        .get(1)
+        .and_then(|r| Reach::from_word(r))
+        .unwrap_or(Reach::Session);
+    grants::answer_all(tx, &[request], choice, effect, reach, cx.now);
+}
 
 /// The session `id`, followed by every session it created if the command was given `tree`.
 fn with_tree(tx: &Transaction<'_>, id: &SessionId, args: &[&str]) -> Vec<SessionId> {
@@ -215,7 +290,10 @@ impl Command {
     /// Whether `client` can run the command.
     pub fn offered_by(&self, client: Client) -> bool {
         match self.action {
-            Action::Edit(_) | Action::IndexEdit(..) => true,
+            Action::Edit(_)
+            | Action::IndexEdit(..)
+            | Action::GrantsEdit(_)
+            | Action::ShowGrants => true,
             Action::Quit => client == Client::Terminal,
         }
     }
@@ -298,6 +376,23 @@ impl Invocation<'_> {
         }
     }
 
+    /// Makes the command's edit to the grants, for the session `id` it was typed in, if it edits them.
+    pub fn run_on_grants(&self, tx: &mut Transaction<'_>, id: &SessionId, cx: &Context<'_>) {
+        if let Action::GrantsEdit(edit) = self.command.action {
+            edit(tx, id, &self.arguments, cx);
+        }
+    }
+
+    /// Whether the command edits the grants.
+    pub fn edits_grants(&self) -> bool {
+        matches!(self.command.action, Action::GrantsEdit(_))
+    }
+
+    /// Whether the command shows the session's grants.
+    pub fn shows_grants(&self) -> bool {
+        matches!(self.command.action, Action::ShowGrants)
+    }
+
     /// Whether the command edits the session's document, rather than the index or being an action of the client's own.
     pub fn edits(&self) -> bool {
         matches!(self.command.action, Action::Edit(_))
@@ -346,6 +441,12 @@ pub fn parse(text: &str, client: Client) -> Draft<'_> {
         return Draft::Invalid(too_many(command));
     }
     for (argument, typed) in command.arguments.iter().zip(&arguments) {
+        if argument.kind == Kind::Number && typed.parse::<usize>().map_or(true, |n| n == 0) {
+            return Draft::Invalid(format!(
+                "{} has to be a number from 1, not {typed}",
+                argument.placeholder()
+            ));
+        }
         if !argument.choices.is_empty() && !argument.choices.contains(typed) {
             return Draft::Invalid(format!(
                 "{} can only be {}, not {typed}",
@@ -580,6 +681,22 @@ mod tests {
             parse("/archive all"),
             Draft::Invalid("[tree] can only be tree, not all".to_owned())
         );
+    }
+
+    #[test]
+    fn answering_takes_a_number_and_how_far_it_holds() {
+        let allow = Command::named("allow", Client::Web).unwrap();
+        assert_eq!(allow.usage(), "/allow <choice> [where]");
+        assert!(matches!(parse("/allow 2 everywhere"), Draft::Command(i) if i.edits_grants()));
+        assert_eq!(
+            parse("/allow two"),
+            Draft::Invalid("<choice> has to be a number from 1, not two".to_owned())
+        );
+        assert_eq!(
+            parse("/deny 0"),
+            Draft::Invalid("<choice> has to be a number from 1, not 0".to_owned())
+        );
+        assert!(matches!(parse("/grants"), Draft::Command(i) if i.shows_grants()));
     }
 
     #[test]

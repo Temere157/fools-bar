@@ -13,10 +13,12 @@ It makes the same edit a button or form could make.
 `/repository` works this way, adding the repository to the session's list so the next command clones it in.
 `/stop` works the same way, appending the same [stop](sessions.md#stopping) that the web UI's stop button does.
 `/continue` does too, appending the user asking the session to [continue](sessions.md#continuing).
+`/allow` and `/deny` answer the first request the session is [waiting](grants.md#asking) on, by the number of one of the choices shown with it and how far the answer reaches, editing the grants document rather than the session's.
 
 A few commands instead act on the client itself, such as `/quit`, which edits nothing.
 Only clients that can perform what such a command asks for offer it; the others neither list nor accept it.
 For example, the web UI has no `/quit`, because a browser will not let it close its own tab.
+`/grants` opens the screen of the session's grants in either client.
 Each command is still defined once with the rest, so its name and help are the same wherever it is offered.
 
 Each command is defined once in the [commands](../../crates/protocol/src/commands.rs) module that both clients build, just as [renderers](tools.md#renderers) are defined in the crate they share.

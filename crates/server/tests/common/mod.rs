@@ -8,11 +8,14 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use fools_bar_protocol::connection::Connection;
+use fools_bar_protocol::grants::{self, Effect, FETCH, Grants, Resource, Scope};
 use fools_bar_protocol::schema::{
     self, Author, Catalogue, Index, Instance, MessageStatus, Role, Session,
 };
 use fools_bar_protocol::{DocId, Replica, SessionId};
-use fools_bar_server::{Clock, Config, Echo, Listener, Provider, Providers, SandboxConfig};
+use fools_bar_server::{
+    Clock, Config, Echo, FetchConfig, Listener, Provider, Providers, SandboxConfig,
+};
 use tokio::net::UnixListener;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
@@ -62,13 +65,30 @@ impl TestServer {
         agents: Option<PathBuf>,
         sandbox: Option<SandboxConfig>,
     ) -> Self {
-        Self::launch(dir, providers, agents, sandbox, None)
+        Self::launch(dir, providers, agents, sandbox, None, local_fetches())
+    }
+
+    /// Starts a server as [`TestServer::with_sandbox`] does, fetching as `fetch` says rather than letting fetches reach the tests' local servers.
+    pub fn with_fetch(
+        dir: &Path,
+        providers: Providers,
+        agents: Option<PathBuf>,
+        fetch: FetchConfig,
+    ) -> Self {
+        Self::launch(
+            dir,
+            providers,
+            agents,
+            SandboxConfig::from_env(),
+            None,
+            fetch,
+        )
     }
 
     /// Starts a server as [`TestServer::start`] does with the echo provider, serving the web UI's files from `web_root`.
     pub fn with_web_root(dir: &Path, web_root: PathBuf) -> Self {
         let providers = Providers::single(echo(true), "test");
-        Self::launch(dir, providers, None, None, Some(web_root))
+        Self::launch(dir, providers, None, None, Some(web_root), local_fetches())
     }
 
     fn launch(
@@ -77,6 +97,7 @@ impl TestServer {
         agents: Option<PathBuf>,
         sandbox: Option<SandboxConfig>,
         web_root: Option<PathBuf>,
+        fetch: FetchConfig,
     ) -> Self {
         let socket = dir.join("server.sock");
         let _ = std::fs::remove_file(&socket);
@@ -88,7 +109,7 @@ impl TestServer {
             providers,
             agents_dir: agents,
             sandbox,
-            fetch: Default::default(),
+            fetch,
             clock: Box::new(FixedClock),
         };
         let task = tokio::spawn(fools_bar_server::run(
@@ -107,6 +128,14 @@ impl TestServer {
     pub async fn stop(self) {
         self.shutdown.cancel();
         self.task.await.unwrap().unwrap();
+    }
+}
+
+/// Fetching as configured by default, but reaching the loopback addresses the tests' websites listen on.
+pub fn local_fetches() -> FetchConfig {
+    FetchConfig {
+        private_addresses: true,
+        ..FetchConfig::default()
     }
 }
 
@@ -248,6 +277,35 @@ impl Client {
         self.replica.change(&DocId::Session(id.clone()), |tx| {
             schema::add_repository_at(tx, url, branch)
         });
+        self.flush().await;
+    }
+
+    /// Opens the grants, waiting until they satisfy `f`.
+    pub async fn wait_grants<T>(&mut self, mut f: impl FnMut(&Grants) -> Option<T>) -> T {
+        if !self.replica.is_open(&DocId::Grants) {
+            self.replica.open(DocId::Grants);
+            self.flush().await;
+        }
+        self.wait_for(|r| f(&Grants::read(r.doc(&DocId::Grants)?).ok()?))
+            .await
+    }
+
+    /// Writes a grant to fetch from `resource`, as a client does when the user makes one.
+    pub async fn grant(&mut self, scope: Scope, resource: Resource, effect: Effect) {
+        self.wait_grants(|_| Some(())).await;
+        self.replica.change(&DocId::Grants, |tx| {
+            grants::put_grant(tx, &scope, &resource, FETCH, effect, FixedClock.now_ms())
+        });
+        self.flush().await;
+    }
+
+    /// Edits the grants, as a client does when the user answers a request or changes a grant.
+    pub async fn change_grants(
+        &mut self,
+        f: impl FnOnce(&mut automerge::transaction::Transaction<'_>),
+    ) {
+        self.wait_grants(|_| Some(())).await;
+        self.replica.change(&DocId::Grants, f);
         self.flush().await;
     }
 

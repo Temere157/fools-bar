@@ -10,13 +10,19 @@ use fools_bar_tools::State;
 use fools_bar_tools::styled::Line;
 use leptos::prelude::*;
 
+use crate::grants::{
+    GrantsSummary, GrantsView, RequestsView, SessionGrantsView, WaitingRequests, ask_again,
+    template_of, waiting_count,
+};
 use crate::markdown;
-use crate::route::{self, Route};
+use crate::route::{self, Page, Route};
 use crate::{Client, Reconnect};
 
 #[component]
 pub fn App() -> impl IntoView {
     let route = Route::track();
+    let page = route.page();
+    #[cfg(target_arch = "wasm32")]
     let selected = route.selected();
     // A different server has none of the sessions this one had, so the picked one is gone.
     let client = expect_context::<Client>();
@@ -38,14 +44,27 @@ pub fn App() -> impl IntoView {
     });
     view! {
         // On a narrow screen only one of the sessions and the session shows, so which depends on whether one is picked.
-        <div class="app" class:picked=move || selected.with(Option::is_some)>
+        <div class="app" class:picked=move || page.with(|p| *p != Page::Sessions)>
             <aside>
                 <Sessions route/>
             </aside>
             <main>
-                {move || match selected.get() {
-                    Some(id) => view! { <SessionView id on_back=Callback::new(move |()| route.back()) on_open=Callback::new(move |id| route.open(id))/> }.into_any(),
-                    None => view! { <p class="placeholder">"Pick a session or start one."</p> }.into_any(),
+                {move || {
+                    let back = Callback::new(move |()| route.back());
+                    let open = Callback::new(move |id| route.open(id));
+                    match page.get() {
+                        Page::Session(id) => {
+                            let grants = Callback::new({
+                                let id = id.clone();
+                                move |()| route.go(Page::SessionGrants(id.clone()))
+                            });
+                            view! { <SessionView id on_back=back on_open=open on_grants=grants/> }.into_any()
+                        }
+                        Page::SessionGrants(id) => view! { <SessionGrantsView id on_back=back on_session=open/> }.into_any(),
+                        Page::Requests => view! { <RequestsView on_back=back on_open=open/> }.into_any(),
+                        Page::Grants => view! { <GrantsView on_back=back/> }.into_any(),
+                        Page::Sessions => view! { <p class="placeholder">"Pick a session or start one."</p> }.into_any(),
+                    }
                 }}
             </main>
             <ConnectionStatus/>
@@ -165,8 +184,88 @@ fn Sessions(route: Route) -> impl IntoView {
                 </select>
                 <button type="submit">"Start"</button>
             </form>
+            <GlobalMenu route/>
         </nav>
     }
+}
+
+/// The menu below the fields to start a session, of the pages that aren't any one session's: the requests waiting on the user, and the grants held beyond single sessions.
+///
+/// How many requests are waiting shows on the button too, so it's seen without opening the menu.
+#[component]
+fn GlobalMenu(route: Route) -> impl IntoView {
+    let client = expect_context::<Client>();
+    let open = RwSignal::new(false);
+    let page = route.page();
+    let waiting = Memo::new(move |_| waiting_count(&client.grants()));
+    let count = move || {
+        (waiting.get() > 0).then(|| view! { " " <span class="count">{waiting.get()}</span> })
+    };
+    let focusout = move |ev: leptos::ev::FocusEvent| {
+        if !focus_stays_inside(&ev) {
+            open.set(false);
+        }
+    };
+    let link = move |target: Page, label: &'static str| {
+        let href = target.href();
+        let current = {
+            let target = target.clone();
+            move || page.with(|p| *p == target)
+        };
+        view! {
+            <a
+                href=href
+                role="menuitem"
+                class:selected=current
+                on:click=move |ev: leptos::ev::MouseEvent| {
+                    if route::plain_click(&ev) {
+                        ev.prevent_default();
+                        open.set(false);
+                        route.go(target.clone());
+                    }
+                }
+            >
+                {label}
+                {(label == "Requests").then_some(count)}
+            </a>
+        }
+    };
+    view! {
+        <div
+            class="global-menu"
+            on:focusout=focusout
+            on:keydown=move |ev: leptos::ev::KeyboardEvent| if ev.key() == "Escape" { open.set(false) }
+        >
+            <button
+                type="button"
+                class="more"
+                aria-haspopup="menu"
+                aria-expanded=move || if open.get() { "true" } else { "false" }
+                on:click=move |_| open.update(|o| *o = !*o)
+            >
+                "Requests and grants"
+                {count}
+            </button>
+            <Show when=move || open.get()>
+                <div class="menu" role="menu">
+                    {link(Page::Requests, "Requests")}
+                    {link(Page::Grants, "Grants")}
+                </div>
+            </Show>
+        </div>
+    }
+}
+
+/// Whether focus leaving a menu, as `ev` reports, is moving to somewhere else inside it.
+fn focus_stays_inside(ev: &leptos::ev::FocusEvent) -> bool {
+    use leptos::wasm_bindgen::JsCast;
+    ev.related_target()
+        .and_then(|t| t.dyn_into::<leptos::web_sys::Node>().ok())
+        .zip(
+            ev.current_target()
+                .and_then(|t| t.dyn_into::<leptos::web_sys::Node>().ok()),
+        )
+        .is_some_and(|(to, menu)| menu.contains(Some(&to)))
 }
 
 /// A session's line in the list, `depth` sessions down from the one at the top level it was created from.
@@ -222,7 +321,7 @@ fn SessionRow(id: SessionId, depth: usize, index: Memo<Index>, route: Route) -> 
                     .into_any(),
                 }
             }
-            <SessionMenu id index open=menu_open renaming/>
+            <SessionMenu id=id.clone() index open=menu_open renaming/>
         </li>
     }
 }
@@ -300,16 +399,7 @@ pub fn SessionMenu(
         }
     };
     let focusout = move |ev: leptos::ev::FocusEvent| {
-        use leptos::wasm_bindgen::JsCast;
-        let inside = ev
-            .related_target()
-            .and_then(|t| t.dyn_into::<leptos::web_sys::Node>().ok())
-            .zip(
-                ev.current_target()
-                    .and_then(|t| t.dyn_into::<leptos::web_sys::Node>().ok()),
-            )
-            .is_some_and(|(to, menu)| menu.contains(Some(&to)));
-        if !inside {
+        if !focus_stays_inside(&ev) {
             close();
         }
     };
@@ -437,6 +527,7 @@ fn status_marker(status: SessionStatus, unseen: bool) -> impl IntoView {
         SessionStatus::Queued => Some("Waiting for a model"),
         SessionStatus::Running => Some("Running"),
         SessionStatus::Streaming => Some("Writing a reply"),
+        SessionStatus::Waiting => Some("Waiting for you"),
     };
     let label = match (doing, unseen) {
         (None, false) => None,
@@ -499,6 +590,9 @@ pub fn SessionView(
     id: SessionId,
     #[prop(optional, into)] on_back: Option<Callback<()>>,
     #[prop(optional, into)] on_open: Option<Callback<SessionId>>,
+    /// Shows what the user has granted the session, as `/grants` asks.
+    #[prop(optional, into)]
+    on_grants: Option<Callback<()>>,
 ) -> impl IntoView {
     let client = expect_context::<Client>();
     client.open(&id);
@@ -511,6 +605,7 @@ pub fn SessionView(
         let id = id.clone();
         move |_| client.session(&id)
     });
+    let id_for_grants = id.clone();
     let title = Memo::new({
         let id = id.clone();
         move |_| {
@@ -611,6 +706,8 @@ pub fn SessionView(
     });
 
     let id_for_links = id.clone();
+    let id_for_requests = id.clone();
+    let id_for_rows = StoredValue::new(id.clone());
     let id_for_session_links = id.clone();
     // Whether the session's details show beside it: as the user last left them where there's room, and otherwise only once asked for, over the session.
     let details_shown = RwSignal::new(details::initially_shown());
@@ -705,7 +802,13 @@ pub fn SessionView(
                     return;
                 }
                 armed.set(None);
-                client.run(&id, &invocation);
+                if invocation.shows_grants() {
+                    if let Some(grants) = on_grants {
+                        grants.run(());
+                    }
+                } else {
+                    client.run(&id, &invocation);
+                }
             }
             Draft::Invalid(why) => {
                 // Completing replaces the whole draft, so only a draft that is just a name is completed.
@@ -847,6 +950,14 @@ pub fn SessionView(
                         }
                     })
                 }}
+                // Its type is erased, as the details' whole type grows too deep to check otherwise.
+                {view! {
+                    <GrantsSummary
+                        id=id_for_grants
+                        template=Signal::derive(move || session.with(|s| s.as_ref().map(template_of)))
+                        on_grants=Callback::new(move |()| if let Some(grants) = on_grants { grants.run(()) })
+                    />
+                }.into_any()}
             </aside>
             <Show
                 when=move || session.with(Option::is_some) && !deleted.get()
@@ -870,12 +981,13 @@ pub fn SessionView(
                     <For
                         each=move || message_ids.get()
                         key=String::clone
-                        children=move |message_id| view! { <MessageRow session names unsent first_new message_id on_open/> }
+                        children=move |message_id| view! { <MessageRow session session_id=id_for_rows.get_value() names unsent first_new message_id on_open/> }
                     />
                     // The copy shown may be one stored when the session was last left, so it says when there may be more to come.
                     {move || loading_latest.get().then(|| view! { <li class="loading-latest">"Loading the latest messages…"</li> })}
                 </ol>
             </Show>
+            <WaitingRequests session=id_for_requests/>
             // A message posted to a copy that isn't whole wouldn't show, nor be stored if the page closed before it was sent.
             <Show when=move || session.with(Option::is_some) && !deleted.get()>
                 <form class="post" on:submit=post.clone()>
@@ -997,6 +1109,7 @@ const CONTINUED: &str = "Asked the session to continue";
 #[component]
 fn MessageRow(
     session: Memo<Option<Session>>,
+    session_id: SessionId,
     names: Memo<Names>,
     unsent: Memo<Vec<String>>,
     first_new: Memo<Option<String>>,
@@ -1169,7 +1282,7 @@ fn MessageRow(
                 <For
                     each=move || call_ids.get()
                     key=String::clone
-                    children=move |call_id| view! { <ToolCallView session message_id=message_id.clone() call_id on_open/> }
+                    children=move |call_id| view! { <ToolCallView session session_id=session_id.clone() message_id=message_id.clone() call_id on_open/> }
                 />
                 <Show when=move || is_unsent.get()>
                     <div class="meta pending">
@@ -1188,12 +1301,35 @@ fn MessageRow(
 #[component]
 fn ToolCallView(
     session: Memo<Option<Session>>,
+    session_id: SessionId,
     message_id: String,
     call_id: String,
     on_open: Option<Callback<SessionId>>,
 ) -> impl IntoView {
+    let client = expect_context::<Client>();
     let expanded = RwSignal::new(false);
     let call_for_tokens = call_id.clone();
+    // A fetch the user's grants refused, by the URL it asked for and the template of the agent asking.
+    let refused = Memo::new({
+        let message_id = message_id.clone();
+        let call_id = call_id.clone();
+        move |_| {
+            session.with(|s| {
+                let s = s.as_ref()?;
+                let message = s.messages.iter().find(|m| m.id == message_id)?;
+                let call = message.calls.iter().find(|c| c.id == call_id)?;
+                if !matches!(call.name.as_str(), "fetch" | "download") {
+                    return None;
+                }
+                let result = s.result(&call.id)?.result.as_ref()?;
+                if !result.failed {
+                    return None;
+                }
+                let url = call.parsed_arguments()?.get("url")?.as_str()?.to_owned();
+                Some((template_of(s), url))
+            })
+        }
+    });
     let lines = Memo::new(move |_| {
         let expanded = expanded.get();
         session
@@ -1230,6 +1366,7 @@ fn ToolCallView(
         >
             {move || tokens.get().map(|tokens| view! { <span class="tool-tokens">{tokens}</span> })}
             {move || lines.get().into_iter().map(|line| line_view(line, on_open)).collect_view()}
+            {move || refused.get().and_then(|(template, url)| ask_again(client, &session_id, &template, &url))}
         </div>
     }
 }

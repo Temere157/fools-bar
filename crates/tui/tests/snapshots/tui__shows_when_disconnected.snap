@@ -7,4 +7,4 @@ expression: terminal.backend()
 "│                                                │"
 "│                                                │"
 "└────────────────────────────────────────────────┘"
-"disconnected · enter open · n new · q quit        "
+"disconnected · enter open · n new · r requests · g"

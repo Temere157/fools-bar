@@ -47,6 +47,7 @@ toml = "1"
 tower-http = { version = "0.6", features = ["fs"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+url = "2"
 
 [dev-dependencies]
 command-fds = { version = "0.3", features = ["tokio"] }

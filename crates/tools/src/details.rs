@@ -62,6 +62,28 @@ pub struct ReadMessage {
     pub time: Option<i64>,
 }
 
+/// What the user decided when `request_access` asked them.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RequestAccess {
+    /// What the agent said it needs them for.
+    #[serde(default)]
+    pub reason: String,
+    /// In the order asked for.
+    #[serde(default)]
+    pub hosts: Vec<HostAccess>,
+}
+
+/// Whether the user let an agent fetch from one host.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostAccess {
+    pub host: String,
+    #[serde(default)]
+    pub allowed: bool,
+    /// Why not, if it isn't allowed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused: Option<String>,
+}
+
 /// Where `send_message` posted its message.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SendMessage {

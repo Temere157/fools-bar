@@ -134,6 +134,7 @@ The server records a status on each session's entry in the index, so the list ca
 - Idle: no one is owed a reply, or the session is held, such as by a stop.
 - Queued: waiting for one of its provider's [slots](#sharing-a-providers-slots).
 - Running: working other than by writing a reply, such as running a tool, or waiting to retry a failed reply.
+- Waiting: a call is waiting for the user to answer whether it may go ahead, as [grants](grants.md#asking) describes, with the session's slot given up until they do.
 - Streaming: a reply is being written, including while the model processes the prompt before its first token.
 
 A session has something new when it has messages the user hasn't seen: finished messages with text, by anyone but the user, other than tools' results, as those show with the calls they answer.
@@ -142,7 +143,7 @@ The server counts them and records the count on the entry, and a client records 
 The session is new while the first count is ahead of the second.
 
 Both clients show the two together as one dot before the title, so the list stays quiet and a glance down one column reads every session.
-The dot is filled while the session is new and hollow otherwise, and its colour and motion say what the server is doing: blue and still when idle, dim and still while queued, amber and breathing slowly while running, and green and pulsing while streaming, while an idle session with nothing new has no dot.
+The dot is filled while the session is new and hollow otherwise, and its colour and motion say what the server is doing: blue and still when idle, dim and still while queued, amber and breathing slowly while running, pink and still while waiting for the user, and green and pulsing while streaming, while an idle session with nothing new has no dot.
 So a filled, still dot is a session that has finished and is waiting to be read.
 The terminal client can't animate, so it blinks the dot while streaming and otherwise goes by colour, and the web UI keeps the colours when the system asks for less motion.
 
