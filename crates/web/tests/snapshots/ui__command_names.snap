@@ -10,6 +10,9 @@ expression: "render_help(\"/\", None)"
 <li id="command-rename" role="option" aria-selected="false" class="">
 <code>/rename &lt;title…&gt;</code> <span class="summary">give the session a new title</span>
 </li>
+<li id="command-react" role="option" aria-selected="false" class="">
+<code>/react &lt;emoji&gt; [back]</code> <span class="summary">react to the latest message that isn't yours, or take the reaction off</span>
+</li>
 <li id="command-stop" role="option" aria-selected="false" class="">
 <code>/stop</code> <span class="summary">stop the session until you write again</span>
 </li>

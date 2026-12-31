@@ -1,0 +1,157 @@
+---
+source: crates/web/tests/ui.rs
+expression: "harness.render(move || view! { <SessionView id=view_id/> }.into_any())"
+---
+<section class="session">
+<header>
+<!>
+<h2>reacting</h2>
+<!>
+<button type="button" aria-controls="session-details" aria-expanded="true" title="Hide the session's details" aria-label="Session details" class="details-toggle shown">
+<svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true">
+<rect x="2.5" y="3.5" width="15" height="13" rx="2" fill="none" stroke="currentColor" stroke-width="1.5">
+</rect>
+<rect class="pane" x="11.5" y="4.25" width="5.25" height="11.5" fill="currentColor">
+</rect>
+<line x1="11.5" y1="4" x2="11.5" y2="16" stroke="currentColor" stroke-width="1.5">
+</line>
+</svg>
+</button>
+</header>
+<aside id="session-details" aria-label="Session details" class="details">
+<h3>Agents</h3>
+<ul class="agents">
+<li>default<!>
+</li>
+<!>
+</ul>
+<!>
+<h3>Context</h3>
+<div title="Each kind's share of the prompt was counted by the model's tokenizer" class="context">
+<!>
+<div class="total">301 tokens</div>
+<div aria-hidden="true" class="bar">
+<span title="Instructions: 185 · 61%" class="segment instructions" style="width:61.462%;">
+</span>
+<span title="Tools: 95 · 32%" class="segment tools" style="width:31.561%;">
+</span>
+<span title="User: 7 · 2%" class="segment user" style="width:2.326%;">
+</span>
+<span title="Tool calls: 2 · 1%" class="segment calls" style="width:0.664%;">
+</span>
+<span title="Tool results: 12 · 4%" class="segment results" style="width:3.987%;">
+</span>
+<!>
+</div>
+<ul class="kinds">
+<li>
+<span aria-hidden="true" class="swatch instructions">
+</span>
+<span class="kind">Instructions</span>
+<span class="count">185</span>
+<span class="share">61%</span>
+</li>
+<li>
+<span aria-hidden="true" class="swatch tools">
+</span>
+<span class="kind">Tools</span>
+<span class="count">95</span>
+<span class="share">32%</span>
+</li>
+<li>
+<span aria-hidden="true" class="swatch user">
+</span>
+<span class="kind">User</span>
+<span class="count">7</span>
+<span class="share">2%</span>
+</li>
+<li>
+<span aria-hidden="true" class="swatch calls">
+</span>
+<span class="kind">Tool calls</span>
+<span class="count">2</span>
+<span class="share">1%</span>
+</li>
+<li>
+<span aria-hidden="true" class="swatch results">
+</span>
+<span class="kind">Tool results</span>
+<span class="count">12</span>
+<span class="share">4%</span>
+</li>
+<!>
+</ul>
+</div>
+<!>
+<!>
+<h3>Grants</h3>
+<!>
+<!--<() />-->
+<a href="sessions/1Ajszg3RAw2/grants" class="all-grants">Nothing granted yet</a>
+</aside>
+<ol class="messages">
+<li class="message user">
+<span class="who">you</span>
+<div class="body">
+<!>
+<!>
+<!--<() />-->
+<span class="text">!call react {"emoji":"👍"}</span>
+<!>
+<div class="reactions">
+<button type="button" title="default" aria-label="👍 from default" aria-pressed="false" class="reaction">👍<!>
+</button>
+<!>
+<button type="button" aria-label="Add a reaction" aria-haspopup="menu" aria-expanded="false" class="add-reaction">+</button>
+<!>
+<!--<() />-->
+</div>
+<!>
+<!--<() />-->
+<!>
+<!--<() />-->
+</div>
+</li>
+<li class="message  assistant">
+<span class="who">default</span>
+<div class="body">
+<!>
+<!>
+<!--<() />-->
+<div class="text markdown">
+<p>Reacted 👍 on the message starting "!call react {"emoji":"👍"}".</p>
+<p>(Finished at 2023-11-14T22:13:20Z.)</p>
+</div>
+<!>
+<div class="reactions empty">
+<!>
+<button type="button" aria-label="Add a reaction" aria-haspopup="menu" aria-expanded="false" class="add-reaction">+</button>
+<!>
+<!--<() />-->
+</div>
+<!>
+<!--<() />-->
+<div title="Model: default / echo
+Prompt tokens: 301
+Generated tokens: 11
+Context: 312 tokens
+Prompt time: 1.00 s
+Generation time: 11.00 s
+Speed: 1.0 tokens/s
+Finish reason: stop" class="meta">echo · 11 tokens · 1.0 tok/s</div>
+</div>
+</li>
+<!>
+<!>
+</ol>
+<!>
+<!--<() />-->
+<form class="post">
+<!>
+<!--<() />-->
+<input type="text" placeholder="Message" role="combobox" aria-autocomplete="list" aria-controls="command-help" aria-expanded="false">
+<button type="submit">Send</button>
+<!>
+<!--<() />-->
+</form>
+</section>

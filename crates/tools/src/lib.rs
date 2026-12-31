@@ -7,4 +7,4 @@ pub mod details;
 mod render;
 pub mod styled;
 
-pub use render::{State, render};
+pub use render::{State, render, shows};

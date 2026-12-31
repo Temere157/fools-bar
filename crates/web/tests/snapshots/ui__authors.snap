@@ -80,6 +80,12 @@ expression: "harness.render(move ||\n{\n    view!\n    { <SessionView id=view_id
 <!--<() />-->
 <span class="text">a reminder</span>
 <!>
+<div class="reactions empty">
+<!>
+<button type="button" aria-label="Add a reaction" aria-haspopup="menu" aria-expanded="false" class="add-reaction">+</button>
+<!>
+<!--<() />-->
+</div>
 <!>
 <!--<() />-->
 <!>
@@ -101,6 +107,12 @@ expression: "harness.render(move ||\n{\n    view!\n    { <SessionView id=view_id
 <p>done</p>
 </div>
 <!>
+<div class="reactions empty">
+<!>
+<button type="button" aria-label="Add a reaction" aria-haspopup="menu" aria-expanded="false" class="add-reaction">+</button>
+<!>
+<!--<() />-->
+</div>
 <!>
 <!--<() />-->
 <!>
@@ -122,6 +134,12 @@ expression: "harness.render(move ||\n{\n    view!\n    { <SessionView id=view_id
 <p>over to you</p>
 </div>
 <!>
+<div class="reactions empty">
+<!>
+<button type="button" aria-label="Add a reaction" aria-haspopup="menu" aria-expanded="false" class="add-reaction">+</button>
+<!>
+<!--<() />-->
+</div>
 <!>
 <!--<() />-->
 <!>
@@ -138,6 +156,12 @@ expression: "harness.render(move ||\n{\n    view!\n    { <SessionView id=view_id
 <p>done</p>
 </div>
 <!>
+<div class="reactions empty">
+<!>
+<button type="button" aria-label="Add a reaction" aria-haspopup="menu" aria-expanded="false" class="add-reaction">+</button>
+<!>
+<!--<() />-->
+</div>
 <!>
 <!--<() />-->
 <div title="Model: default / echo

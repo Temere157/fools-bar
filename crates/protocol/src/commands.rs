@@ -76,6 +76,8 @@ pub enum Kind {
     Rest,
     /// A single word that's a number from 1 up.
     Number,
+    /// A single word that's an emoji or an emoji's shortcode, such as `:+1:`.
+    Emoji,
 }
 
 /// Every command, in the order they're listed.
@@ -115,6 +117,28 @@ pub const COMMANDS: &[Command] = &[
         }],
         summary: "give the session a new title",
         action: Action::IndexEdit(|tx, id, args, _| schema::rename_session(tx, id, args[0])),
+        confirm: None,
+    },
+    Command {
+        name: "react",
+        arguments: &[
+            Argument {
+                name: "emoji",
+                optional: false,
+                kind: Kind::Emoji,
+                description: "an emoji, or its shortcode such as :+1:; reacting with one you already have takes it off",
+                choices: &[],
+            },
+            Argument {
+                name: "back",
+                optional: true,
+                kind: Kind::Number,
+                description: "which message to react to, counting back from the latest that isn't yours, which is 1",
+                choices: &[],
+            },
+        ],
+        summary: "react to the latest message that isn't yours, or take the reaction off",
+        action: Action::Edit(react),
         confirm: None,
     },
     Command {
@@ -265,6 +289,34 @@ fn with_tree(tx: &Transaction<'_>, id: &SessionId, args: &[&str]) -> Vec<Session
         ids.extend(index.descendants(id));
     }
     ids
+}
+
+/// Toggles the user's reaction on a message, as `/react` does: the latest message that isn't the user's and can be reacted to, or as many back as the second argument says.
+fn react(tx: &mut Transaction<'_>, args: &[&str], cx: &Context<'_>) {
+    let Some(emoji) = schema::emoji(args[0]) else {
+        return;
+    };
+    let back = args
+        .get(1)
+        .and_then(|n| n.parse::<usize>().ok())
+        .unwrap_or(1);
+    let Ok(session) = schema::Session::read(tx) else {
+        return;
+    };
+    let Some(message) = session
+        .messages
+        .iter()
+        .rev()
+        .filter(|m| {
+            m.author != schema::Author::User
+                && m.status == schema::MessageStatus::Complete
+                && m.reactable()
+        })
+        .nth(back - 1)
+    else {
+        return;
+    };
+    schema::toggle_reaction(tx, &message.id, emoji, &schema::Author::User, cx.now);
 }
 
 /// Stops the session, as `/stop` and the clients' buttons for it do.
@@ -444,6 +496,12 @@ pub fn parse(text: &str, client: Client) -> Draft<'_> {
         if argument.kind == Kind::Number && typed.parse::<usize>().map_or(true, |n| n == 0) {
             return Draft::Invalid(format!(
                 "{} has to be a number from 1, not {typed}",
+                argument.placeholder()
+            ));
+        }
+        if argument.kind == Kind::Emoji && schema::emoji(typed).is_none() {
+            return Draft::Invalid(format!(
+                "{} has to be an emoji or a shortcode such as :+1:, not {typed}",
                 argument.placeholder()
             ));
         }

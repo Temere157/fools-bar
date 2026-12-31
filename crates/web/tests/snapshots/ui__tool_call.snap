@@ -98,6 +98,12 @@ expression: "harness.render(move || view! { <SessionView id=view_id/> }.into_any
 <!--<() />-->
 <span class="text">!call list_sessions</span>
 <!>
+<div class="reactions empty">
+<!>
+<button type="button" aria-label="Add a reaction" aria-haspopup="menu" aria-expanded="false" class="add-reaction">+</button>
+<!>
+<!--<() />-->
+</div>
 <!>
 <!--<() />-->
 <!>
@@ -130,6 +136,8 @@ expression: "harness.render(move || view! { <SessionView id=view_id/> }.into_any
 <!>
 <!>
 <!--<() />-->
+<!>
+<!--<() />-->
 <div title="Model: default / echo
 Finish reason: tool_calls" class="meta">echo</div>
 </div>
@@ -147,6 +155,12 @@ Finish reason: tool_calls" class="meta">echo</div>
 <p>(Finished at 2023-11-14T22:13:20Z.)</p>
 </div>
 <!>
+<div class="reactions empty">
+<!>
+<button type="button" aria-label="Add a reaction" aria-haspopup="menu" aria-expanded="false" class="add-reaction">+</button>
+<!>
+<!--<() />-->
+</div>
 <!>
 <!--<() />-->
 <div title="Model: default / echo

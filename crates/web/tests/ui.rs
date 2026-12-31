@@ -494,6 +494,64 @@ async fn labels_each_message_by_who_wrote_it() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn shows_reactions_and_toggles_the_users_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let shutdown = start_server(dir.path(), false);
+    let mut harness = Harness::connect(dir.path()).await;
+
+    let id = harness.client.create_session("reactions", "default");
+    harness.client.open(&id);
+    harness.flush().await;
+    let doc = DocId::Session(id.clone());
+    harness.pump_until(|r| r.loaded(&doc).then_some(())).await;
+    harness.client.post(&id, "hello");
+    harness.flush().await;
+    harness
+        .pump_until(|r| {
+            let session = Session::read(r.doc(&doc)?).ok()?;
+            let last = session.messages.last()?;
+            (session.messages.len() == 2 && last.status == MessageStatus::Complete).then_some(())
+        })
+        .await;
+    harness.wait_idle(&id).await;
+    let reply = harness.client.session(&id).unwrap().messages[1].id.clone();
+    // An agent's reaction is written by the server, as `react` does.
+    harness.client.update(|r| {
+        r.change(&doc, |tx| {
+            schema::add_reaction(tx, &reply, "👍", &Author::default_agent(), 0);
+        })
+    });
+    // The user's own, one of them on the same emoji, and one put on and taken off again.
+    harness.client.react(&id, &reply, "👍");
+    harness.client.react(&id, &reply, "🎉");
+    harness.client.react(&id, &reply, "👀");
+    harness.client.react(&id, &reply, "👀");
+    harness.flush().await;
+    let view_id = id.clone();
+    insta::assert_snapshot!(
+        "reactions",
+        harness.render(move || {
+            view! { <SessionView id=view_id on_open=Callback::new(|_| {})/> }.into_any()
+        })
+    );
+    let reactions = &harness.client.session(&id).unwrap().messages[1].reactions;
+    let emoji: Vec<(&str, &Author)> = reactions
+        .iter()
+        .map(|r| (r.emoji.as_str(), &r.by))
+        .collect();
+    assert_eq!(
+        emoji,
+        // The user's were added at the same moment, by this test's clock, so they're in the order of their emoji.
+        [
+            ("👍", &Author::default_agent()),
+            ("🎉", &Author::User),
+            ("👍", &Author::User)
+        ]
+    );
+    shutdown.cancel();
+}
+
+#[tokio::test(start_paused = true)]
 async fn shows_repositories_with_links_to_their_patches() {
     let dir = tempfile::tempdir().unwrap();
     let shutdown = start_server(dir.path(), false);
@@ -662,6 +720,40 @@ async fn shows_a_tool_call_with_its_result() {
     let view_id = id.clone();
     insta::assert_snapshot!(
         "tool_call",
+        harness.render(move || view! { <SessionView id=view_id/> }.into_any())
+    );
+    shutdown.cancel();
+}
+
+#[tokio::test(start_paused = true)]
+async fn hides_an_agent_s_reaction_calls() {
+    let dir = tempfile::tempdir().unwrap();
+    let agents = dir.path().join("agents");
+    std::fs::create_dir(&agents).unwrap();
+    std::fs::write(agents.join("default.md"), "---\ntools: [react]\n---\n").unwrap();
+    let shutdown = start_server_with_agents(dir.path(), false, Some(agents));
+    let mut harness = Harness::connect(dir.path()).await;
+
+    let id = harness.client.create_session("reacting", "default");
+    harness.client.open(&id);
+    harness.flush().await;
+    harness
+        .pump_until(|r| r.loaded(&DocId::Session(id.clone())).then_some(()))
+        .await;
+    harness.client.post(&id, r#"!call react {"emoji":"👍"}"#);
+    harness.flush().await;
+    harness
+        .pump_until(|r| {
+            let session = Session::read(r.doc(&DocId::Session(id.clone()))?).ok()?;
+            let last = session.messages.last()?;
+            (session.messages.len() == 4 && last.status == MessageStatus::Complete).then_some(())
+        })
+        .await;
+    harness.wait_idle(&id).await;
+    // The reply making the call shows as nothing but the reaction it added.
+    let view_id = id.clone();
+    insta::assert_snapshot!(
+        "reaction_call",
         harness.render(move || view! { <SessionView id=view_id/> }.into_any())
     );
     shutdown.cancel();

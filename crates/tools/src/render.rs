@@ -5,8 +5,8 @@ use fools_bar_protocol::schema::{MessageStatus, ToolCall, ToolResult, export_pat
 use serde_json::Value as Json;
 
 use crate::details::{
-    Commit, CreateSession, Download, Export, Failure, Fetch, Import, ListSessions, ReadMessage,
-    ReadSession, RequestAccess, SendMessage, Shell, size, strip_escapes,
+    Commit, CreateSession, Download, Export, Failure, Fetch, Import, ListSessions, React,
+    ReadMessage, ReadSession, RequestAccess, SendMessage, Shell, size, strip_escapes,
 };
 use crate::styled::{Line, Span, Style, bold, link, page, span};
 
@@ -58,12 +58,23 @@ fn renderer(tool: &str) -> Option<&'static dyn Renderer> {
         "fetch" => Some(&FetchRenderer),
         "import" => Some(&ImportRenderer),
         "list_sessions" => Some(&ListSessionsRenderer),
+        "react" => Some(&ReactRenderer),
         "read_session" => Some(&ReadSessionRenderer),
         "request_access" => Some(&RequestAccessRenderer),
         "send_message" => Some(&SendMessageRenderer),
         "shell" => Some(&ShellRenderer),
         _ => None,
     }
+}
+
+/// The tools whose calls clients don't show, as what they do shows elsewhere: `react`'s reaction shows on the message it's on.
+const HIDDEN: &[&str] = &["react"];
+
+/// Whether clients show `call` with the reply that made it.
+///
+/// A reply with nothing else to show, no text, reasoning or shown calls, isn't shown at all.
+pub fn shows(call: &ToolCall) -> bool {
+    !HIDDEN.contains(&call.name.as_str())
 }
 
 /// Renders a call and its result, if it has one, as lines: a heading for the call, then the result, folded to a summary or unfolded.
@@ -363,6 +374,42 @@ impl Renderer for SendMessageRenderer {
             lines.push(vec![span(Style::Dim, first_line(&details.text))]);
         }
         Some(lines)
+    }
+}
+
+struct ReactRenderer;
+
+impl Renderer for ReactRenderer {
+    fn call(&self, arguments: Option<&Json>, _expanded: bool) -> Vec<Line> {
+        let mut line = vec![bold(Style::Title, "react")];
+        let removing = arguments.and_then(|a| a.get("remove")?.as_bool()) == Some(true);
+        if let Some(emoji) = arguments.and_then(|a| a.get("emoji")?.as_str()) {
+            let shown = fools_bar_protocol::schema::emoji(emoji).unwrap_or(emoji);
+            line.push(span(Style::Plain, format!(" {shown}")));
+        }
+        if removing {
+            line.push(span(Style::Muted, " (remove)"));
+        }
+        vec![line]
+    }
+
+    fn result(&self, details: &Json, _state: State, _expanded: bool) -> Option<Vec<Line>> {
+        let details: React = serde_json::from_value(details.clone()).ok()?;
+        let did = if details.removed {
+            "took off"
+        } else {
+            "reacted"
+        };
+        let mut line = vec![
+            span(Style::Success, did),
+            span(Style::Plain, format!(" {}", details.emoji)),
+            span(Style::Muted, " on "),
+            span(Style::Accent, details.author),
+        ];
+        if !details.excerpt.is_empty() {
+            line.push(span(Style::Dim, format!(": {}", details.excerpt)));
+        }
+        Some(vec![line])
     }
 }
 

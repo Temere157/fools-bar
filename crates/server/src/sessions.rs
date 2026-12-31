@@ -25,8 +25,8 @@ use std::time::Duration;
 
 use fools_bar_protocol::grants;
 use fools_bar_protocol::schema::{
-    self, Author, Index, Instance, Message, MessageStatus, Pending, Role, Session, SessionStatus,
-    ToolCall,
+    self, Author, Index, Instance, Message, MessageStatus, Pending, Reaction, Role, Session,
+    SessionStatus, ToolCall,
 };
 use fools_bar_protocol::{DocId, SessionId};
 use futures::StreamExt;
@@ -286,7 +286,7 @@ impl SessionTask {
                 session = doc.read(Session::read)?;
             }
             // Read again once stamped, so the reply is handed the times the messages will keep.
-            if self.stamp_received(&doc, &author)? {
+            if self.stamp_received(&doc, &author, true)? {
                 session = doc.read(Session::read)?;
             }
             // Before replying, so the reply knows of every repository the session has.
@@ -358,13 +358,14 @@ impl SessionTask {
                 }
                 (Some(Pending::Reply), Some(agent)) => {
                     self.set_status(SessionStatus::Streaming)?;
-                    let conversation = conversation(&session, &agent, None);
+                    let conversation = conversation(&session, &agent, None, &Cache::default());
                     self.reply(&doc, &agent, &conversation).await?
                 }
                 // Every reply this task starts is finished before it looks again, so one still streaming was left by an earlier run of the server.
                 (Some(Pending::Unfinished(reply)), Some(agent)) => {
                     self.set_status(SessionStatus::Streaming)?;
-                    let conversation = conversation(&session, &agent, Some(&reply));
+                    let conversation =
+                        conversation(&session, &agent, Some(&reply), &Cache::default());
                     let message = session.messages.iter().find(|m| m.id == reply);
                     let partial = message.map(|m| m.text.clone()).unwrap_or_default();
                     // Calls can't be continued in place, as a call cut off partway may have had more arguments to come.
@@ -627,7 +628,7 @@ impl SessionTask {
                             self.interrupt(doc, reply, &mut unframe)?;
                             return Ok(Ended::Stopped);
                         }
-                        self.stamp_received(doc, &agent.author)?;
+                        self.stamp_received(doc, &agent.author, false)?;
                     }
                     continue;
                 }
@@ -1044,17 +1045,22 @@ impl SessionTask {
     }
 
     /// Records the server seeing the user's messages it hasn't yet, returning whether there were any.
-    fn stamp_received(&self, doc: &Entry, agent: &Author) -> anyhow::Result<bool> {
+    ///
+    /// With `reactions`, the user's reactions are stamped too, as agents are told when each was added, though they don't count, as a reaction asks for no reply.
+    /// They're looked for only between replies, as finding them means reading every message, and none is handed over until the next reply anyway.
+    fn stamp_received(&self, doc: &Entry, agent: &Author, reactions: bool) -> anyhow::Result<bool> {
         let unreceived = doc.read(|doc| schema::unreceived(doc, agent));
-        if !unreceived.is_empty() {
+        let reacted = reactions && doc.read(schema::has_unstamped_reactions);
+        if !unreceived.is_empty() || reacted {
             let now = self.config.clock.now_ms();
             doc.change(|tx| {
                 for id in &unreceived {
                     schema::set_received(tx, id, now);
                 }
+                schema::stamp_reactions(tx, now);
             })?;
         }
-        Ok(!unreceived.is_empty())
+        Ok(!unreceived.is_empty() || reacted)
     }
 
     /// Tells the session's agents how each of its repositories stands, where that has changed since they were last told, returning whether there was anything to tell.
@@ -1261,6 +1267,20 @@ fn limit_noticed(session: &Session) -> bool {
     since_user(session).iter().any(is_limit_notice)
 }
 
+/// What the server takes a provider to still have cached of an agent's conversation, which decides where [reactions](reaction_part) are handed over.
+///
+/// A reaction is best handed over right after the message it's on, where it reads most plainly, but putting it there once that message has been handed over would change a prompt the provider has cached, and have it process everything after again.
+/// So one added since is handed over at the end instead, as a notice of when it was added, which leaves what came before as it was.
+///
+/// Every request carries on from the one before, so a message's place is first cached by the first reply of the agent after it, and a reaction added before that reply was started is handed over in place, as it was in that reply's prompt.
+/// Once a provider has dropped its cache, though, nothing is lost by putting every reaction in place, so `since` is when the prompt it now has cached was first processed from scratch, and every reaction added before then is handed over in place too.
+/// The server doesn't track that yet, so it takes every cache to last for ever.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Cache {
+    /// When the provider last processed the agent's prompt from scratch, in milliseconds since the Unix epoch.
+    pub since: i64,
+}
+
 /// The conversation to hand a provider, as `agent` sees it: every message it can see but interrupted replies and `excluding`, with consecutive messages handed over as the same role joined.
 ///
 /// Replies are handed back without their reasoning, as reasoning models expect, and no agent is handed another's.
@@ -1268,7 +1288,14 @@ fn limit_noticed(session: &Session) -> bool {
 /// Each finished result of a reply's tool calls follows the reply directly, in the order of the calls, since APIs expect them there, even if other messages were posted while the tools ran.
 ///
 /// A message from another session is followed by a note saying how to answer it, since the agent's reply stays in this session.
-fn conversation(session: &Session, replying: &Agent<'_>, excluding: Option<&str>) -> Vec<Turn> {
+///
+/// Others' reactions to the messages it sees are handed over as notices, each after the message it's on or at the time it was added, as [`Cache`] decides.
+fn conversation(
+    session: &Session,
+    replying: &Agent<'_>,
+    excluding: Option<&str>,
+    cache: &Cache,
+) -> Vec<Turn> {
     let agent = &replying.author;
     let can_send = replying.template.tools.iter().any(|t| t == "send_message");
     let results: HashMap<&str, &Message> = session
@@ -1278,13 +1305,54 @@ fn conversation(session: &Session, replying: &Agent<'_>, excluding: Option<&str>
         .filter_map(|m| Some((m.result.as_ref()?.call.as_str(), m)))
         .collect();
     let mut turns: Vec<Turn> = Vec::new();
-    let messages = session.messages.iter().filter(|m| {
-        m.status != MessageStatus::Interrupted
-            && m.result.is_none()
-            && Some(m.id.as_str()) != excluding
-            && m.visible_to(agent)
-    });
-    for m in messages {
+    // The reply being continued is kept in until the end, as it still marks where reactions added while it was written go, though it's handed over as the reply to continue rather than as part of the conversation.
+    let messages: Vec<&Message> = session
+        .messages
+        .iter()
+        .filter(|m| {
+            m.status != MessageStatus::Interrupted && m.result.is_none() && m.visible_to(agent)
+        })
+        .collect();
+    // Each reaction others added to a message the agent sees goes either right after that message, or after the agent's reply that first cached the message's place, at the time it was added.
+    let mut later: Vec<(usize, &Message, &Reaction)> = Vec::new();
+    let mut in_place: HashMap<&str, Vec<&Reaction>> = HashMap::new();
+    for (at, m) in messages.iter().enumerate() {
+        let cached = messages[at + 1..]
+            .iter()
+            .position(|later| &later.author == agent)
+            .map(|n| at + 1 + n);
+        // The user's reactions the server hasn't stamped yet are left until it has, as their place goes by when it saw them.
+        let reactions = m
+            .reactions
+            .iter()
+            .filter(|r| &r.by != agent && (r.by != Author::User || r.received.is_some()));
+        for reaction in reactions {
+            match cached {
+                Some(cached) if reaction.sent() >= messages[cached].created.max(cache.since) => {
+                    later.push((cached, m, reaction));
+                }
+                _ => in_place.entry(m.id.as_str()).or_default().push(reaction),
+            }
+        }
+    }
+    later.sort_by_key(|(_, _, r)| r.sent());
+    for (at, m) in messages.iter().enumerate() {
+        // Before the first message at or after its time, so a message added later at the same moment doesn't come before it, which would change a prompt already handed over.
+        let (due, rest): (Vec<_>, Vec<_>) = later
+            .into_iter()
+            .partition(|(cached, _, r)| at > *cached && m.sent() >= r.sent());
+        later = rest;
+        for (_, on, reaction) in due {
+            push_part(
+                &mut turns,
+                Role::User,
+                reaction_part(on, reaction, agent),
+                &[],
+            );
+        }
+        if Some(m.id.as_str()) == excluding {
+            continue;
+        }
         let role = if &m.author == agent {
             Role::Assistant
         } else {
@@ -1315,18 +1383,7 @@ fn conversation(session: &Session, replying: &Agent<'_>, excluding: Option<&str>
                     .map(|(session, agent)| answering_note(&session, agent, can_send)),
             }
         };
-        match turns.last_mut() {
-            Some(turn) if turn.role == role && turn.result_of.is_none() => {
-                turn.parts.push(part);
-                turn.calls.extend(m.calls.iter().map(handed_back));
-            }
-            _ => turns.push(Turn {
-                role,
-                parts: vec![part],
-                calls: m.calls.iter().map(handed_back).collect(),
-                result_of: None,
-            }),
-        }
+        push_part(&mut turns, role, part, &m.calls);
         for call in &m.calls {
             let Some(message) = results.get(call.id.as_str()) else {
                 continue;
@@ -1348,8 +1405,85 @@ fn conversation(session: &Session, replying: &Agent<'_>, excluding: Option<&str>
                 result_of: Some(call.id.clone()),
             });
         }
+        for reaction in in_place.remove(m.id.as_str()).unwrap_or_default() {
+            push_part(
+                &mut turns,
+                Role::User,
+                reaction_part(m, reaction, agent),
+                &[],
+            );
+        }
+    }
+    for (_, on, reaction) in later {
+        push_part(
+            &mut turns,
+            Role::User,
+            reaction_part(on, reaction, agent),
+            &[],
+        );
     }
     turns
+}
+
+/// Adds `part` to the conversation, joining it to the last turn if that's of the same role and not a tool's result.
+fn push_part(turns: &mut Vec<Turn>, role: Role, part: Part, calls: &[ToolCall]) {
+    match turns.last_mut() {
+        Some(turn) if turn.role == role && turn.result_of.is_none() => {
+            turn.parts.push(part);
+            turn.calls.extend(calls.iter().map(handed_back));
+        }
+        _ => turns.push(Turn {
+            role,
+            parts: vec![part],
+            calls: calls.iter().map(handed_back).collect(),
+            result_of: None,
+        }),
+    }
+}
+
+/// The part of the server that tells agents of reactions.
+const REACTIONS_SOURCE: &str = "reactions";
+
+/// How long a quote of the message a reaction is on can get.
+const REACTION_QUOTE: usize = 60;
+
+/// The notice telling `agent` of `reaction` on `on`, which quotes the start of the message so it reads the same wherever it's handed over.
+fn reaction_part(on: &Message, reaction: &Reaction, agent: &Author) -> Part {
+    let by = match &reaction.by {
+        Author::User => "The user".to_owned(),
+        Author::Agent(name) => format!("Agent {name}"),
+        Author::System(_) => "The server".to_owned(),
+    };
+    let whose = match &on.author {
+        author if author == agent => "your message".to_owned(),
+        Author::User => "the user's message".to_owned(),
+        Author::Agent(name) => format!("{name}'s message"),
+        Author::System(_) => "the server's notice".to_owned(),
+    };
+    Part {
+        author: Author::System(REACTIONS_SOURCE.to_owned()),
+        text: format!(
+            "{by} reacted {} to {whose} starting \"{}\".",
+            reaction.emoji,
+            excerpt(&on.text, REACTION_QUOTE)
+        ),
+        time: reaction.sent(),
+        note: None,
+    }
+}
+
+/// The start of `text`'s first line with anything in it, cut to `most` characters with `…` after.
+pub(crate) fn excerpt(text: &str, most: usize) -> String {
+    let line = text
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or_default();
+    if line.chars().count() <= most {
+        return line.to_owned();
+    }
+    let cut: String = line.chars().take(most).collect();
+    format!("{}…", cut.trim_end())
 }
 
 /// The note following a message from `agent` in `session`, reminding the agent replying that its reply won't reach them.
