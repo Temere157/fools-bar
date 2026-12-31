@@ -1,7 +1,11 @@
 name: CI
 on:
+  # Every branch, so branches pushed for review have their builds in the cache before they are checked out.
   push:
-    branches: [main]
+    branches:
+      - '**'
+      # The merge queue's branches are already run through merge_group.
+      - '!gh-readonly-queue/**'
   pull_request:
   merge_group:
 jobs:
