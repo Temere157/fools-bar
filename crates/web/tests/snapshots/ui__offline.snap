@@ -46,6 +46,12 @@ expression: "render(&owner, move ||\n{\n    view!\n    {\n        <App/><Session
 </select>
 <button type="submit">Start</button>
 </form>
+<div class="global-menu">
+<button type="button" aria-haspopup="menu" aria-expanded="false" class="more">Requests and grants<!>
+</button>
+<!>
+<!--<() />-->
+</div>
 </nav>
 </aside>
 <main>
@@ -111,6 +117,10 @@ expression: "render(&owner, move ||\n{\n    view!\n    {\n        <App/><Session
 </div>
 <!>
 <!>
+<h3>Grants</h3>
+<!>
+<!--<() />-->
+<a href="sessions/1Ajszg3RAw2/grants" class="all-grants">Nothing granted yet</a>
 </aside>
 <ol class="messages">
 <li class="message user">
@@ -165,6 +175,8 @@ Finish reason: stop" class="meta">echo · 2 tokens · 1.0 tok/s</div>
 <!>
 <!>
 </ol>
+<!>
+<!--<() />-->
 <form class="post">
 <!>
 <!--<() />-->

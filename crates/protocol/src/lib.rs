@@ -5,6 +5,7 @@
 //! Clients change a document by editing their copy of it; the server sees the change through sync and acts on it, so there is no request API besides sync itself.
 
 pub mod commands;
+pub mod grants;
 pub mod id;
 pub mod replica;
 pub mod schema;

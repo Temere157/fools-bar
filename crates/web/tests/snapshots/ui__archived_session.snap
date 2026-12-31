@@ -36,11 +36,17 @@ expression: "harness.render(move || view! { <SessionView id=lead/> }.into_any())
 <!>
 <!>
 <!>
+<h3>Grants</h3>
+<!>
+<!--<() />-->
+<a href="sessions/1LUkzM5qLs3/grants" class="all-grants">Nothing granted yet</a>
 </aside>
 <ol class="messages">
 <!>
 <!>
 </ol>
+<!>
+<!--<() />-->
 <form class="post">
 <!>
 <!--<() />-->

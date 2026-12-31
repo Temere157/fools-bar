@@ -5,6 +5,7 @@
 
 mod client;
 mod copies;
+mod grants;
 mod markdown;
 mod route;
 mod ui;
@@ -16,6 +17,7 @@ mod storage;
 
 pub use client::{CLIENT, Client, Reconnect, Sources};
 pub use copies::Storage;
+pub use grants::{GrantsView, RequestCard, RequestsView, SessionGrantsView};
 pub use ui::{App, CommandHelp, SessionMenu, SessionView};
 
 /// Mounts the UI on the page and connects it to the server it was loaded from.

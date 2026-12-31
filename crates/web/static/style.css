@@ -316,6 +316,227 @@ h2 {
   color: var(--red);
 }
 
+/* The menu of the pages that aren't sessions, below the fields to start one: the requests, with how many are waiting, and the grants. */
+.global-menu {
+  position: relative;
+  margin-top: 0.5rem;
+}
+
+.global-menu .more {
+  width: 100%;
+  text-align: left;
+  font-weight: var(--medium);
+  color: var(--fg);
+  background: none;
+}
+
+.global-menu .more:hover,
+.global-menu .more[aria-expanded="true"] {
+  background: var(--shade-2);
+}
+
+/* It sits at the bottom of the sidebar, so it opens upwards. */
+.global-menu .menu {
+  position: absolute;
+  z-index: 1;
+  left: 0;
+  right: 0;
+  bottom: 100%;
+  display: flex;
+  flex-direction: column;
+  padding: 0.25rem;
+  background: var(--shade-2);
+  border-radius: 0.5rem;
+  box-shadow: 0 0.25rem 1rem rgb(0 0 0 / 0.2);
+}
+
+.global-menu .menu a {
+  padding: 0.3rem 0.5rem;
+  border-radius: 0.3rem;
+  color: var(--fg);
+  text-decoration: none;
+}
+
+.global-menu .menu a:hover {
+  background: var(--shade-3);
+}
+
+.global-menu .menu a.selected {
+  color: var(--strong);
+  font-weight: var(--medium);
+}
+
+.global-menu .count {
+  display: inline-block;
+  min-width: 1.2em;
+  padding: 0 0.3em;
+  border-radius: 0.6em;
+  text-align: center;
+  font-size: 0.8em;
+  color: var(--bg);
+  background: var(--pink);
+}
+
+/* A session's grants in its details, each on a line, then the link to all of them. */
+.grants-summary {
+  margin: 0 0 0.25rem;
+  padding: 0;
+  list-style: none;
+  font-size: 0.9em;
+}
+
+.all-grants {
+  font-size: 0.9em;
+}
+
+/* A page that isn't a session's: its title, then what it lists, scrolling. */
+.page {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+.page > header {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.page > header h2 {
+  flex: 1;
+  min-width: 0;
+}
+
+.page-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding-bottom: 1rem;
+}
+
+.page h3 {
+  font-size: 0.8rem;
+  font-weight: var(--medium);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin: 1.25rem 0 0.5rem;
+}
+
+.page .explain {
+  color: var(--muted);
+  margin-top: 0;
+}
+
+.page .placeholder {
+  color: var(--muted);
+}
+
+/* A request waiting on the user: who asks for what, why, and a row for each way of answering it. */
+.request {
+  margin: 0.5rem 0;
+  padding: 0.6rem 0.8rem;
+  border-radius: 0.5rem;
+  background: var(--shade);
+  border-left: 3px solid var(--pink);
+}
+
+.request p {
+  margin: 0 0 0.4rem;
+}
+
+.request .reason {
+  color: var(--muted);
+}
+
+.request .asking-sessions {
+  list-style: none;
+  margin: 0 0 0.4rem;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.75rem;
+}
+
+.request .reach {
+  display: block;
+  margin-bottom: 0.4rem;
+  color: var(--muted);
+}
+
+.request .choices,
+.grant-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.request .choices li,
+.grant-list li {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  padding: 0.2rem 0;
+}
+
+.request .choice {
+  flex: 1;
+  min-width: 10rem;
+}
+
+.request button.deny,
+.grant .remove {
+  color: var(--red);
+  background: var(--red-tint);
+}
+
+.grant .effect,
+.grants-summary .effect {
+  font-size: 0.8rem;
+  padding: 0.05rem 0.4rem;
+  border-radius: 0.3rem;
+  background: var(--shade-2);
+}
+
+.grant .effect.allow,
+.grants-summary .effect.allow {
+  color: var(--green);
+}
+
+.grant .effect.deny,
+.grants-summary .effect.deny {
+  color: var(--red);
+}
+
+.grant .effect.ask,
+.grants-summary .effect.ask {
+  color: var(--amber);
+}
+
+.grant .action,
+.grant .scope,
+.grant .overridden {
+  color: var(--muted);
+}
+
+.grant .remove,
+.grant .overrides {
+  margin-left: auto;
+}
+
+.grant .overrides {
+  display: flex;
+  gap: 0.4rem;
+}
+
+/* Under a fetch the user's grants refused. */
+.tool .ask-again {
+  margin-top: 0.3rem;
+  font-size: 0.85rem;
+}
+
 /* The sidebar's fields sit on its shade, so they take the next one. */
 .app > aside input,
 .app > aside select {
@@ -358,6 +579,11 @@ h2 {
   animation: pulse 0.9s ease-in-out infinite;
 }
 
+/* Waiting on the user is the one state that asks something of them, so it takes the colour nothing else does, and keeps still. */
+.sessions .activity.waiting {
+  color: var(--pink);
+}
+
 @keyframes slide-in {
   from {
     transform: translateX(100%);
@@ -387,7 +613,7 @@ h2 {
 /* The conversation, with the session's details down the right edge of the page beside it while they show. */
 .session {
   display: grid;
-  grid-template: "header details" auto "messages details" 1fr "post details" auto / minmax(0, 1fr) auto;
+  grid-template: "header details" auto "messages details" 1fr "requests details" auto "post details" auto / minmax(0, 1fr) auto;
   flex: 1;
   min-height: 0;
   margin-right: calc(-1 * var(--edge));
@@ -396,8 +622,15 @@ h2 {
 .session > header,
 .session > .messages,
 .session > .placeholder,
+.session > .waiting-requests,
 .session > .post {
   margin-right: var(--edge);
+}
+
+.session > .waiting-requests {
+  grid-area: requests;
+  max-height: 50vh;
+  overflow-y: auto;
 }
 
 .session > header {
@@ -1112,12 +1345,12 @@ form input {
 
   /* There's no room for the details beside the conversation, so when asked for they slide over it from the right, under the title so the button that hides them stays in reach. */
   .session {
-    grid-template: "header" auto "messages" 1fr "post" auto / minmax(0, 1fr);
+    grid-template: "header" auto "messages" 1fr "requests" auto "post" auto / minmax(0, 1fr);
   }
 
   .details {
     grid-area: auto;
-    grid-row: 2 / 4;
+    grid-row: 2 / 5;
     grid-column: 1;
     justify-self: end;
     z-index: 1;

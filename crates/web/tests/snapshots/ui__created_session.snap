@@ -38,8 +38,14 @@ expression: "harness.render(move ||\n{\n    view!\n    { <SessionView id=view_id
 <!>
 <!>
 <!>
+<h3>Grants</h3>
+<!>
+<!--<() />-->
+<a href="sessions/1WDdz28FWo4/grants" class="all-grants">Nothing granted yet</a>
 </aside>
 <p class="placeholder">Loading…</p>
+<!>
+<!--<() />-->
 <!>
 <!--<() />-->
 </section>

@@ -23,8 +23,14 @@ expression: "harness.render(move || view! { <SessionView id=gone/> }.into_any())
 <!>
 <!>
 <!>
+<h3>Grants</h3>
+<!>
+<!--<() />-->
+<a href="sessions/1fxWyhAfgj5/grants" class="all-grants">Nothing granted yet</a>
 </aside>
 <p class="placeholder">This session has been deleted.</p>
+<!>
+<!--<() />-->
 <!>
 <!--<() />-->
 </section>

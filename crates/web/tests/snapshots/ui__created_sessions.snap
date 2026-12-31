@@ -68,6 +68,12 @@ expression: "harness.render(|| view! { <App/> }.into_any())"
 </select>
 <button type="submit">Start</button>
 </form>
+<div class="global-menu">
+<button type="button" aria-haspopup="menu" aria-expanded="false" class="more">Requests and grants<!>
+</button>
+<!>
+<!--<() />-->
+</div>
 </nav>
 </aside>
 <main>

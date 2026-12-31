@@ -3,8 +3,12 @@
 //! A download is kept under an id made from its URL and body, in a directory holding what was fetched and what's known about it, beside the text made from it once something has asked for that.
 //! Each URL fetched points at its latest download, which is used again until it's older than the configured age.
 //! Files are written whole and renamed into place, so a crash leaves either the old file or the new one, never a part.
+//!
+//! Every host a fetch reaches, the first and each one a redirect leads to, is checked first by the caller, which is how the user's [grants](crate::grants) are applied, and a download read from the cache is checked the same way, so the cache is never a way around them.
+//! Hosts resolving to loopback, private or link-local addresses are refused whatever the grants say, unless the configuration allows them.
 
 use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -12,6 +16,7 @@ use std::time::Duration;
 
 use anyhow::Context as _;
 use fools_bar_tools::details::size;
+use futures::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt as _;
@@ -28,6 +33,8 @@ pub struct FetchConfig {
     pub timeout_secs: u64,
     /// The `User-Agent` requests are sent with.
     pub user_agent: String,
+    /// Whether fetches can reach loopback, private and link-local addresses, such as the server's own and a cloud's metadata service, which they're refused by default.
+    pub private_addresses: bool,
 }
 
 impl Default for FetchConfig {
@@ -37,12 +44,37 @@ impl Default for FetchConfig {
             max_bytes: 64 * 1024 * 1024,
             timeout_secs: 60,
             user_agent: concat!("fools-bar/", env!("CARGO_PKG_VERSION")).to_owned(),
+            private_addresses: false,
         }
     }
 }
 
 /// The largest HTML page converted to Markdown, or JSON document pretty-printed, in bytes, since parsing takes time and memory in proportion to it; a larger one is given as it came.
 const MAX_CONVERTED: usize = 8 * 1024 * 1024;
+
+/// What a fetch asks before it reaches a host: given the host, as grants name it, it gives why it mustn't if it mustn't.
+pub type Check<'a> = &'a (dyn Fn(String) -> BoxFuture<'a, Result<(), String>> + Send + Sync);
+
+/// A host a fetch reached that hasn't been checked yet, and the URL redirected to there, if it was a redirect rather than a cached download.
+struct Unchecked {
+    host: String,
+    url: Option<reqwest::Url>,
+}
+
+/// Why downloading stopped short.
+enum Stop {
+    Failed(String),
+    Unchecked(Unchecked),
+}
+
+impl From<String> for Stop {
+    fn from(e: String) -> Self {
+        Stop::Failed(e)
+    }
+}
+
+/// The most redirects a fetch follows.
+const MAX_REDIRECTS: usize = 10;
 
 /// What's known about a download, kept beside its body.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -158,31 +190,39 @@ impl Fetches {
     fn client(&self) -> Result<&reqwest::Client, String> {
         self.client
             .get_or_init(|| {
-                reqwest::Client::builder()
+                let builder = reqwest::Client::builder()
                     .user_agent(self.config.user_agent.clone())
                     .timeout(Duration::from_secs(self.config.timeout_secs))
-                    .build()
-                    .map_err(|e| {
-                        format!("couldn't make the client for fetching: {}", error_chain(&e))
-                    })
+                    // Followed here, so each host is checked before it's reached.
+                    .redirect(reqwest::redirect::Policy::none());
+                let builder = if self.config.private_addresses {
+                    builder
+                } else {
+                    builder.dns_resolver(Arc::new(PublicOnly))
+                };
+                builder.build().map_err(|e| {
+                    format!("couldn't make the client for fetching: {}", error_chain(&e))
+                })
             })
             .as_ref()
             .map_err(Clone::clone)
     }
 
     /// The latest download of `url`, fetched now if there's none younger than the maximum age at `now`, or if `refresh` asks for it, and whether it came from the cache.
+    ///
+    /// `check` is given each host before it's reached, and the hosts a cached download came from, and stops the fetch with the error it gives.
     pub async fn get(
         &self,
         url: &str,
         refresh: bool,
         now: i64,
+        check: Check<'_>,
     ) -> Result<(Download, bool), String> {
         let parsed = reqwest::Url::parse(url).map_err(|e| format!("{url:?} isn't a URL: {e}"))?;
-        if !matches!(parsed.scheme(), "http" | "https") {
-            return Err(format!(
-                "only http and https URLs can be fetched, not {url:?}"
-            ));
-        }
+        let host = self.reachable(&parsed)?;
+        check(host.clone()).await?;
+        // The hosts checked for this fetch, so a redirect back to one isn't checked again.
+        let mut checked = vec![host];
         // As parsed, so URLs differing only in how they're written share a download, and the URL recorded is the one fetched.
         let url = parsed.as_str().to_owned();
         let url = url.as_str();
@@ -190,9 +230,27 @@ impl Fetches {
             let mut busy = self.busy.lock().expect("the lock isn't poisoned");
             busy.entry(url.to_owned()).or_default().clone()
         };
-        let held = lock.lock().await;
-        let result = self.get_held(url, parsed, refresh, now).await;
-        drop(held);
+        // A host still to be checked is checked with the URL's lock let go, since that can wait on the user, and the fetch then starts again, as another may have fetched it meanwhile.
+        let result = loop {
+            let held = lock.lock().await;
+            let result = self
+                .get_held(url, parsed.clone(), refresh, now, &checked)
+                .await;
+            drop(held);
+            match result {
+                Err(Unchecked { host, url: next }) => {
+                    let checking = check(host.clone()).await;
+                    if let Err(e) = checking {
+                        break Err(match next {
+                            Some(next) => format!("{url} redirected to {next}, and {e}"),
+                            None => e,
+                        });
+                    }
+                    checked.push(host);
+                }
+                Ok(result) => break result,
+            }
+        };
         // The last to finish with the URL removes its lock, so the map holds only URLs being fetched.
         let mut busy = self.busy.lock().expect("the lock isn't poisoned");
         if Arc::strong_count(&lock) == 2 {
@@ -207,20 +265,37 @@ impl Fetches {
         parsed: reqwest::Url,
         refresh: bool,
         now: i64,
-    ) -> Result<(Download, bool), String> {
+        checked: &[String],
+    ) -> Result<Result<(Download, bool), String>, Unchecked> {
         let max_age =
             i64::try_from(self.config.max_age_secs.saturating_mul(1000)).unwrap_or(i64::MAX);
         if !refresh
             && let Some(download) = self.latest(url).await
             && now.saturating_sub(download.fetched_at) <= max_age
         {
-            return Ok((download, true));
+            // Whoever fetched it was let reach where it was redirected to, which this caller may not be.
+            if download.final_url != url
+                && let Ok(final_url) = reqwest::Url::parse(&download.final_url)
+            {
+                match self.reachable(&final_url) {
+                    Err(e) => return Ok(Err(e)),
+                    Ok(host) if !checked.contains(&host) => {
+                        return Err(Unchecked { host, url: None });
+                    }
+                    Ok(_) => {}
+                }
+            }
+            return Ok(Ok((download, true)));
         }
-        let (download, body) = self.download(url, parsed, now).await?;
-        self.store(&download, &body)
+        let (download, body) = match self.download(url, parsed, now, checked).await? {
+            Ok(fetched) => fetched,
+            Err(e) => return Ok(Err(e)),
+        };
+        Ok(self
+            .store(&download, &body)
             .await
-            .map_err(|e| format!("couldn't keep the download: {e:#}"))?;
-        Ok((download, false))
+            .map(|()| (download, false))
+            .map_err(|e| format!("couldn't keep the download: {e:#}")))
     }
 
     async fn download(
@@ -228,17 +303,61 @@ impl Fetches {
         url: &str,
         parsed: reqwest::Url,
         now: i64,
-    ) -> Result<(Download, Vec<u8>), String> {
-        let mut response = self
-            .client()?
-            .get(parsed)
-            .send()
-            .await
-            .map_err(|e| format!("couldn't fetch {url}: {}", error_chain(&e)))?;
+        checked: &[String],
+    ) -> Result<Result<(Download, Vec<u8>), String>, Unchecked> {
+        Ok(
+            match self.download_checked(url, parsed, now, checked).await {
+                Ok(fetched) => Ok(fetched),
+                Err(Stop::Failed(e)) => Err(e),
+                Err(Stop::Unchecked(unchecked)) => return Err(unchecked),
+            },
+        )
+    }
+
+    async fn download_checked(
+        &self,
+        url: &str,
+        parsed: reqwest::Url,
+        now: i64,
+        checked: &[String],
+    ) -> Result<(Download, Vec<u8>), Stop> {
+        let mut next = parsed;
+        let mut redirects = 0;
+        let mut response = loop {
+            let response = self
+                .client()?
+                .get(next.clone())
+                .send()
+                .await
+                .map_err(|e| format!("couldn't fetch {url}: {}", error_chain(&e)))?;
+            let location = response
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|v| v.to_str().ok());
+            let Some(location) = location.filter(|_| response.status().is_redirection()) else {
+                break response;
+            };
+            if redirects == MAX_REDIRECTS {
+                return Err(format!("{url} redirected more than {MAX_REDIRECTS} times").into());
+            }
+            redirects += 1;
+            next = next.join(location).map_err(|e| {
+                format!("{next} redirected to {location:?}, which isn't a URL: {e}")
+            })?;
+            let host = self.reachable(&next)?;
+            if !checked.contains(&host) {
+                // Let go of before waiting on the check, so the connection isn't held open meanwhile.
+                drop(response);
+                return Err(Stop::Unchecked(Unchecked {
+                    host,
+                    url: Some(next),
+                }));
+            }
+        };
         let max = self.config.max_bytes;
         let too_large = || format!("{url} is larger than the {} limit", size(max));
         if response.content_length().is_some_and(|n| n > max) {
-            return Err(too_large());
+            return Err(too_large().into());
         }
         let final_url = response.url().to_string();
         let status = response.status().as_u16();
@@ -262,7 +381,7 @@ impl Fetches {
             .map_err(|e| format!("couldn't fetch {url}: {}", error_chain(&e)))?
         {
             if (body.len() + chunk.len()) as u64 > max {
-                return Err(too_large());
+                return Err(too_large().into());
             }
             body.extend_from_slice(&chunk);
         }
@@ -365,6 +484,89 @@ impl Fetches {
 
     fn download_dir(&self, id: &str) -> PathBuf {
         self.root.join("downloads").join(id)
+    }
+
+    /// The host `url` fetches from, as grants name it, or why it can't be fetched from: it isn't http or https, or it's an address fetches can't reach.
+    ///
+    /// A name resolving to such an address is refused when it's resolved, by [`PublicOnly`].
+    fn reachable(&self, url: &reqwest::Url) -> Result<String, String> {
+        if !matches!(url.scheme(), "http" | "https") {
+            return Err(format!(
+                "only http and https URLs can be fetched, not {:?}",
+                url.as_str()
+            ));
+        }
+        let host = fools_bar_protocol::grants::host_of_parsed(url)
+            .ok_or_else(|| format!("{url} has no host"))?;
+        let address = match url.host() {
+            Some(url::Host::Ipv4(ip)) => Some(IpAddr::V4(ip)),
+            Some(url::Host::Ipv6(ip)) => Some(IpAddr::V6(ip)),
+            _ => None,
+        };
+        if !self.config.private_addresses
+            && let Some(ip) = address
+            && !is_public(ip)
+        {
+            return Err(format!(
+                "{host} is a private address, which fetches can't reach"
+            ));
+        }
+        Ok(host)
+    }
+}
+
+/// Resolves names as the system does, refusing any that resolve to an address that isn't public.
+struct PublicOnly;
+
+impl reqwest::dns::Resolve for PublicOnly {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        Box::pin(async move {
+            let host = name.as_str().to_owned();
+            let addresses: Vec<SocketAddr> =
+                tokio::net::lookup_host((host.as_str(), 0)).await?.collect();
+            if let Some(private) = addresses.iter().find(|a| !is_public(a.ip())) {
+                let error = format!(
+                    "{host} resolves to {}, a private address, which fetches can't reach",
+                    private.ip()
+                );
+                return Err(error.into());
+            }
+            let addresses: reqwest::dns::Addrs = Box::new(addresses.into_iter());
+            Ok(addresses)
+        })
+    }
+}
+
+/// Whether `ip` is on the public internet: not loopback, private, link-local, shared, reserved, multicast or unspecified.
+fn is_public(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => {
+            let [a, b, ..] = ip.octets();
+            !(ip.is_loopback()
+                || ip.is_private()
+                || ip.is_link_local()
+                || ip.is_unspecified()
+                || ip.is_broadcast()
+                || ip.is_multicast()
+                || ip.is_documentation()
+                // Shared address space, for carrier-grade NAT.
+                || (a == 100 && (64..128).contains(&b))
+                || a == 0
+                || a >= 240)
+        }
+        IpAddr::V6(ip) => {
+            if let Some(v4) = ip.to_ipv4_mapped() {
+                return is_public(IpAddr::V4(v4));
+            }
+            let first = ip.segments()[0];
+            !(ip.is_loopback()
+                || ip.is_unspecified()
+                || ip.is_multicast()
+                // Unique local addresses.
+                || (first & 0xfe00) == 0xfc00
+                // Link-local addresses.
+                || (first & 0xffc0) == 0xfe80)
+        }
     }
 }
 
@@ -633,6 +835,28 @@ mod tests {
         );
         assert_eq!(url("https://example.com/files/").as_deref(), Some("files"));
         assert_eq!(url("https://example.com/"), None);
+    }
+
+    #[test]
+    fn tells_public_addresses_apart() {
+        for ip in ["93.184.215.14", "2606:2800:21f:cb07:6820:80da:af6b:8b2c"] {
+            assert!(is_public(ip.parse().unwrap()), "{ip}");
+        }
+        for ip in [
+            "127.0.0.1",
+            "10.1.2.3",
+            "172.16.0.1",
+            "192.168.1.1",
+            "169.254.169.254",
+            "100.64.0.1",
+            "0.0.0.0",
+            "::1",
+            "fe80::1",
+            "fd00::1",
+            "::ffff:127.0.0.1",
+        ] {
+            assert!(!is_public(ip.parse().unwrap()), "{ip}");
+        }
     }
 
     #[test]

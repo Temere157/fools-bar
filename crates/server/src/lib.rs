@@ -5,6 +5,7 @@
 
 mod agents;
 mod fetch;
+mod grants;
 mod provider;
 mod repositories;
 mod sandbox;

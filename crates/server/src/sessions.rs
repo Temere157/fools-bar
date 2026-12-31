@@ -23,12 +23,14 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
+use fools_bar_protocol::grants;
 use fools_bar_protocol::schema::{
     self, Author, Index, Instance, Message, MessageStatus, Pending, Role, Session, SessionStatus,
     ToolCall,
 };
 use fools_bar_protocol::{DocId, SessionId};
 use futures::StreamExt;
+use tokio::sync::watch;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
@@ -92,6 +94,12 @@ pub async fn supervise(
                 // Removed at once, so clients holding it are told it's gone and nothing brings it back meanwhile.
                 if let Err(e) = store.remove(&DocId::Session(id.clone())) {
                     tracing::error!("couldn't remove session {id}'s document: {e:#}");
+                }
+                let removed = store
+                    .get(&DocId::Grants)
+                    .and_then(|g| g.change(|tx| grants::remove_session(tx, id)));
+                if let Err(e) = removed {
+                    tracing::error!("couldn't remove session {id}'s grants: {e:#}");
                 }
             }
             removals.spawn(remove(
@@ -871,6 +879,9 @@ impl SessionTask {
                     id
                 }
             };
+            let (waiting, mut waits) = watch::channel(false);
+            // Whether the index shows the session waiting on the user, which the call can finish without the select seeing it stop.
+            let mut shown_waiting = false;
             let outcome = match (tool, call.parsed_arguments()) {
                 (Err(error), _) => Err(error),
                 (Ok(_), None) => Err(invalid_arguments(&session, reply)),
@@ -882,8 +893,10 @@ impl SessionTask {
                         fetches: &self.fetches,
                         session: &self.id,
                         agent: &agent.author,
+                        template: &agent.template.name,
                         call: &call.id,
                         clock: &*self.config.clock,
+                        waiting: &waiting,
                     };
                     // Dropping the tool's future stops it, killing any command it runs.
                     let run = tool.run(cx, arguments);
@@ -903,6 +916,19 @@ impl SessionTask {
                                 );
                                 *slot = None;
                             }
+                            // Waiting on the user could take any time, so the slot is better used by another session meanwhile.
+                            result = waits.changed() => {
+                                if result.is_ok() {
+                                    shown_waiting = *waits.borrow_and_update();
+                                    if shown_waiting {
+                                        tracing::info!("session {}: call {} is waiting on the user", self.id, call.id);
+                                        *slot = None;
+                                        self.set_status(SessionStatus::Waiting)?;
+                                    } else {
+                                        self.set_status(SessionStatus::Running)?;
+                                    }
+                                }
+                            }
                             result = changed.changed() => {
                                 if result.is_ok() && self.held(doc) {
                                     return Ok(Ended::Stopped);
@@ -912,6 +938,10 @@ impl SessionTask {
                     }
                 }
             };
+            drop(waiting);
+            if shown_waiting {
+                self.set_status(SessionStatus::Running)?;
+            }
             let (details, failed) = match outcome {
                 Ok(details) => (details, false),
                 Err(error) => (tools::failure(error), true),
@@ -922,6 +952,7 @@ impl SessionTask {
                 schema::set_finished(tx, &result, now);
                 schema::set_message_status(tx, &result, MessageStatus::Complete)
             })?;
+            self.forget_requests(Some(&call.id))?;
         }
         Ok(Ended::Complete)
     }
@@ -981,6 +1012,25 @@ impl SessionTask {
                 schema::set_received(tx, &m.id, now);
             }
         })?;
+        // Nothing waits on them any more.
+        self.forget_requests(None)?;
+        Ok(())
+    }
+
+    /// Removes what the session's call `call`, or every call of it, asked the user, so a call that's done or stopped isn't left asking.
+    fn forget_requests(&self, call: Option<&str>) -> anyhow::Result<()> {
+        let doc = self.store.get(&DocId::Grants)?;
+        let id = &self.id;
+        let asked = doc.read(|d| {
+            grants::Grants::read(d).is_ok_and(|g| {
+                g.requests
+                    .iter()
+                    .any(|r| &r.session == id && call.is_none_or(|c| r.call == c))
+            })
+        });
+        if asked {
+            doc.change(|tx| grants::remove_requests(tx, id, call))?;
+        }
         Ok(())
     }
 

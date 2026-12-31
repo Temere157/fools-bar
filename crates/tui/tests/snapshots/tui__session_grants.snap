@@ -1,0 +1,16 @@
+---
+source: crates/tui/tests/tui.rs
+expression: "harness.screen_sized(100, 12)"
+---
+"┌grants · fetcher──────────────────────────────────────────────────────────────────────────────────┐"
+"│> denied  fetch example.com and its subdomains  in this session                                   │"
+"│                                                                                                  │"
+"│                                                                                                  │"
+"│                                                                                                  │"
+"│                                                                                                  │"
+"│                                                                                                  │"
+"│                                                                                                  │"
+"│                                                                                                  │"
+"│                                                                                                  │"
+"└──────────────────────────────────────────────────────────────────────────────────────────────────┘"
+"connected · ↑↓ grant · y allow · n deny · a ask · x remove · esc back                               "

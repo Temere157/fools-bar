@@ -3,6 +3,7 @@
 //! The index is a map from session id to an entry with the session's title, creation time and status, how many of its messages the user is shown as new and how many of those they've seen, and its links to other sessions, keyed by their kind and the other session.
 //! An entry also records when the user archived the session, while it's archived, and when they deleted it, once they have: a deleted session's entry stays as its tombstone, so its title still labels what it wrote elsewhere and the server and every client know not to bring its document back.
 //! The catalogue is a map from the name of each agent template the server offers to what clients show of it.
+//! The grants document holds what the user has allowed, denied or asked to be asked about, and the requests waiting on them, as the [grants](crate::grants) module describes.
 //! A session's document holds the list of its messages, and once it has chosen them, its agents and its repositories.
 //! Each repository is a map under the name of its directory in the sandbox, holding the URL it's cloned from and the branch to start on, written by the client that adds it, and the commit it was cloned at or why it couldn't be, and what the session's agents have been told of it, written by the server.
 //! Each export of a branch's commits is a map under its id, written by the server, naming the repository and branch it was taken from and the commits it holds.
@@ -44,8 +45,14 @@ pub fn new_doc(id: &DocId) -> Automerge {
         DocId::Index => ("sessions", ObjType::Map),
         DocId::Session(_) => ("messages", ObjType::List),
         DocId::Agents => ("agents", ObjType::Map),
+        DocId::Grants => ("grants", ObjType::Map),
     };
     tx.put_object(ROOT, key, kind).expect("root is a map");
+    // Requests are kept beside the grants that answer them.
+    if *id == DocId::Grants {
+        tx.put_object(ROOT, "requests", ObjType::Map)
+            .expect("root is a map");
+    }
     tx.commit();
     doc.set_actor(ActorId::random());
     doc
@@ -59,7 +66,7 @@ pub enum SchemaError {
     Missing(&'static str),
 }
 
-fn check_version(doc: &impl ReadDoc) -> Result<(), SchemaError> {
+pub(crate) fn check_version(doc: &impl ReadDoc) -> Result<(), SchemaError> {
     match get_scalar(doc, &ROOT, "version").and_then(|v| v.as_u64()) {
         Some(v) if v > VERSION => Err(SchemaError::TooNew(v)),
         Some(_) => Ok(()),
@@ -67,29 +74,29 @@ fn check_version(doc: &impl ReadDoc) -> Result<(), SchemaError> {
     }
 }
 
-fn get_scalar(doc: &impl ReadDoc, obj: &ObjId, key: &str) -> Option<ScalarValue> {
+pub(crate) fn get_scalar(doc: &impl ReadDoc, obj: &ObjId, key: &str) -> Option<ScalarValue> {
     match doc.get(obj, key).ok()?? {
         (Value::Scalar(v), _) => Some(v.into_owned()),
         _ => None,
     }
 }
 
-fn get_obj(doc: &impl ReadDoc, obj: &ObjId, key: &str) -> Option<ObjId> {
+pub(crate) fn get_obj(doc: &impl ReadDoc, obj: &ObjId, key: &str) -> Option<ObjId> {
     match doc.get(obj, key).ok()?? {
         (Value::Object(_), id) => Some(id),
         _ => None,
     }
 }
 
-fn get_string(doc: &impl ReadDoc, obj: &ObjId, key: &str) -> Option<String> {
+pub(crate) fn get_string(doc: &impl ReadDoc, obj: &ObjId, key: &str) -> Option<String> {
     get_scalar(doc, obj, key).and_then(|v| v.as_str().map(str::to_owned))
 }
 
-fn get_i64(doc: &impl ReadDoc, obj: &ObjId, key: &str) -> Option<i64> {
+pub(crate) fn get_i64(doc: &impl ReadDoc, obj: &ObjId, key: &str) -> Option<i64> {
     get_scalar(doc, obj, key).and_then(|v| v.as_i64())
 }
 
-fn get_u64(doc: &impl ReadDoc, obj: &ObjId, key: &str) -> Option<u64> {
+pub(crate) fn get_u64(doc: &impl ReadDoc, obj: &ObjId, key: &str) -> Option<u64> {
     get_scalar(doc, obj, key).and_then(|v| v.as_u64())
 }
 
@@ -140,6 +147,8 @@ string_enum! {
         Running = "running",
         /// Generating a reply.
         Streaming = "streaming",
+        /// A tool call is waiting for the user to answer whether it may go on, such as by fetching from a host they haven't allowed.
+        Waiting = "waiting",
     }
 }
 

@@ -1,0 +1,60 @@
+---
+source: crates/web/tests/ui.rs
+expression: "harness.render(|| view! { <RequestsView/> }.into_any())"
+---
+<section class="page requests">
+<header>
+<!>
+<h2>Requests</h2>
+</header>
+<div class="page-body">
+<div role="group" aria-label="Request to fetch from docs.example.com" class="request">
+<p class="asking">
+<strong>default</strong> wants to fetch from <code>docs.example.com</code>
+</p>
+<!>
+<ul class="asking-sessions">
+<li>
+<a href="sessions/1Ajszg3RAw2">fetcher</a>
+</li>
+<!>
+</ul>
+<label class="reach">Answer <select>
+<option value="once">just this once</option>
+<option value="session" selected>in this session</option>
+<option value="agent">for every default agent</option>
+<option value="everywhere">everywhere</option>
+<!>
+</select>
+</label>
+<ul class="choices">
+<li>
+<span class="choice">docs.example.com</span>
+<button type="button" class="allow">Allow</button>
+<button type="button" class="deny">Deny</button>
+</li>
+<li>
+<span class="choice">docs.example.com and its subdomains</span>
+<button type="button" class="allow">Allow</button>
+<button type="button" class="deny">Deny</button>
+</li>
+<li>
+<span class="choice">example.com and its subdomains</span>
+<button type="button" class="allow">Allow</button>
+<button type="button" class="deny">Deny</button>
+</li>
+<li class="expand">
+<span class="choice">example.com and its subdomains, widening the rule that allows example.com for every default agent</span>
+<button type="button">Widen and allow</button>
+</li>
+<li>
+<span class="choice">any public address</span>
+<button type="button" class="allow">Allow</button>
+<button type="button" class="deny">Deny</button>
+</li>
+<!>
+</ul>
+</div>
+<!>
+</div>
+</section>

@@ -24,7 +24,7 @@ What happens next depends on whether the repository needs a credential:
 
 The server determines whether a repository is public or private by attempting an anonymous fetch first.
 It asks for approval only when that fetch is refused for lack of authentication.
-How approval is requested and granted depends on the tools' approvals and on [notices](participants.md#still-to-do); remembering an approval for a repository across sessions may come later.
+How approval is requested and granted depends on the tools' approvals and on [notices](participants.md#still-to-do); these approvals are meant to move onto [grants](grants.md), which would also remember one across sessions.
 
 ### Credentials
 

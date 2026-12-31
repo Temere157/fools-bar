@@ -6,6 +6,7 @@ use std::time::Duration;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use fools_bar_protocol::SessionId;
 use fools_bar_protocol::connection::Connection;
+use fools_bar_protocol::grants::{Grants, Scope};
 use fools_bar_protocol::schema::{
     self, Author, Catalogue, Index, Instance, Link, LinkKind, MessageStatus, Session, SessionStatus,
 };
@@ -863,5 +864,84 @@ async fn renames_archives_and_deletes_sessions_with_commands() {
     insta::assert_snapshot!("deleted", harness.screen());
     let index = Index::read(harness.app.replica.doc(&DocId::Index).unwrap()).unwrap();
     assert!(index.is_deleted(&other));
+    shutdown.cancel();
+}
+
+#[tokio::test(start_paused = true)]
+async fn asks_before_a_fetch_and_lists_what_was_granted() {
+    let dir = tempfile::tempdir().unwrap();
+    let agents = dir.path().join("agents");
+    std::fs::create_dir(&agents).unwrap();
+    std::fs::write(agents.join("default.md"), "---\ntools: [fetch]\n---\n").unwrap();
+    let (socket, shutdown) = start_server_with_agents(dir.path(), false, Some(agents));
+    let mut harness = Harness::connect(&socket).await;
+    let id = SessionId::from_bytes([1; 8]);
+    let waiting = |r: &Replica| {
+        let index = Index::read(r.doc(&DocId::Index)?).ok()?;
+        let grants = Grants::read(r.doc(&DocId::Grants)?).ok()?;
+        // The reply making the call is finished before the call asks, but its document can arrive after the grants'.
+        let session = Session::read(r.doc(&DocId::Session(SessionId::from_bytes([1; 8])))?).ok()?;
+        (index.get(&SessionId::from_bytes([1; 8]))?.status == SessionStatus::Waiting
+            && !grants.requests.is_empty()
+            && session.messages.len() >= 3
+            && session.messages[1].status == MessageStatus::Complete)
+            .then_some(())
+    };
+
+    harness.keys("n").await;
+    harness.keys("fetcher").await;
+    harness.key(KeyCode::Enter).await;
+    harness
+        .keys(r#"!call fetch {"url": "https://docs.example.com/guide"}"#)
+        .await;
+    harness.key(KeyCode::Enter).await;
+    harness.pump_until(waiting).await;
+    insta::assert_snapshot!("asking", harness.screen_sized(100, 24));
+
+    // Denied in the session, the call fails without being fetched.
+    harness.keys("/deny 3").await;
+    harness.key(KeyCode::Enter).await;
+    let doc = DocId::Session(id.clone());
+    harness
+        .pump_until(|r| {
+            let session = Session::read(r.doc(&doc)?).ok()?;
+            let last = session.messages.last()?;
+            (session.messages.len() == 4 && last.status == MessageStatus::Complete).then_some(())
+        })
+        .await;
+    harness.wait_idle().await;
+    harness.keys("/grants").await;
+    harness.key(KeyCode::Enter).await;
+    insta::assert_snapshot!("session_grants", harness.screen_sized(100, 12));
+
+    // Asked again, the request is answered from the list of every request, everywhere.
+    harness.key(KeyCode::Esc).await;
+    harness
+        .keys(r#"!call fetch {"url": "https://docs.example.org/"}"#)
+        .await;
+    harness.key(KeyCode::Enter).await;
+    harness.pump_until(waiting).await;
+    harness.key(KeyCode::Esc).await;
+    harness.keys("r").await;
+    harness.key(KeyCode::Right).await;
+    harness.keys("ww").await;
+    insta::assert_snapshot!("requests", harness.screen_sized(100, 16));
+    harness.keys("n").await;
+    harness
+        .pump_until(|r| {
+            let grants = Grants::read(r.doc(&DocId::Grants)?).ok()?;
+            grants.requests.is_empty().then_some(())
+        })
+        .await;
+    harness.wait_idle().await;
+    harness.key(KeyCode::Esc).await;
+    harness.keys("g").await;
+    insta::assert_snapshot!("grants", harness.screen_sized(100, 8));
+    harness.keys("x").await;
+    let grants = Grants::read(harness.app.replica.doc(&DocId::Grants).unwrap()).unwrap();
+    assert!(
+        grants.grants.iter().all(|g| g.scope != Scope::Global),
+        "{grants:?}"
+    );
     shutdown.cancel();
 }

@@ -36,6 +36,10 @@ expression: "harness.render(move ||\n{\n    view!\n    { <SessionView id=view_id
 <!>
 <!>
 <!>
+<h3>Grants</h3>
+<!>
+<!--<() />-->
+<a href="sessions/1Ajszg3RAw2/grants" class="all-grants">Nothing granted yet</a>
 </aside>
 <ol class="messages">
 <li class="message  assistant">
@@ -62,6 +66,7 @@ expression: "harness.render(move ||\n{\n    view!\n    { <SessionView id=view_id
 <!>
 </div>
 <!>
+<!>
 </div>
 <!>
 <!>
@@ -73,6 +78,8 @@ expression: "harness.render(move ||\n{\n    view!\n    { <SessionView id=view_id
 <!>
 <!>
 </ol>
+<!>
+<!--<() />-->
 <form class="post">
 <!>
 <!--<() />-->

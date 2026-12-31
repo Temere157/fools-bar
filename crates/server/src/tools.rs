@@ -3,6 +3,7 @@
 //! No tool acts on the machine the server runs on: a tool either reads the server's own documents, fetches from the web into the server's [cache](crate::fetch), or runs commands in the session's [sandbox](crate::sandbox).
 //! How clients show a tool's calls is kept apart, in the tools crate both clients share, so a tool removed from here keeps its renderer there.
 
+use fools_bar_protocol::grants::FETCH;
 use fools_bar_protocol::schema::{
     self, Author, Catalogue, Export as ExportRecord, Index, Instance, Link, LinkKind,
     MessageStatus, Session, ToolResult,
@@ -12,8 +13,9 @@ use sha2::{Digest, Sha256};
 use std::time::Duration;
 
 use fools_bar_tools::details::{
-    Commit, CreateSession, Download, Export, Failure, Fetch, Import, ListSessions, ReadMessage,
-    ReadSession, SendMessage, SessionSummary, Shell, size, strip_escapes,
+    Commit, CreateSession, Download, Export, Failure, Fetch, HostAccess, Import, ListSessions,
+    ReadMessage, ReadSession, RequestAccess, SendMessage, SessionSummary, Shell, size,
+    strip_escapes,
 };
 use futures::FutureExt;
 use futures::future::BoxFuture;
@@ -21,6 +23,7 @@ use serde_json::{Value as Json, json};
 
 use crate::Clock;
 use crate::fetch::{Fetches, Form};
+use crate::grants;
 use crate::provider::{ToolSpec, utc, wrap};
 use crate::repositories::Repositories;
 use crate::sandbox::{self, Ending, Finished, Sandboxes};
@@ -36,10 +39,14 @@ pub struct Context<'a> {
     pub session: &'a SessionId,
     /// The agent that made it.
     pub agent: &'a Author,
+    /// The template the agent is an instance of.
+    pub template: &'a str,
     /// The call's id, unique within the session.
     pub call: &'a str,
     /// What the tool stamps what it writes with.
     pub clock: &'a dyn Clock,
+    /// Set while the call waits on the user, so the session can give up its slot and show that it needs them.
+    pub waiting: &'a tokio::sync::watch::Sender<bool>,
 }
 
 pub trait Tool: Send + Sync + 'static {
@@ -69,6 +76,7 @@ const TOOLS: &[&dyn Tool] = &[
     &ImportTool,
     &ListSessionsTool,
     &ReadSessionTool,
+    &RequestAccessTool,
     &SendMessageTool,
     &ShellTool,
 ];
@@ -1149,7 +1157,8 @@ impl Tool for FetchTool {
         "Fetches an http or https URL and reads it as text: an HTML page as Markdown, reduced to its article, JSON pretty-printed, and other text as it is. \
         A long text is read a page of lines at a time: call fetch again on the same URL with `offset` set to read on, or with `pattern` to find the lines matching a regular expression. \
         Fetches are cached for every agent, so reading on doesn't fetch the URL again; a result from the cache says when it was fetched, and `refresh` fetches it again. \
-        A body that isn't text, such as an image, a PDF or an archive, isn't shown; download it into your sandbox with the download tool, if you have it, to work on it there."
+        A body that isn't text, such as an image, a PDF or an archive, isn't shown; download it into your sandbox with the download tool, if you have it, to work on it there. \
+        Fetching from a host the user hasn't allowed asks them first, and waits for their answer."
     }
 
     fn parameters(&self) -> Json {
@@ -1190,7 +1199,13 @@ impl Tool for FetchTool {
                 .map(|p| regex::Regex::new(p).map(|r| (p, r)))
                 .transpose()
                 .map_err(|e| format!("`pattern` isn't a regular expression: {e}"))?;
-            let (download, cached) = cx.fetches.get(url, refresh, cx.clock.now_ms()).await?;
+            let (download, cached) = cx
+                .fetches
+                .get(url, refresh, cx.clock.now_ms(), &|host| {
+                    let cx = &cx;
+                    async move { grants::ensure(cx, FETCH, &host).await }.boxed()
+                })
+                .await?;
             let (form, text) = cx
                 .fetches
                 .text(&download, raw)
@@ -1448,7 +1463,8 @@ impl Tool for DownloadTool {
         "Fetches an http or https URL and writes its body, as it came, to a file in your sandbox, making the directories it's in, and says where it wrote it, without the content. \
         Given a directory, or nothing, it names the file as the server named it, or else by the last part of the URL. \
         Use it for what fetch can't show or you'd rather work on with commands, such as an archive, a PDF or a large JSON document. \
-        Fetches are cached for every agent, so downloading what was just fetched doesn't fetch it again; `refresh` fetches it again."
+        Fetches are cached for every agent, so downloading what was just fetched doesn't fetch it again; `refresh` fetches it again. \
+        Fetching from a host the user hasn't allowed asks them first, and waits for their answer."
     }
 
     fn parameters(&self) -> Json {
@@ -1483,7 +1499,13 @@ impl Tool for DownloadTool {
             } else {
                 format!("{}/{path}", sandbox::WORKSPACE)
             };
-            let (download, cached) = cx.fetches.get(url, refresh, cx.clock.now_ms()).await?;
+            let (download, cached) = cx
+                .fetches
+                .get(url, refresh, cx.clock.now_ms(), &|host| {
+                    let cx = &cx;
+                    async move { grants::ensure(cx, FETCH, &host).await }.boxed()
+                })
+                .await?;
             let body = cx
                 .fetches
                 .body(&download)
@@ -1541,6 +1563,101 @@ impl Tool for DownloadTool {
             details.cached,
         );
         Some(format!("{text}\nWritten to {}.", details.path))
+    }
+}
+
+/// The most hosts `request_access` asks about in one call.
+const MOST_HOSTS: usize = 20;
+
+struct RequestAccessTool;
+
+impl Tool for RequestAccessTool {
+    fn name(&self) -> &'static str {
+        "request_access"
+    }
+
+    fn description(&self) -> &'static str {
+        "Asks the user, all at once, to let you fetch from the hosts a task will need, so they can answer once before you start rather than at each fetch. \
+        It waits for their answers and says which hosts you may fetch from; hosts they've already allowed or denied are answered at once without asking."
+    }
+
+    fn parameters(&self) -> Json {
+        json!({
+            "type": "object",
+            "properties": {
+                "hosts": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "The hosts, such as `docs.rs`, or URLs on them.",
+                },
+                "reason": { "type": "string", "description": "What you need them for, in a sentence, shown to the user." },
+            },
+            "required": ["hosts", "reason"],
+        })
+    }
+
+    /// Asking again finds the requests the first run made, and their answers.
+    fn idempotent(&self) -> bool {
+        true
+    }
+
+    fn run<'a>(&'a self, cx: Context<'a>, arguments: Json) -> BoxFuture<'a, Result<Json, String>> {
+        async move {
+            let Some(given) = arguments.get("hosts").and_then(Json::as_array) else {
+                return Err("`hosts` must be a list of hosts".to_owned());
+            };
+            let reason = optional_string(&arguments, "reason")?
+                .map(str::trim)
+                .filter(|r| !r.is_empty())
+                .ok_or("`reason` must say what you need them for")?;
+            let mut hosts: Vec<String> = Vec::new();
+            for host in given {
+                let host = host.as_str().ok_or("`hosts` must be a list of strings")?;
+                let host = if host.contains("://") {
+                    fools_bar_protocol::grants::host_of(host)?
+                } else {
+                    fools_bar_protocol::grants::host_of(&format!("https://{}", host.trim()))
+                        .map_err(|_| format!("{host:?} isn't a host"))?
+                };
+                if !hosts.contains(&host) {
+                    hosts.push(host);
+                }
+            }
+            if hosts.is_empty() {
+                return Err("`hosts` is empty".to_owned());
+            }
+            if hosts.len() > MOST_HOSTS {
+                return Err(format!("ask for at most {MOST_HOSTS} hosts at once"));
+            }
+            let outcomes = grants::ensure_all(&cx, FETCH, &hosts, Some(reason)).await?;
+            let details = RequestAccess {
+                reason: reason.to_owned(),
+                hosts: hosts
+                    .into_iter()
+                    .zip(outcomes)
+                    .map(|(host, outcome)| HostAccess {
+                        host,
+                        allowed: outcome.is_ok(),
+                        refused: outcome.err(),
+                    })
+                    .collect(),
+            };
+            Ok(serde_json::to_value(details).expect("details serialize"))
+        }
+        .boxed()
+    }
+
+    fn for_model(&self, details: &Json) -> Option<String> {
+        let details: RequestAccess = serde_json::from_value(details.clone()).ok()?;
+        let lines: Vec<String> = details
+            .hosts
+            .iter()
+            .map(|h| match &h.refused {
+                None => format!("- {}: you may fetch from it", h.host),
+                Some(why) => format!("- {}: refused, as {why}", h.host),
+            })
+            .collect();
+        Some(lines.join("\n"))
     }
 }
 

@@ -1,0 +1,39 @@
+---
+source: crates/web/tests/ui.rs
+expression: "harness.render(move || view! { <SessionGrantsView id=view_id/> }.into_any())"
+---
+<section class="page session-grants">
+<header>
+<!>
+<h2>Grants for fetcher</h2>
+<a href="sessions/1Ajszg3RAw2" class="to-session">Back to the session</a>
+</header>
+<div class="page-body">
+<h3>This session</h3>
+<ul class="grant-list">
+<li class="grant">
+<span class="effect ask">ask</span> <span class="action">fetch</span> <code>example.com and its subdomains</code>
+<button type="button" aria-label="Remove the rule for example.com and its subdomains" class="remove">Remove</button>
+</li>
+<!>
+</ul>
+<h3>From wider grants</h3>
+<ul class="grant-list inherited">
+<li class="grant">
+<span class="effect allow">allowed</span> <span class="action">fetch</span> <code>example.com</code> <span class="scope">For every default agent</span>
+<span class="overrides">
+<button type="button">Deny here</button>
+<button type="button">Ask here</button>
+<!>
+</span>
+</li>
+<li class="grant">
+<span class="effect deny">denied</span> <span class="action">fetch</span> <code>example.com and its subdomains</code> <span class="scope">Everywhere</span>
+<span class="overrides">
+<span class="overridden">overridden here: ask</span>
+</span>
+</li>
+<!>
+</ul>
+</div>
+</section>
