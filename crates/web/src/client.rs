@@ -595,6 +595,13 @@ impl Client {
         self.edit(id, commands::stop);
     }
 
+    /// Adds the user's reaction `emoji` to the message `message`, or takes it off if they have it.
+    pub fn react(&self, id: &SessionId, message: &str, emoji: &str) {
+        self.edit(id, |tx, cx| {
+            schema::toggle_reaction(tx, message, emoji, &Author::User, cx.now)
+        });
+    }
+
     /// Makes a change to a session the user asked for, given what it needs to know of this client.
     fn edit(&self, id: &SessionId, f: impl FnOnce(&mut Transaction<'_>, &Context<'_>)) {
         let (now, user_agent) = self

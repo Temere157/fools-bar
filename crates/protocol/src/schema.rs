@@ -259,6 +259,25 @@ impl Author {
 }
 
 impl Author {
+    /// The author as a reaction's key names it: `user`, `agent:` and the agent's name, or `system:` and the part of the server.
+    fn key(&self) -> String {
+        match self.name() {
+            None => self.kind().to_owned(),
+            Some(name) => format!("{}:{name}", self.kind()),
+        }
+    }
+
+    fn from_key(key: &str) -> Option<Self> {
+        match key.split_once(':') {
+            None if key == "user" => Some(Author::User),
+            Some(("agent", name)) => Some(Author::Agent(name.to_owned())),
+            Some(("system", name)) => Some(Author::System(name.to_owned())),
+            _ => None,
+        }
+    }
+}
+
+impl Author {
     /// The author's name as clients show it: "you" for the user, an agent's id, or "system".
     pub fn label(&self) -> &str {
         match self {
@@ -982,6 +1001,26 @@ pub struct Message {
     pub continues: bool,
     /// Whether this is a notice from the server that only informs, so it asks nobody for a reply: agents are handed it with the rest of the conversation, but it doesn't start one replying.
     pub informs: bool,
+    /// The reactions to it, in the order they were added.
+    pub reactions: Vec<Reaction>,
+}
+
+/// An emoji someone put on a message, as a reply too small to be a message of its own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reaction {
+    pub emoji: String,
+    pub by: Author,
+    /// When it was added, in milliseconds since the Unix epoch, by the clock of whoever added it.
+    pub created: i64,
+    /// When the server first saw it, for the user's; the server adds its agents' itself.
+    pub received: Option<i64>,
+}
+
+impl Reaction {
+    /// When it was added, by the server's clock where it has one, as [`Message::sent`] is.
+    pub fn sent(&self) -> i64 {
+        self.received.unwrap_or(self.created)
+    }
 }
 
 /// A tool call a reply makes.
@@ -1413,6 +1452,7 @@ impl Session {
                     stop: kind.as_deref() == Some(STOP_KIND),
                     continues: kind.as_deref() == Some(CONTINUE_KIND),
                     informs: kind.as_deref() == Some(INFORMS_KIND),
+                    reactions: read_reactions(doc, &obj),
                 })
             })
             .collect();
@@ -1540,6 +1580,26 @@ impl Message {
             && !self.text.is_empty()
     }
 
+    /// Whether it can be reacted to: anything with text but tools' results, which show with the calls they answer.
+    pub fn reactable(&self) -> bool {
+        self.result.is_none() && !self.text.trim().is_empty()
+    }
+
+    /// Its reactions by emoji, each with who added it, in the order each emoji was first added.
+    pub fn reactions_by_emoji(&self) -> Vec<(&str, Vec<&Author>)> {
+        let mut grouped: Vec<(&str, Vec<&Author>)> = Vec::new();
+        for reaction in &self.reactions {
+            match grouped
+                .iter_mut()
+                .find(|(emoji, _)| *emoji == reaction.emoji)
+            {
+                Some((_, by)) => by.push(&reaction.by),
+                None => grouped.push((&reaction.emoji, vec![&reaction.by])),
+            }
+        }
+        grouped
+    }
+
     /// When the message was sent, in milliseconds since the Unix epoch, by the server's clock where it has one.
     ///
     /// That is when the server first saw a user's message, falling back to when the client wrote it, and when the server wrote anyone else's.
@@ -1613,6 +1673,138 @@ pub fn push_message(
         .expect("message is a map");
     tx.splice_text(&body, 0, 0, text)
         .expect("text is a text object");
+    // Made with the message, so two replicas reacting to it first at once don't each make one and keep only one's.
+    tx.put_object(&msg, "reactions", ObjType::Map)
+        .expect("message is a map");
+}
+
+/// The emoji `text` names, as an emoji or a shortcode such as `:+1:` or `thumbsup`, written as the emoji itself, or `None` if it names none.
+///
+/// Reactions are only ever single emoji, so clients can lay them out alike and a model can't use one to say more than a reaction should.
+pub fn emoji(text: &str) -> Option<&'static str> {
+    let text = text.trim();
+    if let Some(emoji) = emojis::get(text) {
+        return Some(emoji.as_str());
+    }
+    let name = text.strip_prefix(':').unwrap_or(text);
+    let name = name.strip_suffix(':').unwrap_or(name);
+    emojis::get_by_shortcode(name).map(|e| e.as_str())
+}
+
+/// The key of `by`'s reaction `emoji` in a message's reactions.
+///
+/// The reactions are one flat map, rather than a map of maps by emoji, so two replicas adding the first of an emoji at once can't each make its map and keep only one's.
+fn reaction_key(emoji: &str, by: &Author) -> String {
+    format!("{emoji} {}", by.key())
+}
+
+fn read_reactions(doc: &impl ReadDoc, msg: &ObjId) -> Vec<Reaction> {
+    let Some(map) = get_obj(doc, msg, "reactions") else {
+        return Vec::new();
+    };
+    let mut reactions: Vec<Reaction> = doc
+        .map_range(&map, ..)
+        .filter_map(|item| {
+            let (emoji, by) = item.key.split_once(' ')?;
+            let obj = item.id();
+            Some(Reaction {
+                emoji: emoji.to_owned(),
+                by: Author::from_key(by)?,
+                created: get_i64(doc, &obj, "created")?,
+                received: get_i64(doc, &obj, "received"),
+            })
+        })
+        .collect();
+    reactions
+        .sort_by(|a, b| (a.created, &a.emoji, a.by.key()).cmp(&(b.created, &b.emoji, b.by.key())));
+    reactions
+}
+
+/// Adds `by`'s reaction `emoji` to the message `id`, returning whether the message exists.
+///
+/// One already there is left as it is, keeping when it was first added.
+pub fn add_reaction(
+    tx: &mut impl Transactable,
+    id: &str,
+    emoji: &str,
+    by: &Author,
+    created: i64,
+) -> bool {
+    let Some(msg) = find_message(tx, id) else {
+        return false;
+    };
+    let map = match get_obj(tx, &msg, "reactions") {
+        Some(map) => map,
+        None => tx
+            .put_object(&msg, "reactions", ObjType::Map)
+            .expect("message is a map"),
+    };
+    let key = reaction_key(emoji, by);
+    if get_obj(tx, &map, &key).is_none() {
+        let reaction = tx
+            .put_object(&map, key.as_str(), ObjType::Map)
+            .expect("reactions is a map");
+        tx.put(&reaction, "created", created)
+            .expect("reaction is a map");
+    }
+    true
+}
+
+/// Removes `by`'s reaction `emoji` from the message `id`, returning whether it had one.
+pub fn remove_reaction(tx: &mut impl Transactable, id: &str, emoji: &str, by: &Author) -> bool {
+    let Some(map) = find_message(tx, id).and_then(|msg| get_obj(tx, &msg, "reactions")) else {
+        return false;
+    };
+    let key = reaction_key(emoji, by);
+    if get_obj(tx, &map, &key).is_none() {
+        return false;
+    }
+    tx.delete(&map, key.as_str()).expect("reactions is a map");
+    true
+}
+
+/// Adds `by`'s reaction `emoji` to the message `id` if it hasn't one, and removes it if it has, as clicking a reaction does.
+pub fn toggle_reaction(
+    tx: &mut impl Transactable,
+    id: &str,
+    emoji: &str,
+    by: &Author,
+    created: i64,
+) {
+    if !remove_reaction(tx, id, emoji, by) {
+        add_reaction(tx, id, emoji, by, created);
+    }
+}
+
+/// The user's reactions the server hasn't yet recorded seeing.
+fn unstamped(doc: &impl ReadDoc) -> Vec<ObjId> {
+    let Some(list) = get_obj(doc, &ROOT, "messages") else {
+        return Vec::new();
+    };
+    let user = Author::User.key();
+    doc.list_range(&list, ..)
+        .filter_map(|item| get_obj(doc, &item.id(), "reactions"))
+        .flat_map(|map| {
+            doc.map_range(&map, ..)
+                .filter(|item| item.key.split_once(' ').is_some_and(|(_, by)| by == user))
+                .map(|item| item.id())
+                .collect::<Vec<_>>()
+        })
+        .filter(|obj| get_i64(doc, obj, "received").is_none())
+        .collect()
+}
+
+/// Whether the session has reactions of the user's the server hasn't yet recorded seeing, reading only what it needs, as it's asked on every change while a reply is written.
+pub fn has_unstamped_reactions(doc: &impl ReadDoc) -> bool {
+    !unstamped(doc).is_empty()
+}
+
+/// Records when the server first saw the user's reactions it hasn't yet.
+pub fn stamp_reactions(tx: &mut impl Transactable, received: i64) {
+    for obj in unstamped(tx) {
+        tx.put(&obj, "received", received)
+            .expect("reaction is a map");
+    }
 }
 
 /// What a message's `kind` holds when it's the user stopping the session; an ordinary message has none.

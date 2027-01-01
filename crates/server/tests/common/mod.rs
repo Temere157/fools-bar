@@ -28,6 +28,16 @@ impl Clock for FixedClock {
     }
 }
 
+/// A clock a millisecond further on each time it's read, from where [`FixedClock`] stands, for tests that need to tell what happened first.
+#[derive(Default)]
+pub struct TickingClock(std::sync::atomic::AtomicI64);
+
+impl Clock for TickingClock {
+    fn now_ms(&self) -> i64 {
+        FixedClock.now_ms() + self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
 pub fn echo(continues: bool) -> Echo {
     Echo {
         delay: Duration::from_secs(1),
@@ -65,7 +75,33 @@ impl TestServer {
         agents: Option<PathBuf>,
         sandbox: Option<SandboxConfig>,
     ) -> Self {
-        Self::launch(dir, providers, agents, sandbox, None, local_fetches())
+        Self::launch(
+            dir,
+            providers,
+            agents,
+            sandbox,
+            None,
+            local_fetches(),
+            Box::new(FixedClock),
+        )
+    }
+
+    /// Starts a server as [`TestServer::with_agents`] does, telling the time by `clock`.
+    pub fn with_clock(
+        dir: &Path,
+        providers: Providers,
+        agents: Option<PathBuf>,
+        clock: impl Clock + 'static,
+    ) -> Self {
+        Self::launch(
+            dir,
+            providers,
+            agents,
+            SandboxConfig::from_env(),
+            None,
+            local_fetches(),
+            Box::new(clock),
+        )
     }
 
     /// Starts a server as [`TestServer::with_sandbox`] does, fetching as `fetch` says rather than letting fetches reach the tests' local servers.
@@ -82,13 +118,22 @@ impl TestServer {
             SandboxConfig::from_env(),
             None,
             fetch,
+            Box::new(FixedClock),
         )
     }
 
     /// Starts a server as [`TestServer::start`] does with the echo provider, serving the web UI's files from `web_root`.
     pub fn with_web_root(dir: &Path, web_root: PathBuf) -> Self {
         let providers = Providers::single(echo(true), "test");
-        Self::launch(dir, providers, None, None, Some(web_root), local_fetches())
+        Self::launch(
+            dir,
+            providers,
+            None,
+            None,
+            Some(web_root),
+            local_fetches(),
+            Box::new(FixedClock),
+        )
     }
 
     fn launch(
@@ -98,6 +143,7 @@ impl TestServer {
         sandbox: Option<SandboxConfig>,
         web_root: Option<PathBuf>,
         fetch: FetchConfig,
+        clock: Box<dyn Clock>,
     ) -> Self {
         let socket = dir.join("server.sock");
         let _ = std::fs::remove_file(&socket);
@@ -110,7 +156,7 @@ impl TestServer {
             agents_dir: agents,
             sandbox,
             fetch,
-            clock: Box::new(FixedClock),
+            clock,
         };
         let task = tokio::spawn(fools_bar_server::run(
             config,
@@ -246,6 +292,14 @@ impl Client {
     pub async fn continue_session(&mut self, id: &SessionId, message_id: &str) {
         self.replica.change(&DocId::Session(id.clone()), |tx| {
             schema::push_continue(tx, message_id, FixedClock.now_ms())
+        });
+        self.flush().await;
+    }
+
+    /// Toggles the user's reaction `emoji` on the message `message`, as a client does when the user clicks it.
+    pub async fn react(&mut self, id: &SessionId, message: &str, emoji: &str) {
+        self.replica.change(&DocId::Session(id.clone()), |tx| {
+            schema::toggle_reaction(tx, message, emoji, &Author::User, FixedClock.now_ms())
         });
         self.flush().await;
     }

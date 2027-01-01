@@ -1,0 +1,16 @@
+---
+source: crates/tui/tests/tui.rs
+expression: harness.screen()
+---
+"┌greeting────────────────────────────────────────┐"
+"│        echo · 1 token · 1.0 tok/s              │"
+"└────────────────────────────────────────────────┘"
+"┌command─────────────────────────────────────────┐"
+"│/react <emoji> [back]                           │"
+"│emoji: an emoji, or its shortcode such as :+1:; │"
+"│<emoji> has to be an emoji or a shortcode such a│"
+"└────────────────────────────────────────────────┘"
+"┌message─────────────────────────────────────────┐"
+"│/react nope▏                                    │"
+"└────────────────────────────────────────────────┘"
+"connected · esc hide                              "

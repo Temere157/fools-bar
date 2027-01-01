@@ -42,6 +42,12 @@ expression: "harness.render(move || view! { <SessionView id=view_id/> }.into_any
 <!--<() />-->
 <span class="text">hello world</span>
 <!>
+<div class="reactions empty">
+<!>
+<button type="button" aria-label="Add a reaction" aria-haspopup="menu" aria-expanded="false" class="add-reaction">+</button>
+<!>
+<!--<() />-->
+</div>
 <!>
 <!--<() />-->
 <!>
@@ -61,6 +67,8 @@ expression: "harness.render(move || view! { <SessionView id=view_id/> }.into_any
 <div class="text markdown">
 </div>
 <!>
+<!>
+<!--<() />-->
 <!>
 <!--<() />-->
 <!>

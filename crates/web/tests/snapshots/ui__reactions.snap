@@ -1,0 +1,131 @@
+---
+source: crates/web/tests/ui.rs
+expression: "harness.render(move ||\n{\n    view!\n    { <SessionView id=view_id on_open=Callback::new(|_| {})/> }.into_any()\n})"
+---
+<section class="session">
+<header>
+<!>
+<h2>reactions</h2>
+<!>
+<button type="button" aria-controls="session-details" aria-expanded="true" title="Hide the session's details" aria-label="Session details" class="details-toggle shown">
+<svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true">
+<rect x="2.5" y="3.5" width="15" height="13" rx="2" fill="none" stroke="currentColor" stroke-width="1.5">
+</rect>
+<rect class="pane" x="11.5" y="4.25" width="5.25" height="11.5" fill="currentColor">
+</rect>
+<line x1="11.5" y1="4" x2="11.5" y2="16" stroke="currentColor" stroke-width="1.5">
+</line>
+</svg>
+</button>
+</header>
+<aside id="session-details" aria-label="Session details" class="details">
+<h3>Agents</h3>
+<ul class="agents">
+<li>default<!>
+</li>
+<!>
+</ul>
+<!>
+<h3>Context</h3>
+<div title="Each kind's share of the prompt was counted by the model's tokenizer" class="context">
+<!>
+<div class="total">163 tokens</div>
+<div aria-hidden="true" class="bar">
+<span title="Instructions: 158 · 97%" class="segment instructions" style="width:96.933%;">
+</span>
+<span title="User: 5 · 3%" class="segment user" style="width:3.067%;">
+</span>
+<!>
+</div>
+<ul class="kinds">
+<li>
+<span aria-hidden="true" class="swatch instructions">
+</span>
+<span class="kind">Instructions</span>
+<span class="count">158</span>
+<span class="share">97%</span>
+</li>
+<li>
+<span aria-hidden="true" class="swatch user">
+</span>
+<span class="kind">User</span>
+<span class="count">5</span>
+<span class="share">3%</span>
+</li>
+<!>
+</ul>
+</div>
+<!>
+<!>
+<h3>Grants</h3>
+<!>
+<!--<() />-->
+<a href="sessions/1Ajszg3RAw2/grants" class="all-grants">Nothing granted yet</a>
+</aside>
+<ol class="messages">
+<li class="message user">
+<span class="who">you</span>
+<div class="body">
+<!>
+<!>
+<!--<() />-->
+<span class="text">hello</span>
+<!>
+<div class="reactions empty">
+<!>
+<button type="button" aria-label="Add a reaction" aria-haspopup="menu" aria-expanded="false" class="add-reaction">+</button>
+<!>
+<!--<() />-->
+</div>
+<!>
+<!--<() />-->
+<!>
+<!--<() />-->
+</div>
+</li>
+<li class="message  assistant">
+<span class="who">default</span>
+<div class="body">
+<!>
+<!>
+<!--<() />-->
+<div class="text markdown">
+<p>hello</p>
+</div>
+<!>
+<div class="reactions">
+<button type="button" title="default, you" aria-label="👍 from default, you" aria-pressed="true" class="reaction mine">👍<span class="count">2</span>
+</button>
+<button type="button" title="you" aria-label="🎉 from you" aria-pressed="true" class="reaction mine">🎉<!>
+</button>
+<!>
+<button type="button" aria-label="Add a reaction" aria-haspopup="menu" aria-expanded="false" class="add-reaction">+</button>
+<!>
+<!--<() />-->
+</div>
+<!>
+<!--<() />-->
+<div title="Model: default / echo
+Prompt tokens: 163
+Generated tokens: 1
+Context: 164 tokens
+Prompt time: 1.00 s
+Generation time: 1.00 s
+Speed: 1.0 tokens/s
+Finish reason: stop" class="meta">echo · 1 token · 1.0 tok/s</div>
+</div>
+</li>
+<!>
+<!>
+</ol>
+<!>
+<!--<() />-->
+<form class="post">
+<!>
+<!--<() />-->
+<input type="text" placeholder="Message" role="combobox" aria-autocomplete="list" aria-controls="command-help" aria-expanded="false">
+<button type="submit">Send</button>
+<!>
+<!--<() />-->
+</form>
+</section>

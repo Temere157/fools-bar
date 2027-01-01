@@ -3,8 +3,8 @@
 use fools_bar_protocol::SessionId;
 use fools_bar_protocol::commands::{self, Command, Draft, Help};
 use fools_bar_protocol::schema::{
-    Author, ContextUsage, DEFAULT_AGENT, Index, LinkLabel, MessageStatus, Metadata, Names, Session,
-    SessionStatus, short_count,
+    self, Author, ContextUsage, DEFAULT_AGENT, Index, LinkLabel, Message, MessageStatus, Metadata,
+    Names, Session, SessionStatus, short_count,
 };
 use fools_bar_tools::State;
 use fools_bar_tools::styled::Line;
@@ -645,7 +645,7 @@ pub fn SessionView(
             }
         }
     });
-    // Results are shown with the calls they answer, not as messages of their own.
+    // Results are shown with the calls they answer, not as messages of their own, and a reply that only makes hidden calls isn't shown at all.
     let message_ids = Memo::new(move |_| {
         session.with(|s| {
             s.as_ref()
@@ -653,6 +653,12 @@ pub fn SessionView(
                     s.messages
                         .iter()
                         .filter(|m| m.result.is_none())
+                        .filter(|m| {
+                            !(m.text.is_empty()
+                                && m.reasoning.is_empty()
+                                && !m.calls.is_empty()
+                                && m.calls.iter().all(|c| !fools_bar_tools::shows(c)))
+                        })
                         .map(|m| m.id.clone())
                         .collect::<Vec<_>>()
                 })
@@ -1147,7 +1153,13 @@ fn MessageRow(
     let call_ids = Memo::new(move |_| {
         message.with(|m| {
             m.as_ref()
-                .map(|m| m.calls.iter().map(|c| c.id.clone()).collect::<Vec<_>>())
+                .map(|m| {
+                    m.calls
+                        .iter()
+                        .filter(|c| fools_bar_tools::shows(c))
+                        .map(|c| c.id.clone())
+                        .collect::<Vec<_>>()
+                })
                 .unwrap_or_default()
         })
     });
@@ -1239,6 +1251,10 @@ fn MessageRow(
     let thinking = move || {
         status.get() == Some(MessageStatus::Streaming) && text.with(|t| t.as_deref() == Some(""))
     };
+    // Erased, as the row's type would otherwise grow past what the compiler lays out.
+    let reactions =
+        view! { <Reactions session_id=session_id.clone() message_id=message_id.clone() message/> }
+            .into_any();
     view! {
         <li
             class="message"
@@ -1284,6 +1300,7 @@ fn MessageRow(
                     key=String::clone
                     children=move |call_id| view! { <ToolCallView session session_id=session_id.clone() message_id=message_id.clone() call_id on_open/> }
                 />
+                {reactions}
                 <Show when=move || is_unsent.get()>
                     <div class="meta pending">
                         {move || if client.connected.get() { "Sending…" } else { "Not sent yet: waiting for a connection" }}
@@ -1294,6 +1311,142 @@ fn MessageRow(
                 </Show>
             </div>
         </li>
+    }
+}
+
+/// The emoji offered first when adding a reaction; any other can be typed, as itself or its shortcode.
+const QUICK_REACTIONS: &[&str] = &["👍", "❤️", "😂", "🎉", "👀", "✅"];
+
+/// A message's reactions, each emoji with how many added it, which the user's own toggles, and a button to add another from a picker.
+///
+/// The button shows on hover or focus, or always where there's no hovering, and the picker closes once an emoji is chosen, on Escape, or when focus leaves it.
+#[component]
+fn Reactions(
+    session_id: SessionId,
+    message_id: String,
+    message: Memo<Option<Message>>,
+) -> impl IntoView {
+    let client = expect_context::<Client>();
+    let reactable = Memo::new(move |_| {
+        message.with(|m| {
+            m.as_ref()
+                .is_some_and(|m| m.reactable() && m.status == MessageStatus::Complete)
+        })
+    });
+    let grouped = Memo::new(move |_| {
+        message.with(|m| {
+            m.as_ref()
+                .map(|m| {
+                    m.reactions_by_emoji()
+                        .into_iter()
+                        .map(|(emoji, by)| {
+                            let mine = by.contains(&&Author::User);
+                            let names: Vec<&str> = by.iter().map(|a| a.label()).collect();
+                            (emoji.to_owned(), by.len(), mine, names.join(", "))
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        })
+    });
+    let open = RwSignal::new(false);
+    let typed = RwSignal::new(String::new());
+    let react = Callback::new(move |emoji: String| {
+        client.react(&session_id, &message_id, &emoji);
+    });
+    let close = move || {
+        open.set(false);
+        typed.set(String::new());
+    };
+    let pick = move |emoji: String| {
+        react.run(emoji);
+        close();
+    };
+    let chips = move || {
+        grouped
+            .get()
+            .into_iter()
+            .map(|(emoji, count, mine, names)| {
+                let label = format!("{emoji} from {names}");
+                let toggle = emoji.clone();
+                view! {
+                    <button
+                        type="button"
+                        class="reaction"
+                        class:mine=mine
+                        title=names
+                        aria-label=label
+                        aria-pressed=if mine { "true" } else { "false" }
+                        on:click=move |_| react.run(toggle.clone())
+                    >
+                        {emoji}
+                        {(count > 1).then(|| view! { <span class="count">{count}</span> })}
+                    </button>
+                }
+            })
+            .collect_view()
+    };
+    let quick = move || {
+        QUICK_REACTIONS
+            .iter()
+            .map(|emoji| {
+                view! {
+                    <button type="button" role="menuitem" on:click=move |_| pick((*emoji).to_owned())>{*emoji}</button>
+                }
+            })
+            .collect_view()
+    };
+    let valid = Memo::new(move |_| typed.with(|t| schema::emoji(t).map(str::to_owned)));
+    let submit = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        if let Some(emoji) = valid.get_untracked() {
+            pick(emoji);
+        }
+    };
+    let focusout = move |ev: leptos::ev::FocusEvent| {
+        if !focus_stays_inside(&ev) {
+            close();
+        }
+    };
+    view! {
+        <Show when=move || reactable.get()>
+            <div
+                class="reactions"
+                class:empty=move || grouped.with(Vec::is_empty)
+                class:open=move || open.get()
+                on:focusout=focusout
+                on:keydown=move |ev: leptos::ev::KeyboardEvent| if ev.key() == "Escape" { close() }
+            >
+                {chips}
+                <button
+                    type="button"
+                    class="add-reaction"
+                    aria-label="Add a reaction"
+                    aria-haspopup="menu"
+                    aria-expanded=move || if open.get() { "true" } else { "false" }
+                    on:click=move |_| if open.get_untracked() { close() } else { open.set(true) }
+                >
+                    "+"
+                </button>
+                <Show when=move || open.get()>
+                    <div class="picker" role="menu">
+                        <div class="quick">{quick}</div>
+                        <form on:submit=submit>
+                            <input
+                                type="text"
+                                placeholder="emoji or :shortcode:"
+                                aria-label="Another emoji, or its shortcode"
+                                prop:value=move || typed.get()
+                                on:input=move |ev| typed.set(event_target_value(&ev))
+                            />
+                            <button type="submit" disabled=move || valid.with(Option::is_none)>
+                                {move || valid.get().unwrap_or_else(|| "Add".to_owned())}
+                            </button>
+                        </form>
+                    </div>
+                </Show>
+            </div>
+        </Show>
     }
 }
 

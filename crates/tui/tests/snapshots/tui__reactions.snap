@@ -1,0 +1,16 @@
+---
+source: crates/tui/tests/tui.rs
+expression: harness.screen()
+---
+"┌greeting────────────────────────────────────────┐"
+"│you     hello                                   │"
+"│default hello                                   │"
+"│        👀 you  🚀 you                          │" Hidden by multi-width symbols: [(10, " "), (18, " ")]
+"│        echo · 1 token · 1.0 tok/s              │"
+"│                                                │"
+"│                                                │"
+"└────────────────────────────────────────────────┘"
+"┌message─────────────────────────────────────────┐"
+"│▏                                               │"
+"└────────────────────────────────────────────────┘"
+"connected · enter send · tab unfold · esc back    "

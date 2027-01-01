@@ -105,6 +105,24 @@ pub struct SendMessage {
     pub archived: bool,
 }
 
+/// The reaction `react` added or removed.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct React {
+    /// The emoji, written as itself.
+    pub emoji: String,
+    /// The id of the message it's on.
+    pub message: String,
+    /// The label of who wrote that message, as clients show it.
+    #[serde(default)]
+    pub author: String,
+    /// The start of that message's text.
+    #[serde(default)]
+    pub excerpt: String,
+    /// Whether the call took the reaction off rather than adding it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub removed: bool,
+}
+
 /// The session `create_session` made.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CreateSession {
