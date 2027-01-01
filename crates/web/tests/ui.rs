@@ -148,10 +148,18 @@ fn new_client_reloading(
     storage: Option<MemoryStorage>,
     reload: impl FnMut(&Incompatible) -> bool + 'static,
 ) -> (Owner, Client) {
+    new_client_with(storage, |sources| sources.reload = Box::new(reload))
+}
+
+/// A client as [`new_client`] makes, with `adjust` changing what it's given first.
+fn new_client_with(
+    storage: Option<MemoryStorage>,
+    adjust: impl FnOnce(&mut Sources),
+) -> (Owner, Client) {
     let owner = Owner::new();
     let client = owner.with(|| {
         let mut next = 0u8;
-        let client = Client::new(Sources {
+        let mut sources = Sources {
             session_id: Box::new(move || {
                 next += 1;
                 SessionId::from_bytes([next; 8])
@@ -160,8 +168,13 @@ fn new_client_reloading(
             user_agent: Some("TestBrowser/1.0".to_owned()),
             time_zone: Some("Pacific/Auckland".to_owned()),
             storage: storage.map(|s| Box::new(s) as Box<dyn Storage>),
-            reload: Box::new(reload),
-        });
+            reload: Box::new(|_| false),
+            web_version: None,
+            reload_for_web: Box::new(|_| false),
+            reload_now: Box::new(|| {}),
+        };
+        adjust(&mut sources);
+        let client = Client::new(sources);
         provide_context(client);
         client
     });
@@ -1029,7 +1042,7 @@ async fn reloads_once_for_a_server_it_cant_talk_to() {
     });
     let newer = Hello {
         protocol: fools_bar_protocol::wire::PROTOCOL_VERSION + 1,
-        ..Hello::new(ServerId::from_bytes([1; 16]))
+        ..Hello::new(ServerId::from_bytes([1; 16]), None)
     };
     client.update(Replica::reset);
     client.receive(ServerMessage::Hello(newer.clone()));
@@ -1044,6 +1057,57 @@ async fn reloads_once_for_a_server_it_cant_talk_to() {
         "incompatible",
         render(&owner, || view! { <App/> }.into_any())
     );
+}
+
+#[tokio::test]
+async fn reloads_for_a_newer_web_ui_unless_that_would_lose_text() {
+    let reloads = Rc::new(RefCell::new(Vec::new()));
+    let declines = Rc::new(RefCell::new(false));
+    let asked = Rc::new(RefCell::new(0));
+    let (owner, client) = new_client_with(Some(MemoryStorage::default()), |sources| {
+        sources.web_version = Some("old".to_owned());
+        sources.reload_for_web = Box::new({
+            let reloads = reloads.clone();
+            let declines = declines.clone();
+            move |version| {
+                reloads.borrow_mut().push(version.to_owned());
+                !*declines.borrow()
+            }
+        });
+        sources.reload_now = Box::new({
+            let asked = asked.clone();
+            move || *asked.borrow_mut() += 1
+        });
+    });
+    let hello = |web: Option<&str>| {
+        ServerMessage::Hello(Hello::new(
+            ServerId::from_bytes([1; 16]),
+            web.map(str::to_owned),
+        ))
+    };
+
+    // The same version, or a server that serves none, leaves the page be.
+    for web in [Some("old"), None] {
+        client.update(Replica::reset);
+        client.receive(hello(web));
+    }
+    assert!(reloads.borrow().is_empty());
+
+    // A newer one reloads the page, which carries on talking to the server until it does.
+    client.update(Replica::reset);
+    client.receive(hello(Some("new")));
+    assert_eq!(*reloads.borrow(), ["new"]);
+    assert!(client.connected.get_untracked());
+    assert!(!client.outdated.get_untracked());
+
+    // When the page won't reload, such as with text typed but not sent, the user is told and can reload themselves.
+    *declines.borrow_mut() = true;
+    client.update(Replica::reset);
+    client.receive(hello(Some("new")));
+    assert!(client.outdated.get_untracked());
+    insta::assert_snapshot!("outdated", render(&owner, || view! { <App/> }.into_any()));
+    client.reload_now();
+    assert_eq!(*asked.borrow(), 1);
 }
 
 #[tokio::test(start_paused = true)]

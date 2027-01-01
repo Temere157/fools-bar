@@ -1,0 +1,44 @@
+---
+source: crates/web/tests/ui.rs
+expression: "render(&owner, || view! { <App/> }.into_any())"
+---
+<div class="app">
+<aside>
+<nav>
+<h2>Sessions</h2>
+<div class="session-list">
+<img class="logo" src="logo.svg" alt="fools-bar">
+<div class="scroll">
+<ul class="sessions">
+<!>
+</ul>
+<!>
+<!--<() />-->
+</div>
+</div>
+<form class="new-session">
+<input type="text" placeholder="New session title">
+<select title="Agent">
+<!>
+</select>
+<button type="submit">Start</button>
+</form>
+<div class="global-menu">
+<button type="button" aria-haspopup="menu" aria-expanded="false" class="more">Agent access<!>
+</button>
+<!>
+<!--<() />-->
+</div>
+</nav>
+</aside>
+<main>
+<p class="placeholder">Pick a session or start one.</p>
+</main>
+<footer class="status">
+<span class="state">connected</span>
+<!>
+<!--<() />-->
+<span class="outdated">A newer version of this page is available</span>
+<button type="button" class="retry">Reload</button>
+</footer>
+</div>

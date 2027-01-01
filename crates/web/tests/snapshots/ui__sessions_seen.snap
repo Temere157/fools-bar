@@ -50,5 +50,7 @@ expression: "harness.render(|| view! { <App/> }.into_any())"
 <span class="state">connected</span>
 <!>
 <!--<() />-->
+<!>
+<!--<() />-->
 </footer>
 </div>

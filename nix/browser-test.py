@@ -1,5 +1,5 @@
 # Drives the web UI in headless Chromium against the packaged server, run under socket activation.
-# It covers what the native tests can't: the WebAssembly bundle, the page, and the browser's WebSocket, including the loading screen's progress through the bundle as it arrives compressed, reconnecting after the server is killed mid-reply, opening a session at its own URL, opening the page again from the service worker once it's gone, trying again straight away when asked, and not bringing the stored sessions back to a server whose state was wiped.
+# It covers what the native tests can't: the WebAssembly bundle, the page, and the browser's WebSocket, including the loading screen's progress through the bundle as it arrives compressed, reconnecting after the server is killed mid-reply, opening a session at its own URL and fetching the UI's files from the root there, opening the page again from the service worker once it's gone, trying again straight away when asked, and not bringing the stored sessions back to a server whose state was wiped.
 import os
 import re
 import shutil
@@ -81,6 +81,9 @@ try:
     driver.get(f"http://{ADDRESS}/")
     wait.until(lambda _: re.fullmatch(r"Loading… [\d.]+ of [\d.]+ MB", text_of(".loading p") or ""))
     wait.until(lambda _: not driver.find_elements(By.CSS_SELECTOR, ".loading"))
+    # The page knows which web UI it is from the bundle's tag, to tell when the server serves another.
+    version = driver.execute_script("return window.foolsBarWebVersion")
+    assert re.fullmatch(r"[0-9a-f]{16}", version or ""), version
     encoded, decoded = driver.execute_script(
         "const [e] = performance.getEntriesByName(new URL('fools-bar-web_bg.wasm', document.baseURI).href);"
         "return [e.encodedBodySize, e.decodedBodySize];"
@@ -125,6 +128,11 @@ try:
     assert re.fullmatch(rf"http://{ADDRESS}/sessions/\w+", driver.current_url), driver.current_url
     driver.refresh()
     wait.until(lambda _: text_of(".message.assistant .text") == "one two three four five six")
+    # Every file the page fetches there is one of the UI's, from its root, rather than the page again from under the session's path.
+    stray = driver.execute_script(
+        "return performance.getEntriesByType('resource').map((e) => e.name).filter((n) => n.includes('/sessions/'))"
+    )
+    assert not stray, stray
 
     # With the server gone, the page still opens from the service worker's copy, showing the session as last stored.
     driver.execute_async_script("navigator.serviceWorker.ready.then(() => arguments[0]())")

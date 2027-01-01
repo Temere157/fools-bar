@@ -72,7 +72,7 @@ fn a_server_of_another_schema_is_refused_before_anything_is_sent() {
     replica.open(DocId::Index);
     let hello = Hello {
         schema: schema::VERSION + 1,
-        ..Hello::new(ServerId::from_bytes([1; 16]))
+        ..Hello::new(ServerId::from_bytes([1; 16]), None)
     };
     let refused = replica.receive(ServerMessage::Hello(hello)).unwrap_err();
     let ReceiveError::Incompatible(incompatible) = refused else {

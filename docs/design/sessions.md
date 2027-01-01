@@ -324,7 +324,7 @@ On a phone there's no room for it beside the conversation, so it starts hidden i
 It's meant to be usable on a phone whose connection comes and goes, so it installs as a progressive web app and opens without a connection.
 The bundle is large, several megabytes, so on a slow connection the page shows a loading screen as soon as it arrives, with what little it needs styled inline, and counts through the bundle as it downloads, fetching it itself rather than leaving it to the generated loader, which can't report progress.
 The server sends the page's files compressed, with brotli or gzip copies made when the UI is built, which shrinks the bundle to around an eighth with brotli, which browsers ask for over HTTPS and on localhost, or a fifth with gzip; the page is built with the bundle's size so its progress can still be measured against it, as a compressed response's length is of the compressed bytes while the page reads them decompressed.
-The UI replaces the screen once it has started, which is after the stylesheet has loaded, and a bundle that fails to load is shown as such, with a button to try again, rather than leaving the screen to wait forever.
+The UI replaces the screen once it has started and the stylesheet has loaded, and a bundle that fails to load is shown as such, with a button to try again, rather than leaving the screen to wait forever.
 A service worker keeps the page and its bundle, trying the network first because the files aren't versioned by name, so the UI is never older than the server whenever the server can be reached.
 For the same reason the server tags the files with a hash of them all and has browsers check the tag before every use, rather than going by the files' dates, which a build may give every file alike, so a browser never keeps a copy from before an upgrade.
 The page keeps a copy of each document it has open in the browser's local storage, so sessions seen before can be read offline, and messages posted then sync once it reconnects, as Automerge merges them like any other change.
@@ -334,7 +334,7 @@ Until the server records receiving one of the user's messages, the message is sh
 Only documents the page holds whole are stored: one it opened but never heard from the server about would be stored empty, and taken for a whole one on the next visit.
 Local storage was chosen over IndexedDB for its synchronous API, which lets the page store its copies as it's being hidden or closed, when a phone may give it no later chance; its few megabytes are plenty for a person's sessions, and a copy that doesn't fit is skipped rather than evicting others of the same server.
 Its components are tested by rendering them to HTML in native tests, against a real server.
-A browser test also runs the built bundle in headless Chromium against the packaged server, loading it over a throttled connection to check the loading screen counts through the bundle, and kills the server partway through a reply to check that the page reconnects and the reply finishes, reloads the page at the session's URL to check it opens there, then kills it again to check that the page reopens offline with the session it stored, and finally wipes its state before starting it again and pressing the button to try again, to check the page reconnects at once and doesn't bring the session back.
+A browser test also runs the built bundle in headless Chromium against the packaged server, loading it over a throttled connection to check the loading screen counts through the bundle, and kills the server partway through a reply to check that the page reconnects and the reply finishes, reloads the page at the session's URL to check it opens there and fetches the UI's files from its root, then kills it again to check that the page reopens offline with the session it stored, and finally wipes its state before starting it again and pressing the button to try again, to check the page reconnects at once and doesn't bring the session back.
 
 ## Telling servers apart
 
@@ -379,6 +379,11 @@ What a client does about a mismatch depends on where it came from:
   It stores its copies and reloads, which brings the server's bundle.
   A page that reloads and still doesn't match, such as one cached by a proxy, says so rather than reloading again.
 - The terminal client says whether it or the server is the older and needs updating, and stops rather than reconnecting, since another try would reach the same server.
+
+The first message also names the version of the web UI the server serves, the hash its files are tagged with, which the page reads from its bundle's tag since the page can't hold the hash of the files it's one of.
+A page that can still talk to the server but is from another UI, such as one left open through an upgrade that changed only the UI, or opened offline from the service worker's copy, stores its copies and reloads for the server's UI.
+It doesn't reload while a field holds text the user hasn't sent, which reloading would lose, and says instead that a newer version is available, with a button to reload.
+It reloads only once for each UI version in a tab, so a page a proxy keeps serving from before the upgrade doesn't reload every time it reconnects.
 
 For now any difference in either version is a mismatch.
 A version that is newer but still readable, such as a schema that only added optional fields, will be allowed when the first such change comes.

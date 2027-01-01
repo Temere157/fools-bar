@@ -46,12 +46,22 @@ impl WebUi {
         })
     }
 
+    /// The hash the UI's files are tagged with, as the page reads it from the bundle's tag.
+    pub fn version(&self) -> Arc<str> {
+        self.version.clone()
+    }
+
     pub async fn serve(self, mut request: Request) -> Response {
         let headers = request.headers_mut();
         // Dates say nothing here, so only the tags decide what's current.
         headers.remove(header::IF_MODIFIED_SINCE);
         headers.remove(header::IF_UNMODIFIED_SINCE);
-        let if_none_match = headers.remove(header::IF_NONE_MATCH);
+        let if_none_match: Vec<HeaderValue> = headers
+            .get_all(header::IF_NONE_MATCH)
+            .iter()
+            .cloned()
+            .collect();
+        headers.remove(header::IF_NONE_MATCH);
         // Resuming part of a file needs it unchanged, which only a strong date could show, so a resumption gets the whole file instead.
         if headers.remove(header::IF_RANGE).is_some() {
             headers.remove(header::RANGE);
@@ -81,7 +91,7 @@ impl WebUi {
         parts
             .headers
             .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
-        if if_none_match.is_some_and(|wanted| matches(&wanted, &tag)) {
+        if if_none_match.iter().any(|wanted| matches(wanted, &tag)) {
             let mut response = Response::new(Body::empty());
             *response.status_mut() = StatusCode::NOT_MODIFIED;
             let headers = response.headers_mut();

@@ -98,7 +98,20 @@ fn ConnectionStatus() -> impl IntoView {
             <Show when=waiting>
                 <button type="button" class="retry" on:click=move |_| client.retry()>"Retry now"</button>
             </Show>
+            <Outdated/>
         </footer>
+    }
+}
+
+/// Offers to reload for the server's newer web UI, which the page didn't do itself since it holds text the user hasn't sent, which reloading would lose.
+#[component]
+fn Outdated() -> impl IntoView {
+    let client = expect_context::<Client>();
+    view! {
+        <Show when=move || client.connected.get() && client.outdated.get()>
+            <span class="outdated">"A newer version of this page is available"</span>
+            <button type="button" class="retry" on:click=move |_| client.reload_now()>"Reload"</button>
+        </Show>
     }
 }
 

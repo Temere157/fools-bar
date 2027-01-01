@@ -60,6 +60,8 @@ expression: "render(&owner, move ||\n{\n    view!\n    {\n        <App/><Session
 <footer class="status disconnected">
 <span class="state">disconnected, trying again in 4s</span>
 <button type="button" class="retry">Retry now</button>
+<!>
+<!--<() />-->
 </footer>
 </div>
 <section class="session">

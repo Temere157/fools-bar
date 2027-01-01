@@ -35,6 +35,14 @@ pub struct Sources {
     ///
     /// Returns false, without reloading, if it already reloaded for the same server versions, since the bundle that brought is no better.
     pub reload: Box<dyn FnMut(&Incompatible) -> bool>,
+    /// The version of the web UI this page is, if it knows, to compare with the one the server serves.
+    pub web_version: Option<String>,
+    /// Reloads the page for the server's newer web UI, named by its version, which it can still talk to.
+    ///
+    /// Returns false, without reloading, if the page holds text the user hasn't sent, which reloading would lose, or if it already reloaded for that version.
+    pub reload_for_web: Box<dyn FnMut(&str) -> bool>,
+    /// Reloads the page when the user asks, once they've seen a newer web UI is available.
+    pub reload_now: Box<dyn Fn()>,
 }
 
 /// The IANA name of the browser's time zone, as `Intl` resolves it.
@@ -59,6 +67,9 @@ impl Sources {
             storage: crate::storage::LocalStorage::new()
                 .map(|s| Box::new(s) as Box<dyn crate::Storage>),
             reload: Box::new(crate::storage::reload),
+            web_version: crate::storage::web_version(),
+            reload_for_web: Box::new(crate::storage::reload_for_web),
+            reload_now: Box::new(crate::storage::reload_now),
         }
     }
 }
@@ -253,6 +264,8 @@ pub struct Client {
     pub server_changes: RwSignal<u64>,
     /// Why the page can't talk to the server, if it can't and reloading didn't help.
     pub incompatible: RwSignal<Option<Incompatible>>,
+    /// The server serves a newer web UI than this page, which didn't reload for it.
+    pub outdated: RwSignal<bool>,
 }
 
 impl Client {
@@ -284,6 +297,7 @@ impl Client {
             reconnect: RwSignal::new(Reconnect::Connecting),
             server_changes: RwSignal::new(0),
             incompatible: RwSignal::new(None),
+            outdated: RwSignal::new(false),
         }
     }
 
@@ -332,6 +346,10 @@ impl Client {
     ///
     /// On reaching a different server than the copies came from, it sets the copies aside under the server they came from, and shows that server's copies instead, if it has any.
     pub fn receive(&self, message: ServerMessage) {
+        let web = match &message {
+            ServerMessage::Hello(hello) => Some(hello.web.clone()),
+            _ => None,
+        };
         let result = self.update_inner(|inner| {
             let received = inner.replica.receive(message)?;
             match &received {
@@ -383,15 +401,52 @@ impl Client {
             Ok::<_, ReceiveError>(received)
         });
         match result {
-            Ok(Received::Greeted) => self.connected.set(true),
+            Ok(Received::Greeted) => {
+                self.connected.set(true);
+                self.check_web(web.flatten());
+            }
             Ok(Received::OtherServer { .. }) => {
                 self.connected.set(true);
                 self.server_changes.update(|n| *n += 1);
+                self.check_web(web.flatten());
             }
             Ok(Received::Sync(_) | Received::Gone(_)) => {}
             Err(ReceiveError::Incompatible(e)) => self.refuse(e),
             Err(e) => leptos::logging::warn!("dropping a message from the server: {e}"),
         }
+    }
+
+    /// Reloads for the web UI the server serves, if it's another than this page's, or else says one is available.
+    ///
+    /// A page that doesn't know its own version, or a server that serves none, leaves the page as it is.
+    fn check_web(&self, served: Option<String>) {
+        let Some(served) = served else {
+            self.outdated.set(false);
+            return;
+        };
+        let outdated = self.inner.with_value(|inner| {
+            inner
+                .sources
+                .web_version
+                .as_deref()
+                .is_some_and(|own| own != served)
+        });
+        if !outdated {
+            self.outdated.set(false);
+            return;
+        }
+        self.store();
+        let reloaded = self
+            .inner
+            .try_update_value(|inner| (inner.sources.reload_for_web)(&served))
+            .expect("client outlived its owner");
+        self.outdated.set(!reloaded);
+    }
+
+    /// Reloads the page, storing its copies first, as the user asked once told a newer web UI is available.
+    pub fn reload_now(&self) {
+        self.store();
+        self.inner.with_value(|inner| (inner.sources.reload_now)());
     }
 
     /// Gives up on a server this page can't talk to, reloading for its bundle unless that was already tried.
