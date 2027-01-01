@@ -321,6 +321,8 @@ A button beside the title folds the sidebar away, and the page remembers which w
 On a phone there's no room for it beside the conversation, so it starts hidden in each session and slides over the messages when asked for, leaving the title and its button uncovered to hide it again.
 
 It's meant to be usable on a phone whose connection comes and goes, so it installs as a progressive web app and opens without a connection.
+The bundle is large, several megabytes, so on a slow connection the page shows a loading screen as soon as it arrives, with what little it needs styled inline, and counts through the bundle as it downloads, fetching it itself rather than leaving it to the generated loader, which can't report progress.
+The UI replaces the screen once it has started, which is after the stylesheet has loaded, and a bundle that fails to load is shown as such, with a button to try again, rather than leaving the screen to wait forever.
 A service worker keeps the page and its bundle, trying the network first because the files aren't versioned by name, so the UI is never older than the server whenever the server can be reached.
 The page keeps a copy of each document it has open in the browser's local storage, so sessions seen before can be read offline, and messages posted then sync once it reconnects, as Automerge merges them like any other change.
 While it can't reach the server it says so, along with how long until it tries again, waiting a second after the first failed try and twice as long after each one after, up to half a minute, so a server that's down for long isn't hammered by every page left open on it.
@@ -329,7 +331,7 @@ Until the server records receiving one of the user's messages, the message is sh
 Only documents the page holds whole are stored: one it opened but never heard from the server about would be stored empty, and taken for a whole one on the next visit.
 Local storage was chosen over IndexedDB for its synchronous API, which lets the page store its copies as it's being hidden or closed, when a phone may give it no later chance; its few megabytes are plenty for a person's sessions, and a copy that doesn't fit is skipped rather than evicting others of the same server.
 Its components are tested by rendering them to HTML in native tests, against a real server.
-A browser test also runs the built bundle in headless Chromium against the packaged server, and kills the server partway through a reply to check that the page reconnects and the reply finishes, reloads the page at the session's URL to check it opens there, then kills it again to check that the page reopens offline with the session it stored, and finally wipes its state before starting it again and pressing the button to try again, to check the page reconnects at once and doesn't bring the session back.
+A browser test also runs the built bundle in headless Chromium against the packaged server, loading it over a throttled connection to check the loading screen counts through the bundle, and kills the server partway through a reply to check that the page reconnects and the reply finishes, reloads the page at the session's URL to check it opens there, then kills it again to check that the page reopens offline with the session it stored, and finally wipes its state before starting it again and pressing the button to try again, to check the page reconnects at once and doesn't bring the session back.
 
 ## Telling servers apart
 
