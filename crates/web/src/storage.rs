@@ -96,6 +96,69 @@ pub fn reload(incompatible: &fools_bar_protocol::wire::Incompatible) -> bool {
     session.set_item(&key, &versions).is_ok() && window.location().reload().is_ok()
 }
 
+/// The version of the web UI this page is, which the page's script records from the bundle it loaded.
+pub fn web_version() -> Option<String> {
+    let window = web_sys::window()?;
+    js_sys::Reflect::get(&window, &"foolsBarWebVersion".into())
+        .ok()?
+        .as_string()
+}
+
+/// The session storage key recording the web UI version the page last reloaded for, so it reloads only once for it.
+///
+/// Unlike [`reloaded_for_key`], it's kept once the page talks to the server, since a page that reloaded and is still older, such as one a proxy cached, can talk to the server and would otherwise reload on every reconnect.
+fn reloaded_for_web_key() -> Option<String> {
+    Some(format!("fools-bar:{}:reloaded-for-web", root_path()?))
+}
+
+/// Reloads the page for the server's newer web UI, unless a field holds text the user hasn't sent, or it already reloaded for the same version.
+pub fn reload_for_web(version: &str) -> bool {
+    use wasm_bindgen::JsCast;
+    let Some(window) = web_sys::window() else {
+        return false;
+    };
+    let Some(document) = window.document() else {
+        return false;
+    };
+    // Only fields of typed text, since others, such as a checkbox, always hold a value.
+    let Ok(fields) = document
+        .query_selector_all("textarea, input:not([type]), input[type=text], input[type=search]")
+    else {
+        return false;
+    };
+    let typed = (0..fields.length())
+        .filter_map(|i| fields.item(i))
+        .any(|field| {
+            if let Some(input) = field.dyn_ref::<web_sys::HtmlInputElement>() {
+                !input.value().is_empty()
+            } else if let Some(area) = field.dyn_ref::<web_sys::HtmlTextAreaElement>() {
+                !area.value().is_empty()
+            } else {
+                false
+            }
+        });
+    if typed {
+        return false;
+    }
+    let (Some(session), Some(key)) = (
+        window.session_storage().ok().flatten(),
+        reloaded_for_web_key(),
+    ) else {
+        return false;
+    };
+    if session.get_item(&key).ok().flatten().as_deref() == Some(version) {
+        return false;
+    }
+    session.set_item(&key, version).is_ok() && window.location().reload().is_ok()
+}
+
+/// Reloads the page, as the user asked.
+pub fn reload_now() {
+    if let Some(window) = web_sys::window() {
+        let _ = window.location().reload();
+    }
+}
+
 /// Forgets having reloaded, once the page could talk to the server, so a later upgrade reloads again.
 pub fn talked_to_server() {
     let Some(window) = web_sys::window() else {

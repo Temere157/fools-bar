@@ -23,19 +23,29 @@ struct Peer {
     state: sync::State,
 }
 
-pub async fn serve(ws: WebSocket, store: Arc<Store>, shutdown: CancellationToken) {
-    if let Err(e) = run(ws, &store, &shutdown).await {
+pub async fn serve(
+    ws: WebSocket,
+    store: Arc<Store>,
+    web: Option<Arc<str>>,
+    shutdown: CancellationToken,
+) {
+    if let Err(e) = run(ws, &store, web.as_deref(), &shutdown).await {
         tracing::debug!("sync connection ended: {e:#}");
     }
 }
 
-async fn run(mut ws: WebSocket, store: &Store, shutdown: &CancellationToken) -> anyhow::Result<()> {
+async fn run(
+    mut ws: WebSocket,
+    store: &Store,
+    web: Option<&str>,
+    shutdown: &CancellationToken,
+) -> anyhow::Result<()> {
     let mut peers: HashMap<DocId, Peer> = HashMap::new();
     // The documents the client has been told are gone, whose sync is ignored.
     let mut gone: HashSet<DocId> = HashSet::new();
     // Yields a document's id when it's opened and after each change to it.
     let mut changes: StreamMap<DocId, WatchStream<()>> = StreamMap::new();
-    let hello = ServerMessage::Hello(Hello::new(store.id().clone()));
+    let hello = ServerMessage::Hello(Hello::new(store.id().clone(), web.map(str::to_owned)));
     ws.send(Message::Binary(wire::encode(&hello).into()))
         .await?;
 

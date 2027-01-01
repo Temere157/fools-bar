@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::{DocId, ServerId};
 
 /// The version of these messages, which a client must match exactly to talk to a server.
-pub const PROTOCOL_VERSION: u32 = 4;
+pub const PROTOCOL_VERSION: u32 = 5;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ClientMessage {
@@ -46,15 +46,18 @@ pub struct Hello {
     /// The schema version the server creates documents with.
     pub schema: u64,
     pub server: ServerId,
+    /// The version of the web UI the server serves, if it serves one, so a page left open from an older one can tell it's out of date though it can still talk to the server.
+    pub web: Option<String>,
 }
 
 impl Hello {
     /// The hello a server built with this crate sends.
-    pub fn new(server: ServerId) -> Self {
+    pub fn new(server: ServerId, web: Option<String>) -> Self {
         Self {
             protocol: PROTOCOL_VERSION,
             schema: crate::schema::VERSION,
             server,
+            web,
         }
     }
 }

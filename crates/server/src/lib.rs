@@ -89,6 +89,8 @@ struct AppState {
     sandboxes: Arc<sandbox::Sandboxes>,
     repositories: Arc<repositories::Repositories>,
     mcp: Arc<mcp::Mcp>,
+    /// The version of the web UI served, if one is, which sync connections tell clients.
+    web_version: Option<Arc<str>>,
     shutdown: CancellationToken,
 }
 
@@ -142,10 +144,12 @@ pub async fn run(
             &format!("{API_PATH}/{{*rest}}"),
             any(|| async { StatusCode::NOT_FOUND }),
         );
+    let mut web_version = None;
     if let Some(root) = web_root {
         let ui = web_ui::WebUi::new(root.clone())
             .await
             .with_context(|| format!("reading the web UI's files in {}", root.display()))?;
+        web_version = Some(ui.version());
         router = router.fallback(move |request: axum::extract::Request| ui.clone().serve(request));
     }
     let router = router.with_state(AppState {
@@ -153,6 +157,7 @@ pub async fn run(
         sandboxes: sandboxes.clone(),
         repositories: repositories.clone(),
         mcp: mcp.clone(),
+        web_version,
         shutdown: shutdown.clone(),
     });
 
@@ -365,5 +370,5 @@ fn patch_response(patch: anyhow::Result<Vec<u8>>) -> Response {
 }
 
 async fn sync_socket(State(state): State<AppState>, upgrade: WebSocketUpgrade) -> Response {
-    upgrade.on_upgrade(move |ws| sync::serve(ws, state.store, state.shutdown))
+    upgrade.on_upgrade(move |ws| sync::serve(ws, state.store, state.web_version, state.shutdown))
 }

@@ -81,6 +81,9 @@ try:
     driver.get(f"http://{ADDRESS}/")
     wait.until(lambda _: re.fullmatch(r"Loading… [\d.]+ of [\d.]+ MB", text_of(".loading p") or ""))
     wait.until(lambda _: not driver.find_elements(By.CSS_SELECTOR, ".loading"))
+    # The page knows which web UI it is from the bundle's tag, to tell when the server serves another.
+    version = driver.execute_script("return window.foolsBarWebVersion")
+    assert re.fullmatch(r"[0-9a-f]{16}", version or ""), version
     encoded, decoded = driver.execute_script(
         "const [e] = performance.getEntriesByName(new URL('fools-bar-web_bg.wasm', document.baseURI).href);"
         "return [e.encodedBodySize, e.decodedBodySize];"

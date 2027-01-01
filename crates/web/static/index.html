@@ -121,6 +121,11 @@
         if (!response.ok) {
           throw new Error(`${response.status} ${response.statusText}`.trim());
         }
+        // The server tags the bundle with its web UI's version, followed by the encoding it was sent in, which the UI compares with the server's once connected.
+        const tag = /^(?:W\/)?"(.+)-[^-]*"$/.exec(response.headers.get("etag") || "");
+        if (tag) {
+          window.foolsBarWebVersion = tag[1];
+        }
         // A compressed response's length is of the compressed bytes, not the ones read, so it can only stand in for the size the page was built with when the response isn't compressed.
         const encoding = response.headers.get("content-encoding");
         const built = Number(document.querySelector("meta[name=bundle-size]").content);

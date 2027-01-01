@@ -170,3 +170,29 @@ async fn revalidates_by_the_files_contents_not_their_dates() {
     assert_ne!(header(&headers, "etag"), Some(plain.as_str()));
     server.stop().await;
 }
+
+#[tokio::test]
+async fn tells_sync_clients_the_version_its_files_are_tagged_with() {
+    use fools_bar_protocol::Replica;
+    use fools_bar_protocol::connection::Connection;
+    use fools_bar_protocol::wire::ServerMessage;
+
+    let dir = tempfile::tempdir().unwrap();
+    let web = dir.path().join("web");
+    std::fs::create_dir(&web).unwrap();
+    std::fs::write(web.join("index.html"), "the page").unwrap();
+    let server = TestServer::with_web_root(dir.path(), web);
+
+    let (_, headers, _) = http_get_with(&server.socket, "/", &[]).await;
+    let tag = header(&headers, "etag").expect("a tag");
+    let (version, _) = tag.trim_matches('"').rsplit_once('-').unwrap();
+    let mut connection = Connection::connect(&server.socket, &mut Replica::new())
+        .await
+        .unwrap();
+    let ServerMessage::Hello(hello) = connection.next_message().await.unwrap() else {
+        panic!("the first message isn't a hello");
+    };
+    assert_eq!(hello.web.as_deref(), Some(version));
+    drop(connection);
+    server.stop().await;
+}

@@ -380,6 +380,11 @@ What a client does about a mismatch depends on where it came from:
   A page that reloads and still doesn't match, such as one cached by a proxy, says so rather than reloading again.
 - The terminal client says whether it or the server is the older and needs updating, and stops rather than reconnecting, since another try would reach the same server.
 
+The first message also names the version of the web UI the server serves, the hash its files are tagged with, which the page reads from its bundle's tag since the page can't hold the hash of the files it's one of.
+A page that can still talk to the server but is from another UI, such as one left open through an upgrade that changed only the UI, or opened offline from the service worker's copy, stores its copies and reloads for the server's UI.
+It doesn't reload while a field holds text the user hasn't sent, which reloading would lose, and says instead that a newer version is available, with a button to reload.
+It reloads only once for each UI version in a tab, so a page a proxy keeps serving from before the upgrade doesn't reload every time it reconnects.
+
 For now any difference in either version is a mismatch.
 A version that is newer but still readable, such as a schema that only added optional fields, will be allowed when the first such change comes.
 

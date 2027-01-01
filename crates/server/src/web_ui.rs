@@ -46,6 +46,11 @@ impl WebUi {
         })
     }
 
+    /// The hash the UI's files are tagged with, as the page reads it from the bundle's tag.
+    pub fn version(&self) -> Arc<str> {
+        self.version.clone()
+    }
+
     pub async fn serve(self, mut request: Request) -> Response {
         let headers = request.headers_mut();
         // Dates say nothing here, so only the tags decide what's current.
