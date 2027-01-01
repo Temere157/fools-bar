@@ -89,11 +89,11 @@ expression: "render(&owner, move ||\n{\n    view!\n    {\n        <App/><Session
 <h3>Context</h3>
 <div title="Each kind's share of the prompt was counted by the model's tokenizer" class="context">
 <!>
-<div class="total">164 tokens</div>
+<div class="total">165 tokens</div>
 <div aria-hidden="true" class="bar">
-<span title="Instructions: 158 · 96%" class="segment instructions" style="width:96.341%;">
+<span title="Instructions: 158 · 96%" class="segment instructions" style="width:95.758%;">
 </span>
-<span title="User: 6 · 4%" class="segment user" style="width:3.659%;">
+<span title="User: 7 · 4%" class="segment user" style="width:4.242%;">
 </span>
 <!>
 </div>
@@ -109,7 +109,7 @@ expression: "render(&owner, move ||\n{\n    view!\n    {\n        <App/><Session
 <span aria-hidden="true" class="swatch user">
 </span>
 <span class="kind">User</span>
-<span class="count">6</span>
+<span class="count">7</span>
 <span class="share">4%</span>
 </li>
 <!>
@@ -162,9 +162,9 @@ expression: "render(&owner, move ||\n{\n    view!\n    {\n        <App/><Session
 <!>
 <!--<() />-->
 <div title="Model: default / echo
-Prompt tokens: 164
+Prompt tokens: 165
 Generated tokens: 2
-Context: 166 tokens
+Context: 167 tokens
 Prompt time: 1.00 s
 Generation time: 2.00 s
 Speed: 1.0 tokens/s

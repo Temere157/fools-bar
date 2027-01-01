@@ -1276,6 +1276,7 @@ dependencies = [
  "futures",
  "htmd",
  "http",
+ "jiff",
  "listenfd",
  "percent-encoding",
  "regex",
@@ -1320,6 +1321,7 @@ dependencies = [
  "fools-bar-tools",
  "futures",
  "insta",
+ "jiff",
  "ratatui",
  "rmcp",
  "serde_json",
@@ -2001,6 +2003,7 @@ dependencies = [
  "portable-atomic",
  "portable-atomic-util",
  "serde_core",
+ "windows-link 0.2.1",
 ]
 
 [[package]]

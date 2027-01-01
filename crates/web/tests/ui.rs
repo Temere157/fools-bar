@@ -158,6 +158,7 @@ fn new_client_reloading(
             }),
             now_ms: Box::new(|| 1_700_000_000_000),
             user_agent: Some("TestBrowser/1.0".to_owned()),
+            time_zone: Some("Pacific/Auckland".to_owned()),
             storage: storage.map(|s| Box::new(s) as Box<dyn Storage>),
             reload: Box::new(reload),
         });

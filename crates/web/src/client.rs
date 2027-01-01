@@ -27,12 +27,25 @@ pub struct Sources {
     pub now_ms: Box<dyn Fn() -> i64>,
     /// The browser's user agent, recorded on the messages it sends.
     pub user_agent: Option<String>,
+    /// The IANA name of the browser's time zone, recorded on the messages it sends so agents can tell the user's local time.
+    pub time_zone: Option<String>,
     /// Where copies of the documents are kept between visits, so the UI can show them while it can't reach the server.
     pub storage: Option<Box<dyn Storage>>,
     /// Reloads the page, to fetch the server's bundle when this one can't talk to it.
     ///
     /// Returns false, without reloading, if it already reloaded for the same server versions, since the bundle that brought is no better.
     pub reload: Box<dyn FnMut(&Incompatible) -> bool>,
+}
+
+/// The IANA name of the browser's time zone, as `Intl` resolves it.
+#[cfg(target_arch = "wasm32")]
+fn browser_time_zone() -> Option<String> {
+    let format = js_sys::Intl::DateTimeFormat::new(&js_sys::Array::new(), &js_sys::Object::new());
+    js_sys::Reflect::get(&format.resolved_options(), &"timeZone".into())
+        .ok()?
+        .as_string()
+        // What a browser reports when it can't tell.
+        .filter(|zone| !zone.is_empty() && zone != "Etc/Unknown")
 }
 
 impl Sources {
@@ -42,6 +55,7 @@ impl Sources {
             session_id: Box::new(SessionId::random),
             now_ms: Box::new(|| js_sys::Date::now() as i64),
             user_agent: web_sys::window().and_then(|w| w.navigator().user_agent().ok()),
+            time_zone: browser_time_zone(),
             storage: crate::storage::LocalStorage::new()
                 .map(|s| Box::new(s) as Box<dyn crate::Storage>),
             reload: Box::new(crate::storage::reload),
@@ -548,13 +562,18 @@ impl Client {
     /// Runs a command the user typed in the session.
     pub fn run(&self, id: &SessionId, invocation: &Invocation<'_>) {
         if invocation.edits_grants() {
-            let (now, user_agent) = self
-                .inner
-                .with_value(|inner| ((inner.sources.now_ms)(), inner.sources.user_agent.clone()));
+            let (now, user_agent, time_zone) = self.inner.with_value(|inner| {
+                (
+                    (inner.sources.now_ms)(),
+                    inner.sources.user_agent.clone(),
+                    inner.sources.time_zone.clone(),
+                )
+            });
             let cx = Context {
                 now,
                 client: CLIENT,
                 user_agent: user_agent.as_deref(),
+                time_zone: time_zone.as_deref(),
             };
             self.update(|r| r.change(&DocId::Grants, |tx| invocation.run_on_grants(tx, id, &cx)));
             return;
@@ -598,13 +617,18 @@ impl Client {
 
     /// Makes a change to the index the user asked for, given what it needs to know of this client.
     fn edit_index(&self, f: impl FnOnce(&mut Transaction<'_>, &Context<'_>)) {
-        let (now, user_agent) = self
-            .inner
-            .with_value(|inner| ((inner.sources.now_ms)(), inner.sources.user_agent.clone()));
+        let (now, user_agent, time_zone) = self.inner.with_value(|inner| {
+            (
+                (inner.sources.now_ms)(),
+                inner.sources.user_agent.clone(),
+                inner.sources.time_zone.clone(),
+            )
+        });
         let cx = Context {
             now,
             client: CLIENT,
             user_agent: user_agent.as_deref(),
+            time_zone: time_zone.as_deref(),
         };
         self.update(|r| r.change(&DocId::Index, |tx| f(tx, &cx)));
     }
@@ -623,13 +647,18 @@ impl Client {
 
     /// Makes a change to a session the user asked for, given what it needs to know of this client.
     fn edit(&self, id: &SessionId, f: impl FnOnce(&mut Transaction<'_>, &Context<'_>)) {
-        let (now, user_agent) = self
-            .inner
-            .with_value(|inner| ((inner.sources.now_ms)(), inner.sources.user_agent.clone()));
+        let (now, user_agent, time_zone) = self.inner.with_value(|inner| {
+            (
+                (inner.sources.now_ms)(),
+                inner.sources.user_agent.clone(),
+                inner.sources.time_zone.clone(),
+            )
+        });
         let cx = Context {
             now,
             client: CLIENT,
             user_agent: user_agent.as_deref(),
+            time_zone: time_zone.as_deref(),
         };
         self.update(|r| {
             let doc = DocId::Session(id.clone());
@@ -641,9 +670,13 @@ impl Client {
     }
 
     pub fn post(&self, id: &SessionId, text: &str) {
-        let (now, user_agent) = self
-            .inner
-            .with_value(|inner| ((inner.sources.now_ms)(), inner.sources.user_agent.clone()));
+        let (now, user_agent, time_zone) = self.inner.with_value(|inner| {
+            (
+                (inner.sources.now_ms)(),
+                inner.sources.user_agent.clone(),
+                inner.sources.time_zone.clone(),
+            )
+        });
         self.update(|r| {
             let doc = DocId::Session(id.clone());
             // Closed if a reconnect reached another server, before the UI let go of the session.
@@ -662,7 +695,13 @@ impl Client {
                     MessageStatus::Complete,
                     now,
                 );
-                schema::set_client(tx, &message, CLIENT, user_agent.as_deref());
+                schema::set_client(
+                    tx,
+                    &message,
+                    CLIENT,
+                    user_agent.as_deref(),
+                    time_zone.as_deref(),
+                );
             });
         });
     }

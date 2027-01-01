@@ -14,8 +14,8 @@ use std::time::Duration;
 
 use fools_bar_tools::details::{
     Commit, CreateSession, Download, Export, Failure, Fetch, HostAccess, Import, ListSessions,
-    React, ReadMessage, ReadSession, RequestAccess, SendMessage, SessionSummary, Shell, size,
-    strip_escapes,
+    React, ReadMessage, ReadSession, Reminder, RequestAccess, SendMessage, SessionSummary, Shell,
+    short_duration, size, strip_escapes,
 };
 use futures::FutureExt;
 use futures::future::BoxFuture;
@@ -25,7 +25,7 @@ use crate::Clock;
 use crate::fetch::{Fetches, Form};
 use crate::grants;
 use crate::mcp::{Mcp, McpTool};
-use crate::provider::{ToolSpec, utc, wrap};
+use crate::provider::{ToolSpec, known_zone, local, utc, wrap};
 use crate::repositories::Repositories;
 use crate::sandbox::{self, Ending, Finished, Sandboxes};
 use crate::store::Store;
@@ -79,6 +79,8 @@ const TOOLS: &[&dyn Tool] = &[
     &ListSessionsTool,
     &ReactTool,
     &ReadSessionTool,
+    &RemindAtTool,
+    &RemindInTool,
     &RequestAccessTool,
     &SendMessageTool,
     &ShellTool,
@@ -503,7 +505,7 @@ impl Tool for ReadSessionTool {
             text.push_str(&format!(
                 "\n\n<!-- id: {} -->\n{}",
                 message.id,
-                wrap(&author, message.time, &message.text)
+                wrap(&author, message.time, None, &message.text)
             ));
         }
         if details.earlier
@@ -1193,6 +1195,290 @@ impl Tool for ImportTool {
     }
 }
 
+/// How far ahead a reminder can be set.
+const REMIND_MOST: Duration = Duration::from_secs(366 * 24 * 60 * 60);
+
+/// The longest note a reminder can carry, in bytes.
+const REMIND_NOTE: usize = 4 * 1024;
+
+/// What the model is told a reminder does, after saying when it's due.
+const REMINDER_ARRIVES: &str = "It will arrive here as a notice from the server, which starts a new reply of yours, so don't wait for it, such as by sleeping or polling with a command: once you've nothing else to do, end your reply.";
+
+/// The `note` argument of a reminder tool.
+const REMIND_NOTE_PARAMETER: &str = "What to remind yourself of, written so it makes sense on its own when it arrives, such as what to check and why.";
+
+struct RemindAtTool;
+
+impl Tool for RemindAtTool {
+    fn name(&self) -> &'static str {
+        "remind_at"
+    }
+
+    fn description(&self) -> &'static str {
+        "Sets a reminder for a date and time, which arrives as a notice from the server once it's due, starting a new reply of yours with your note. \
+        Use it to come back to something at a set time, such as a meeting or a deadline; for a time counted from now, use remind_in. \
+        Message tags give times in UTC, and the user's messages their local time too; a time can be given with any offset, in a named time zone, or in the user's, written [user]."
+    }
+
+    fn parameters(&self) -> Json {
+        json!({
+            "type": "object",
+            "properties": {
+                "time": {
+                    "type": "string",
+                    "description": "When it's due: an RFC 3339 time with an offset, such as 2027-01-02T09:00:00Z or 2027-01-02T09:00:00+13:00, or a local time with an IANA time zone in brackets, such as 2027-01-02T09:00[Pacific/Auckland], which accounts for daylight saving. [user] names the user's time zone, the one their messages' local time is in, such as 2027-01-02T09:00[user] for nine in their morning.",
+                },
+                "note": { "type": "string", "description": REMIND_NOTE_PARAMETER },
+            },
+            "required": ["time", "note"],
+        })
+    }
+
+    /// Running a call again finds the reminder it set, by the call's id.
+    fn idempotent(&self) -> bool {
+        true
+    }
+
+    fn run<'a>(&'a self, cx: Context<'a>, arguments: Json) -> BoxFuture<'a, Result<Json, String>> {
+        async move {
+            let Some(given) = arguments.get("time").and_then(Json::as_str) else {
+                return Err("`time` must be a string".to_owned());
+            };
+            let (due, zone) = parse_time(given, || user_time_zone(&cx))?;
+            let zone = zone.or_else(|| user_time_zone(&cx));
+            set_reminder(&cx, &arguments, due.as_millisecond(), zone)
+        }
+        .boxed()
+    }
+
+    fn for_model(&self, details: &Json) -> Option<String> {
+        reminder_for_model(details)
+    }
+}
+
+struct RemindInTool;
+
+impl Tool for RemindInTool {
+    fn name(&self) -> &'static str {
+        "remind_in"
+    }
+
+    fn description(&self) -> &'static str {
+        "Sets a reminder for a while from now, which arrives as a notice from the server once it's due, starting a new reply of yours with your note. \
+        Use it to come back to something later, such as to check on a build or on another session's work; for a set date and time, use remind_at."
+    }
+
+    fn parameters(&self) -> Json {
+        json!({
+            "type": "object",
+            "properties": {
+                "after": {
+                    "type": "string",
+                    "description": "How long from now it's due, such as 90s, 20m, 1h30m, 2 days or PT4H.",
+                },
+                "note": { "type": "string", "description": REMIND_NOTE_PARAMETER },
+            },
+            "required": ["after", "note"],
+        })
+    }
+
+    /// Running a call again finds the reminder it set, by the call's id, so it isn't pushed back either.
+    fn idempotent(&self) -> bool {
+        true
+    }
+
+    fn run<'a>(&'a self, cx: Context<'a>, arguments: Json) -> BoxFuture<'a, Result<Json, String>> {
+        async move {
+            let after = match arguments.get("after") {
+                Some(Json::String(given)) => parse_span(given)?,
+                Some(Json::Number(n)) => {
+                    let secs = n.as_i64().ok_or(
+                        "`after` must be a whole number of seconds, or a duration such as 20m",
+                    )?;
+                    jiff::Span::new()
+                        .try_seconds(secs)
+                        .map_err(|_| format!("{secs} seconds is too long"))?
+                }
+                _ => return Err("`after` must be a duration, such as 20m or 1h30m".to_owned()),
+            };
+            let due = due_after(cx.clock.now_ms(), after)
+                .ok_or_else(|| format!("{} from now is too far ahead", arguments["after"]))?;
+            set_reminder(&cx, &arguments, due, user_time_zone(&cx))
+        }
+        .boxed()
+    }
+
+    fn for_model(&self, details: &Json) -> Option<String> {
+        reminder_for_model(details)
+    }
+}
+
+/// What the brackets of a time given to `remind_at` hold to mean the user's time zone, whatever case it's written in.
+const USER_ZONE: &str = "user";
+
+/// The time `remind_at` was given: an RFC 3339 time with an offset, or an RFC 9557 one naming a time zone, with the zone it names.
+///
+/// A zone named [`USER_ZONE`] is the user's, which `user` is asked for only then, and which the time is read in.
+fn parse_time(
+    given: &str,
+    user: impl FnOnce() -> Option<String>,
+) -> Result<(jiff::Timestamp, Option<String>), String> {
+    let given = given.trim();
+    if let Some((time, rest)) = given.split_once('[') {
+        // Only the first brackets name the zone; any after are RFC 9557's other annotations.
+        let (named, after) = rest.split_once(']').unwrap_or((rest, ""));
+        let parsed = if named.eq_ignore_ascii_case(USER_ZONE) {
+            let zone = user().ok_or(
+                "the user's time zone isn't known, as no client of theirs has said it yet, so ask them which they're in, and name it instead",
+            )?;
+            format!("{time}[{zone}]{after}").parse::<jiff::ZonedDateTime>()
+        } else {
+            given.parse::<jiff::ZonedDateTime>()
+        };
+        // The zone as the database names it, rather than as written, which may be flagged critical or in another case.
+        return parsed
+            .map(|zoned| {
+                let zone = zoned.time_zone().iana_name().map(str::to_owned);
+                (zoned.timestamp(), zone)
+            })
+            .map_err(|e| format!("{given:?} isn't a time in a time zone the server knows: {e}"));
+    }
+    given.parse::<jiff::Timestamp>().map(|t| (t, None)).map_err(|e| {
+        format!(
+            "{given:?} isn't a time with an offset, such as 2027-01-02T09:00:00Z, or in a named time zone, such as 2027-01-02T09:00[Pacific/Auckland], or in the user's, such as 2027-01-02T09:00[user]: {e}"
+        )
+    })
+}
+
+/// The IANA name of the time zone the user is in: the one their last message in the session was sent from, if its client said, or else the one the server last saw them in on any session.
+fn user_time_zone(cx: &Context<'_>) -> Option<String> {
+    let session = read_session(cx.store, cx.session).ok()?;
+    let here = session
+        .messages
+        .iter()
+        .rev()
+        .filter(|m| m.author == Author::User)
+        .find_map(|m| m.metadata.time_zone.as_deref().and_then(known_zone));
+    here.or_else(|| {
+        cx.store
+            .get(&DocId::Index)
+            .ok()?
+            .read(schema::user_time_zone)
+    })
+}
+
+/// The duration `remind_in` was given, in jiff's friendly format, such as `1h30m` or `2 days`, or as ISO 8601, such as `PT1H30M`.
+fn parse_span(given: &str) -> Result<jiff::Span, String> {
+    let given = given.trim();
+    given
+        .parse::<jiff::Span>()
+        .map_err(|e| format!("{given:?} isn't a duration, such as 20m, 1h30m or 2 days: {e}"))
+}
+
+/// When a reminder set at `now` is due `after` it, both in milliseconds since the Unix epoch, or `None` if that's out of range.
+///
+/// It's counted in UTC, where every day is 24 hours, so days and weeks mean what they say.
+fn due_after(now: i64, after: jiff::Span) -> Option<i64> {
+    let due = jiff::Timestamp::from_millisecond(now)
+        .ok()?
+        .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+        .checked_add(after)
+        .ok()?;
+    Some(due.timestamp().as_millisecond())
+}
+
+/// Records a reminder due at `due`, in milliseconds since the Unix epoch, with the call's note, for the agent making the call, returning the call's details.
+///
+/// The reminder is named by the call's id, so a call run again after a crash finds the one it set.
+/// It keeps `time_zone`, the one it was given in or else the user's, so when it's due is also told in that zone's local time.
+fn set_reminder(
+    cx: &Context<'_>,
+    arguments: &Json,
+    due: i64,
+    time_zone: Option<String>,
+) -> Result<Json, String> {
+    let note = match arguments.get("note") {
+        Some(Json::String(note)) if !note.trim().is_empty() => note.trim(),
+        Some(Json::String(_)) => return Err("`note` can't be empty".to_owned()),
+        _ => return Err("`note` must be a string".to_owned()),
+    };
+    if note.len() > REMIND_NOTE {
+        return Err(format!(
+            "`note` is {} bytes, more than the {REMIND_NOTE} a reminder can carry",
+            note.len()
+        ));
+    }
+    let Author::Agent(agent) = cx.agent else {
+        return Err("only agents can set reminders".to_owned());
+    };
+    let doc = cx
+        .store
+        .get(&DocId::Session(cx.session.clone()))
+        .map_err(|e| format!("couldn't read the session: {e:#}"))?;
+    // A call run again keeps what the first run set, including when it's due, rather than counting from now again.
+    let existing = doc
+        .read(Session::read)
+        .map_err(|e| format!("couldn't read the session: {e:#}"))?
+        .reminders
+        .into_iter()
+        .find(|r| r.id == cx.call);
+    let reminder = match existing {
+        Some(reminder) => reminder,
+        None => {
+            let now = cx.clock.now_ms();
+            if due <= now {
+                return Err(format!(
+                    "{} has already passed: it's {} now",
+                    utc(due),
+                    utc(now)
+                ));
+            }
+            let most = REMIND_MOST.as_millis() as i64;
+            if due - now > most {
+                return Err(format!(
+                    "{} is more than {} days ahead, further than a reminder can be set",
+                    utc(due),
+                    REMIND_MOST.as_secs() / 86_400
+                ));
+            }
+            let reminder = schema::Reminder {
+                id: cx.call.to_owned(),
+                agent: agent.clone(),
+                note: note.to_owned(),
+                due,
+                time_zone,
+                created: now,
+                delivered: None,
+            };
+            doc.change(|tx| schema::add_reminder(tx, &reminder))
+                .map_err(|e| format!("couldn't set the reminder: {e:#}"))?;
+            reminder
+        }
+    };
+    let details = Reminder {
+        local: reminder
+            .time_zone
+            .as_deref()
+            .and_then(|zone| local(reminder.due, zone)),
+        due: utc(reminder.due),
+        after: ((reminder.due - reminder.created).max(0) / 1000) as u64,
+        note: reminder.note,
+    };
+    Ok(serde_json::to_value(details).expect("details serialize"))
+}
+
+fn reminder_for_model(details: &Json) -> Option<String> {
+    let details: Reminder = serde_json::from_value(details.clone()).ok()?;
+    let when = match &details.local {
+        Some(local) => format!("{local} ({})", details.due),
+        None => details.due,
+    };
+    Some(format!(
+        "Set a reminder for {when}, {} from when it was set. {REMINDER_ARRIVES}",
+        short_duration(details.after)
+    ))
+}
+
 /// How long `shell` lets a command run before killing it.
 const SHELL_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
@@ -1858,6 +2144,36 @@ mod tests {
         assert_eq!((first, last), (1, 1));
         assert!(text.ends_with(" [10 more bytes on this line]"), "{text}");
         assert_eq!(page(&["a"], 2, None), (0, 0, String::new()));
+    }
+
+    #[test]
+    fn parses_reminder_times_and_durations() {
+        let ms = |given: &str| {
+            parse_time(given, || Some("Etc/GMT-13".to_owned()))
+                .map(|(t, _)| utc(t.as_millisecond()))
+        };
+        assert_eq!(ms("2027-01-02T09:00:00Z").unwrap(), "2027-01-02T09:00:00Z");
+        assert_eq!(
+            ms(" 2027-01-02T09:00:00+13:00 ").unwrap(),
+            "2027-01-01T20:00:00Z"
+        );
+        assert!(ms("2027-01-02T09:00:00").is_err(), "a time needs an offset");
+        assert!(ms("tomorrow").is_err());
+        assert_eq!(
+            ms("2027-01-02T09:00[User]").unwrap(),
+            "2027-01-01T20:00:00Z"
+        );
+        assert_eq!(
+            parse_time("2027-01-02T09:00[user]", || None).unwrap_err(),
+            "the user's time zone isn't known, as no client of theirs has said it yet, so ask them which they're in, and name it instead"
+        );
+
+        let secs = |given: &str| parse_span(given).map(|s| due_after(0, s).unwrap() / 1000);
+        assert_eq!(secs("90s").unwrap(), 90);
+        assert_eq!(secs("1h30m").unwrap(), 5400);
+        assert_eq!(secs("2 days").unwrap(), 2 * 86_400);
+        assert_eq!(secs("PT4H").unwrap(), 4 * 3600);
+        assert!(secs("soon").is_err());
     }
 
     #[test]

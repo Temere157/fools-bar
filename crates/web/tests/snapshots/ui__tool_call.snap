@@ -29,17 +29,17 @@ expression: "harness.render(move || view! { <SessionView id=view_id/> }.into_any
 <h3>Context</h3>
 <div title="Each kind's share of the prompt was counted by the model's tokenizer" class="context">
 <!>
-<div class="total">238 tokens</div>
+<div class="total">239 tokens</div>
 <div aria-hidden="true" class="bar">
-<span title="Instructions: 185 · 78%" class="segment instructions" style="width:77.731%;">
+<span title="Instructions: 185 · 77%" class="segment instructions" style="width:77.406%;">
 </span>
-<span title="Tools: 34 · 14%" class="segment tools" style="width:14.286%;">
+<span title="Tools: 34 · 14%" class="segment tools" style="width:14.226%;">
 </span>
-<span title="User: 6 · 3%" class="segment user" style="width:2.521%;">
+<span title="User: 7 · 3%" class="segment user" style="width:2.929%;">
 </span>
-<span title="Tool calls: 2 · 1%" class="segment calls" style="width:0.840%;">
+<span title="Tool calls: 2 · 1%" class="segment calls" style="width:0.837%;">
 </span>
-<span title="Tool results: 11 · 5%" class="segment results" style="width:4.622%;">
+<span title="Tool results: 11 · 5%" class="segment results" style="width:4.603%;">
 </span>
 <!>
 </div>
@@ -49,7 +49,7 @@ expression: "harness.render(move || view! { <SessionView id=view_id/> }.into_any
 </span>
 <span class="kind">Instructions</span>
 <span class="count">185</span>
-<span class="share">78%</span>
+<span class="share">77%</span>
 </li>
 <li>
 <span aria-hidden="true" class="swatch tools">
@@ -62,7 +62,7 @@ expression: "harness.render(move || view! { <SessionView id=view_id/> }.into_any
 <span aria-hidden="true" class="swatch user">
 </span>
 <span class="kind">User</span>
-<span class="count">6</span>
+<span class="count">7</span>
 <span class="share">3%</span>
 </li>
 <li>
@@ -164,9 +164,9 @@ Finish reason: tool_calls" class="meta">echo</div>
 <!>
 <!--<() />-->
 <div title="Model: default / echo
-Prompt tokens: 238
+Prompt tokens: 239
 Generated tokens: 10
-Context: 248 tokens
+Context: 249 tokens
 Prompt time: 1.00 s
 Generation time: 10.00 s
 Speed: 1.0 tokens/s

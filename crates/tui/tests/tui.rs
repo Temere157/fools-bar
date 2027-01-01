@@ -98,6 +98,7 @@ fn app() -> App {
             SessionId::from_bytes([next; 8])
         }),
         now_ms: Box::new(|| 1_700_000_000_000),
+        time_zone: Some("Pacific/Auckland".to_owned()),
     })
 }
 

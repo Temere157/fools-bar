@@ -29,17 +29,17 @@ expression: "harness.render(move || view! { <SessionView id=view_id/> }.into_any
 <h3>Context</h3>
 <div title="Each kind's share of the prompt was counted by the model's tokenizer" class="context">
 <!>
-<div class="total">298 tokens</div>
+<div class="total">299 tokens</div>
 <div aria-hidden="true" class="bar">
-<span title="Instructions: 185 · 62%" class="segment instructions" style="width:62.081%;">
+<span title="Instructions: 185 · 62%" class="segment instructions" style="width:61.873%;">
 </span>
-<span title="Tools: 92 · 31%" class="segment tools" style="width:30.872%;">
+<span title="Tools: 92 · 31%" class="segment tools" style="width:30.769%;">
 </span>
-<span title="User: 7 · 2%" class="segment user" style="width:2.349%;">
+<span title="User: 8 · 3%" class="segment user" style="width:2.676%;">
 </span>
-<span title="Tool calls: 2 · 1%" class="segment calls" style="width:0.671%;">
+<span title="Tool calls: 2 · 1%" class="segment calls" style="width:0.669%;">
 </span>
-<span title="Tool results: 12 · 4%" class="segment results" style="width:4.027%;">
+<span title="Tool results: 12 · 4%" class="segment results" style="width:4.013%;">
 </span>
 <!>
 </div>
@@ -62,8 +62,8 @@ expression: "harness.render(move || view! { <SessionView id=view_id/> }.into_any
 <span aria-hidden="true" class="swatch user">
 </span>
 <span class="kind">User</span>
-<span class="count">7</span>
-<span class="share">2%</span>
+<span class="count">8</span>
+<span class="share">3%</span>
 </li>
 <li>
 <span aria-hidden="true" class="swatch calls">
@@ -132,9 +132,9 @@ expression: "harness.render(move || view! { <SessionView id=view_id/> }.into_any
 <!>
 <!--<() />-->
 <div title="Model: default / echo
-Prompt tokens: 298
+Prompt tokens: 299
 Generated tokens: 11
-Context: 309 tokens
+Context: 310 tokens
 Prompt time: 1.00 s
 Generation time: 11.00 s
 Speed: 1.0 tokens/s
