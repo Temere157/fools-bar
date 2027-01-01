@@ -427,9 +427,24 @@ impl Client {
 
 /// Gets `path` from the server's HTTP on `socket`, returning the status and body.
 pub async fn http_get(socket: &Path, path: &str) -> (u16, Vec<u8>) {
+    let (status, _, body) = http_get_with(socket, path, &[]).await;
+    (status, body)
+}
+
+/// Gets `path` as [`http_get`] does, sending `headers` too and also returning the response's headers, with their names in lower case.
+pub async fn http_get_with(
+    socket: &Path,
+    path: &str,
+    headers: &[(&str, &str)],
+) -> (u16, Vec<(String, String)>, Vec<u8>) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let mut stream = tokio::net::UnixStream::connect(socket).await.unwrap();
-    let request = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+    let extra: String = headers
+        .iter()
+        .map(|(name, value)| format!("{name}: {value}\r\n"))
+        .collect();
+    let request =
+        format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n{extra}\r\n");
     stream.write_all(request.as_bytes()).await.unwrap();
     let mut response = Vec::new();
     stream.read_to_end(&mut response).await.unwrap();
@@ -438,12 +453,24 @@ pub async fn http_get(socket: &Path, path: &str) -> (u16, Vec<u8>) {
         .position(|w| w == b"\r\n\r\n")
         .expect("a response has headers");
     let head = String::from_utf8_lossy(&response[..end]);
-    let status = head.split(' ').nth(1).unwrap().parse().unwrap();
+    let mut lines = head.split("\r\n");
+    let status = lines
+        .next()
+        .unwrap()
+        .split(' ')
+        .nth(1)
+        .unwrap()
+        .parse()
+        .unwrap();
+    let headers: Vec<(String, String)> = lines
+        .filter_map(|line| line.split_once(':'))
+        .map(|(name, value)| (name.trim().to_ascii_lowercase(), value.trim().to_owned()))
+        .collect();
     assert!(
-        !head
-            .to_ascii_lowercase()
-            .contains("transfer-encoding: chunked"),
+        !headers
+            .iter()
+            .any(|(name, value)| name == "transfer-encoding" && value.contains("chunked")),
         "the body is chunked: {head}"
     );
-    (status, response[end + 4..].to_vec())
+    (status, headers, response[end + 4..].to_vec())
 }

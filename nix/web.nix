@@ -28,6 +28,7 @@
           nativeBuildInputs = [
             pkgs.wasm-bindgen-cli_0_2_130
             pkgs.librsvg
+            pkgs.brotli
           ];
           installPhaseCommand = ''
             mkdir -p $out
@@ -40,6 +41,14 @@
               -e '$s|</svg>|</g></svg>|' crates/web/static/logo.svg > icon.svg
             for size in 180 192 512; do
               rsvg-convert --width $size --height $size icon.svg --output $out/icon-$size.png
+            done
+            # Writes the bundle's uncompressed size into the page's bundle-size meta tag, failing the build if it isn't filled in.
+            sed -i "s|<meta name=\"bundle-size\" content=\"\">|<meta name=\"bundle-size\" content=\"$(stat -c %s $out/fools-bar-web_bg.wasm)\">|" $out/index.html
+            grep -q 'name="bundle-size" content="[0-9]' $out/index.html
+            # Puts brotli and gzip copies beside each text file; the PNG icons are compressed already.
+            for file in $out/*.{html,js,wasm,css,svg,webmanifest}; do
+              brotli --best --keep $file
+              gzip --best --keep --no-name $file
             done
           '';
         }

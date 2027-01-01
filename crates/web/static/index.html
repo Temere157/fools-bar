@@ -24,6 +24,8 @@
     <!-- The browser's bars match the sidebar's shade in each scheme. -->
     <meta name="theme-color" content="#efece6" media="(prefers-color-scheme: light)">
     <meta name="theme-color" content="#222327" media="(prefers-color-scheme: dark)">
+    <!-- The bundle's size in bytes, filled in when the page is built, to measure its progress against even when it's sent compressed. -->
+    <meta name="bundle-size" content="">
     <!-- Only what the loading screen needs, inline so it shows as soon as the page arrives. -->
     <style>
       :root {
@@ -107,9 +109,10 @@
         if (!response.ok) {
           throw new Error(`${response.status} ${response.statusText}`.trim());
         }
-        // A compressed response's length is of the compressed bytes, not the ones read, so it can't measure them.
+        // A compressed response's length is of the compressed bytes, not the ones read, so it can only stand in for the size the page was built with when the response isn't compressed.
         const encoding = response.headers.get("content-encoding");
-        const length = encoding && encoding !== "identity" ? 0 : Number(response.headers.get("content-length"));
+        const built = Number(document.querySelector("meta[name=bundle-size]").content);
+        const length = built > 0 ? built : encoding && encoding !== "identity" ? 0 : Number(response.headers.get("content-length"));
         if (!response.body) {
           return response;
         }

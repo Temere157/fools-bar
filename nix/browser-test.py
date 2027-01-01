@@ -1,5 +1,5 @@
 # Drives the web UI in headless Chromium against the packaged server, run under socket activation.
-# It covers what the native tests can't: the WebAssembly bundle, the page, and the browser's WebSocket, including the loading screen's progress through the bundle, reconnecting after the server is killed mid-reply, opening a session at its own URL, opening the page again from the service worker once it's gone, trying again straight away when asked, and not bringing the stored sessions back to a server whose state was wiped.
+# It covers what the native tests can't: the WebAssembly bundle, the page, and the browser's WebSocket, including the loading screen's progress through the bundle as it arrives compressed, reconnecting after the server is killed mid-reply, opening a session at its own URL, opening the page again from the service worker once it's gone, trying again straight away when asked, and not bringing the stored sessions back to a server whose state was wiped.
 import os
 import re
 import shutil
@@ -76,11 +76,16 @@ try:
     driver.execute_cdp_cmd("Network.enable", {})
     driver.execute_cdp_cmd(
         "Network.emulateNetworkConditions",
-        {"offline": False, "latency": 0, "downloadThroughput": 2_000_000, "uploadThroughput": 2_000_000},
+        {"offline": False, "latency": 0, "downloadThroughput": 1_000_000, "uploadThroughput": 1_000_000},
     )
     driver.get(f"http://{ADDRESS}/")
     wait.until(lambda _: re.fullmatch(r"Loading… [\d.]+ of [\d.]+ MB", text_of(".loading p") or ""))
     wait.until(lambda _: not driver.find_elements(By.CSS_SELECTOR, ".loading"))
+    encoded, decoded = driver.execute_script(
+        "const [e] = performance.getEntriesByName(new URL('fools-bar-web_bg.wasm', document.baseURI).href);"
+        "return [e.encodedBodySize, e.decodedBodySize];"
+    )
+    assert encoded < decoded / 2, (encoded, decoded)
     driver.execute_cdp_cmd(
         "Network.emulateNetworkConditions",
         {"offline": False, "latency": 0, "downloadThroughput": -1, "uploadThroughput": -1},
