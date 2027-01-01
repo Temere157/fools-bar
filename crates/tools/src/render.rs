@@ -5,8 +5,8 @@ use fools_bar_protocol::schema::{MessageStatus, ToolCall, ToolResult, export_pat
 use serde_json::Value as Json;
 
 use crate::details::{
-    Commit, CreateSession, Download, Export, Failure, Fetch, Import, ListSessions, React,
-    ReadMessage, ReadSession, RequestAccess, SendMessage, Shell, size, strip_escapes,
+    Commit, CreateSession, Download, Export, Failure, Fetch, Import, ListSessions, McpCall, React,
+    ReadMessage, ReadSession, RequestAccess, SendMessage, Shell, mcp_name, size, strip_escapes,
 };
 use crate::styled::{Line, Span, Style, bold, link, page, span};
 
@@ -89,9 +89,14 @@ pub fn render(
         State::Writing => None,
         _ => call.parsed_arguments(),
     };
-    let mut lines = match own {
-        Some(own) => own.call(arguments.as_ref(), expanded),
-        None => vec![generic_call(call, arguments.as_ref(), expanded)],
+    // Every MCP server's tools share one renderer, which needs the tool's name, as no other renderer does.
+    let mcp = own.is_none().then(|| mcp_name(&call.name)).flatten();
+    let mut lines = match (own, mcp) {
+        (Some(own), _) => own.call(arguments.as_ref(), expanded),
+        (None, Some((server, tool))) => {
+            vec![mcp_call(server, tool, call, arguments.as_ref(), expanded)]
+        }
+        (None, None) => vec![generic_call(call, arguments.as_ref(), expanded)],
     };
     let Some(result) = result else {
         if state == State::Waiting {
@@ -107,9 +112,12 @@ pub fn render(
         lines.push(vec![span(Style::Error, format!("failed: {error}"))]);
         return lines;
     }
-    let body = own
-        .and_then(|own| own.result(&result.details, state, expanded))
-        .unwrap_or_else(|| generic_result(&result.details, state, expanded));
+    let body = match (own, mcp) {
+        (Some(own), _) => own.result(&result.details, state, expanded),
+        (None, Some(_)) => mcp_result(&result.details, state, expanded),
+        (None, None) => None,
+    }
+    .unwrap_or_else(|| generic_result(&result.details, state, expanded));
     lines.extend(body);
     if state == State::Interrupted {
         lines.push(vec![span(
@@ -125,6 +133,12 @@ const ONE_LINE: usize = 80;
 
 fn generic_call(call: &ToolCall, arguments: Option<&Json>, expanded: bool) -> Line {
     let mut line = vec![bold(Style::Title, call.name.clone())];
+    push_arguments(&mut line, call, arguments, expanded);
+    line
+}
+
+/// A call's arguments after its heading, on one line, cut to fit when folded.
+fn push_arguments(line: &mut Line, call: &ToolCall, arguments: Option<&Json>, expanded: bool) {
     let arguments = match arguments {
         Some(Json::Object(map)) if map.is_empty() => None,
         Some(arguments) if !expanded => Some(cut(&compact(arguments))),
@@ -136,7 +150,54 @@ fn generic_call(call: &ToolCall, arguments: Option<&Json>, expanded: bool) -> Li
         line.push(span(Style::Plain, " "));
         line.push(span(Style::Muted, arguments));
     }
+}
+
+/// An MCP server's tool, named with its server, and its arguments as the generic renderer shows them.
+fn mcp_call(
+    server: &str,
+    tool: &str,
+    call: &ToolCall,
+    arguments: Option<&Json>,
+    expanded: bool,
+) -> Line {
+    let mut line = vec![
+        bold(Style::Title, tool.to_owned()),
+        span(Style::Dim, format!(" · {server}")),
+    ];
+    push_arguments(&mut line, call, arguments, expanded);
     line
+}
+
+/// What an MCP server's tool returned: folded, its first line and how many it has, and unfolded, all of it.
+fn mcp_result(details: &Json, state: State, expanded: bool) -> Option<Vec<Line>> {
+    if state == State::Running && details.is_null() {
+        return Some(vec![vec![span(Style::Warning, "⋮ calling…")]]);
+    }
+    let details: McpCall = serde_json::from_value(details.clone()).ok()?;
+    let text = details.text();
+    let text = text.trim();
+    let count = text.lines().count();
+    let mut summary = vec![span(Style::Success, "done")];
+    summary.push(span(
+        Style::Muted,
+        match count {
+            0 => " · nothing returned".to_owned(),
+            1 => " · 1 line".to_owned(),
+            n => format!(" · {n} lines"),
+        },
+    ));
+    if !expanded && count > 0 {
+        summary.push(span(Style::Plain, " "));
+        summary.push(span(Style::Dim, first_line(text)));
+    }
+    let mut lines = vec![summary];
+    if expanded {
+        lines.extend(
+            text.lines()
+                .map(|line| vec![span(Style::Plain, line.to_owned())]),
+        );
+    }
+    Some(lines)
 }
 
 fn generic_result(details: &Json, state: State, expanded: bool) -> Vec<Line> {
@@ -1266,6 +1327,61 @@ mod tests {
         assert_eq!(
             text(&render(&call, Some(&result), State::Complete, true)),
             ["$ ls", "exit status 2 · 2 lines", "a", "b"]
+        );
+    }
+
+    #[test]
+    fn renders_mcp_tools() {
+        let result = ToolResult {
+            call: "c1".to_owned(),
+            tool: "linear__create_issue".to_owned(),
+            details: json!({
+                "server": "linear",
+                "tool": "create_issue",
+                "content": [
+                    { "type": "text", "text": "Created ENG-12.\nAssigned to you." },
+                    { "type": "image", "mime_type": "image/png", "bytes": 2048 },
+                    { "type": "resource_link", "uri": "linear://issue/ENG-12", "name": "ENG-12" },
+                    { "type": "something_new" },
+                ],
+            }),
+            failed: false,
+        };
+        let call = call("linear__create_issue", r#"{"title": "Fix it"}"#);
+        assert_eq!(
+            text(&render(&call, None, State::Running, false)),
+            ["create_issue · linear {\"title\":\"Fix it\"}"]
+        );
+        assert_eq!(
+            text(&render(&call, Some(&result), State::Complete, false)),
+            [
+                "create_issue · linear {\"title\":\"Fix it\"}",
+                "done · 8 lines Created ENG-12.…"
+            ]
+        );
+        assert_eq!(
+            text(&render(&call, Some(&result), State::Complete, true)),
+            [
+                "create_issue · linear {\"title\":\"Fix it\"}",
+                "done · 8 lines",
+                "Created ENG-12.",
+                "Assigned to you.",
+                "",
+                "[image, image/png, 2.0 KiB]",
+                "",
+                "[resource ENG-12: linear://issue/ENG-12]",
+                "",
+                "[content of a kind this version doesn't know]",
+            ]
+        );
+        // Structured content alone is laid out as JSON.
+        let result = ToolResult {
+            details: json!({ "server": "linear", "tool": "create_issue", "structured": { "id": 12 } }),
+            ..result
+        };
+        assert_eq!(
+            text(&render(&call, Some(&result), State::Complete, true))[1..],
+            ["done · 3 lines", "{", "  \"id\": 12", "}"]
         );
     }
 

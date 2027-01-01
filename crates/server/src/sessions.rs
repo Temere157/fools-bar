@@ -37,24 +37,38 @@ use tokio_util::sync::CancellationToken;
 use crate::Config;
 use crate::agents::{self, Template, Templates};
 use crate::fetch::Fetches;
+use crate::mcp::{self, Mcp, McpTool};
 use crate::provider::{Part, Piece, Provider, Resume, Slot, Slots, ToolSpec, Turn, Unframe};
 use crate::repositories::{self, Repositories};
 use crate::sandbox::Sandboxes;
 use crate::store::{Entry, Store};
-use crate::tools::{self, Tool};
+use crate::tools::{self, Callable};
+
+/// What sessions' tasks share, beyond the store and the configuration.
+pub struct Services {
+    pub templates: Arc<Templates>,
+    pub sandboxes: Arc<Sandboxes>,
+    pub repositories: Arc<Repositories>,
+    pub fetches: Arc<Fetches>,
+    pub mcp: Arc<Mcp>,
+}
 
 /// Watches the index, starting a task for each session listed in it, until `shutdown`.
 ///
 /// A session archived or brought back has its document's subscribers woken, so its task sees it at once, and one deleted has its task stopped and then everything it had removed.
 pub async fn supervise(
     store: Arc<Store>,
-    templates: Arc<Templates>,
-    sandboxes: Arc<Sandboxes>,
-    repositories: Arc<Repositories>,
-    fetches: Arc<Fetches>,
+    services: Services,
     config: Arc<Config>,
     shutdown: CancellationToken,
 ) {
+    let Services {
+        templates,
+        sandboxes,
+        repositories,
+        fetches,
+        mcp,
+    } = services;
     let index = match store.get(&DocId::Index) {
         Ok(index) => index,
         Err(e) => {
@@ -101,6 +115,12 @@ pub async fn supervise(
                 if let Err(e) = removed {
                     tracing::error!("couldn't remove session {id}'s grants: {e:#}");
                 }
+                let removed = store.get(&DocId::Mcp).and_then(|d| {
+                    d.change(|tx| fools_bar_protocol::mcp::remove_waiting(tx, None, id, None))
+                });
+                if let Err(e) = removed {
+                    tracing::error!("couldn't remove session {id}'s waits on MCP servers: {e:#}");
+                }
             }
             removals.spawn(remove(
                 deleted,
@@ -133,6 +153,7 @@ pub async fn supervise(
                 sandboxes: sandboxes.clone(),
                 repositories: repositories.clone(),
                 fetches: fetches.clone(),
+                mcp: mcp.clone(),
                 config: config.clone(),
                 shutdown: cancel.clone(),
             };
@@ -200,6 +221,7 @@ struct SessionTask {
     sandboxes: Arc<Sandboxes>,
     repositories: Arc<Repositories>,
     fetches: Arc<Fetches>,
+    mcp: Arc<Mcp>,
     config: Arc<Config>,
     shutdown: CancellationToken,
 }
@@ -210,11 +232,20 @@ struct Agent<'a> {
     template: Template,
     system: String,
     tools: Vec<ToolSpec>,
+    /// The tools its template names from MCP servers, as the servers last listed them.
+    mcp: Vec<McpTool>,
     provider: &'a dyn Provider,
     /// The slots its provider's replies take turns in, if it has few.
     slots: Option<&'a Slots>,
     /// How many tokens its model's context holds, if its provider says.
     context: Option<u64>,
+}
+
+/// Why an agent can't reply yet.
+enum Unready {
+    Failed(anyhow::Error),
+    /// MCP servers its template names need signing in to, by name.
+    SignIn(Vec<String>),
 }
 
 /// A slot the session holds, of the provider named.
@@ -268,6 +299,8 @@ impl SessionTask {
         let mut changed = doc.subscribe();
         // A template that couldn't be read may be fixed, which shows in the catalogue.
         let mut catalogue = self.store.get(&DocId::Agents)?.subscribe();
+        // A reply waiting for an MCP server to be signed in to is woken by it.
+        let mut signed = self.mcp.signed();
         let mut failures = 0;
         // The status of the last refusal and the user's last message when it came, and how many times in a row the model's server has refused that way.
         let mut refusals: Option<((u16, Option<String>), usize)> = None;
@@ -276,6 +309,7 @@ impl SessionTask {
         loop {
             changed.borrow_and_update();
             catalogue.borrow_and_update();
+            signed.borrow_and_update();
             let mut session = doc.read(Session::read)?;
             let instance = self.instance(&session);
             let author = instance.author();
@@ -325,13 +359,40 @@ impl SessionTask {
                 }
                 pending = None;
             }
-            let agent = match pending.as_ref().map(|_| self.agent(&instance)) {
-                Some(Ok(agent)) => Some(agent),
-                Some(Err(e)) => {
-                    tracing::warn!("session {}: can't reply as {}: {e:#}", self.id, instance.id);
+            let mut signing_in = false;
+            let agent = match pending {
+                Some(_) => match self.agent(&instance).await {
+                    Ok(agent) => {
+                        self.forget_reply_waiting()?;
+                        Some(agent)
+                    }
+                    Err(Unready::Failed(e)) => {
+                        tracing::warn!(
+                            "session {}: can't reply as {}: {e:#}",
+                            self.id,
+                            instance.id
+                        );
+                        self.forget_reply_waiting()?;
+                        None
+                    }
+                    Err(Unready::SignIn(servers)) => {
+                        tracing::info!(
+                            "session {}: waiting to sign in to {} before replying",
+                            self.id,
+                            servers.join(", ")
+                        );
+                        for server in &servers {
+                            self.mcp.reply_waiting(&self.id, &author, server).await;
+                        }
+                        signing_in = true;
+                        None
+                    }
+                },
+                // Nothing to reply to, such as once the session is archived, waits on no server.
+                None => {
+                    self.forget_reply_waiting()?;
                     None
                 }
-                None => None,
             };
             if let (Some(Pending::Reply | Pending::Unfinished(_)), Some(agent)) = (&pending, &agent)
             {
@@ -344,11 +405,16 @@ impl SessionTask {
             let ended = match (pending, agent) {
                 (None, _) | (_, None) => {
                     slot = None;
-                    self.set_status(SessionStatus::Idle)?;
+                    self.set_status(if signing_in {
+                        SessionStatus::Waiting
+                    } else {
+                        SessionStatus::Idle
+                    })?;
                     tokio::select! {
                         () = self.shutdown.cancelled() => return Ok(()),
                         result = changed.changed() => if result.is_err() { return Ok(()) },
                         result = catalogue.changed() => if result.is_err() { return Ok(()) },
+                        result = signed.changed() => if result.is_err() { return Ok(()) },
                     }
                     continue;
                 }
@@ -469,20 +535,29 @@ impl SessionTask {
             .unwrap_or_else(Instance::default_agent)
     }
 
-    /// Reads `instance`'s template, for a reply about to start.
-    fn agent(&self, instance: &Instance) -> anyhow::Result<Agent<'_>> {
+    /// Reads `instance`'s template, for a reply about to start, and lists the tools it names from MCP servers.
+    async fn agent(&self, instance: &Instance) -> Result<Agent<'_>, Unready> {
         let providers = &self.config.providers;
-        let template = self.templates.load(&instance.template, providers)?;
+        let template = self
+            .templates
+            .load(&instance.template, providers)
+            .map_err(Unready::Failed)?;
         let provider = providers
             .get(&template.model.provider)
             .expect("templates are checked against the providers");
-        let tools = template
+        let mut tools: Vec<ToolSpec> = template
             .tools
             .iter()
             .filter_map(|name| tools::get(name))
             .map(tools::spec)
             .collect();
+        let (mcp, signing_in) = self.mcp.tools_for(&template.tools).await;
+        if !signing_in.is_empty() {
+            return Err(Unready::SignIn(signing_in));
+        }
+        tools.extend(mcp.iter().map(tools::mcp_spec));
         Ok(Agent {
+            mcp,
             slots: providers.slots(&template.model.provider),
             context: providers.context(&template.model.provider),
             author: instance.author(),
@@ -892,6 +967,7 @@ impl SessionTask {
                         sandboxes: &self.sandboxes,
                         repositories: &self.repositories,
                         fetches: &self.fetches,
+                        mcp: &self.mcp,
                         session: &self.id,
                         agent: &agent.author,
                         template: &agent.template.name,
@@ -1018,8 +1094,34 @@ impl SessionTask {
         Ok(())
     }
 
+    /// Removes the record of a reply waiting for MCP servers to be signed in to, once it's no longer waiting.
+    fn forget_reply_waiting(&self) -> anyhow::Result<()> {
+        self.forget_waiting(Some(mcp::REPLY))
+    }
+
+    /// Removes the record of the session's call `call`, or every call of it, waiting for MCP servers to be signed in to.
+    fn forget_waiting(&self, call: Option<&str>) -> anyhow::Result<()> {
+        let doc = self.store.get(&DocId::Mcp)?;
+        let id = &self.id;
+        let waiting = doc.read(|d| {
+            fools_bar_protocol::mcp::Servers::read(d).is_ok_and(|s| {
+                s.servers.iter().any(|server| {
+                    server
+                        .waiting
+                        .iter()
+                        .any(|w| &w.session == id && call.is_none_or(|c| w.call == c))
+                })
+            })
+        });
+        if waiting {
+            doc.change(|tx| fools_bar_protocol::mcp::remove_waiting(tx, None, id, call))?;
+        }
+        Ok(())
+    }
+
     /// Removes what the session's call `call`, or every call of it, asked the user, so a call that's done or stopped isn't left asking.
     fn forget_requests(&self, call: Option<&str>) -> anyhow::Result<()> {
+        self.forget_waiting(call)?;
         let doc = self.store.get(&DocId::Grants)?;
         let id = &self.id;
         let asked = doc.read(|d| {
@@ -1036,10 +1138,16 @@ impl SessionTask {
     }
 
     /// The tool `call` asks for, if it's one of the agent's, or why the call can't be run.
-    fn tool(&self, agent: &Agent<'_>, call: &ToolCall) -> Result<&'static dyn Tool, String> {
+    fn tool(&self, agent: &Agent<'_>, call: &ToolCall) -> Result<Callable, String> {
+        if let Some(tool) = agent.mcp.iter().find(|t| t.name == call.name) {
+            return Ok(Callable::Mcp(tool.clone()));
+        }
         match tools::get(&call.name) {
-            Some(tool) if agent.template.tools.contains(&call.name) => Ok(tool),
+            Some(tool) if agent.template.tools.contains(&call.name) => Ok(Callable::Builtin(tool)),
             Some(_) => Err(format!("{} isn't one of your tools", call.name)),
+            None if fools_bar_tools::details::mcp_name(&call.name).is_some() => {
+                Err(format!("{} isn't one of your tools", call.name))
+            }
             None => Err(format!("there's no tool named {}", call.name)),
         }
     }

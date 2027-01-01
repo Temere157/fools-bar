@@ -13,6 +13,7 @@
 //! A draft starting with `/` is a command, with the commands it could be, or the arguments of the one it is, listed above the input as it's typed.
 //!
 //! Fetches and other actions agents wait on the user for are listed under the session's messages, with the ways of answering numbered for `/allow` and `/deny`; `r` lists every request waiting, from every session, and `g` the grants held beyond single sessions, while `/grants` in a session lists its own and those it inherits.
+//! `m` lists the MCP servers agents can call tools from, with their tools, and signs in to them, out of them, or lists their tools again; a reply waiting for the user to sign in to one says so under the session's messages and in the list of requests.
 //!
 //! Ctrl+C stops the session on screen while it's running, as `/stop` does.
 //! Otherwise it quits, but only if pressed twice within [`QUIT_WINDOW`], so a press meant to stop a session that has just gone idle doesn't also quit; the first press says so in the status line.
@@ -20,6 +21,7 @@
 //! [`App`] holds what's on screen and the client's copies of the documents, and does no I/O, so tests drive it with keys and render it to text; [`run`] connects it to the terminal and the server.
 
 mod grants;
+mod mcp;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -131,6 +133,10 @@ enum Screen {
         id: SessionId,
         selected: usize,
     },
+    /// The MCP servers, with the one picked.
+    Mcp {
+        selected: usize,
+    },
 }
 
 pub struct App {
@@ -168,6 +174,7 @@ impl App {
         replica.open(DocId::Index);
         replica.open(DocId::Agents);
         replica.open(DocId::Grants);
+        replica.open(DocId::Mcp);
         Self {
             replica,
             screen: Screen::Sessions { selected: 0 },
@@ -214,6 +221,7 @@ impl App {
             self.replica.open(DocId::Index);
             self.replica.open(DocId::Agents);
             self.replica.open(DocId::Grants);
+            self.replica.open(DocId::Mcp);
             self.input.clear();
             self.screen = Screen::Sessions { selected: 0 };
         }
@@ -349,6 +357,7 @@ impl App {
                         };
                     }
                     KeyCode::Char('g') => self.screen = Screen::Grants { selected: 0 },
+                    KeyCode::Char('m') => self.screen = Screen::Mcp { selected: 0 },
                     KeyCode::Char('n') => {
                         self.input.clear();
                         let agent = catalogue
@@ -455,6 +464,7 @@ impl App {
             Screen::Requests { .. } | Screen::Grants { .. } | Screen::SessionGrants { .. } => {
                 self.grants_key(key);
             }
+            Screen::Mcp { .. } => self.mcp_key(key),
         }
     }
 
@@ -598,7 +608,8 @@ impl App {
             Screen::Sessions { .. }
             | Screen::Requests { .. }
             | Screen::Grants { .. }
-            | Screen::SessionGrants { .. } => None,
+            | Screen::SessionGrants { .. }
+            | Screen::Mcp { .. } => None,
             Screen::NewSession { .. } => Some("title"),
             Screen::Session { .. } => Some("message"),
         };
@@ -624,18 +635,19 @@ impl App {
             Screen::Sessions { .. }
                 if !self.index().sessions.iter().any(|e| e.archived.is_some()) =>
             {
-                "enter open · n new · r requests · g grants · q quit"
+                "enter open · n new · r requests · g grants · m mcp · q quit"
             }
             Screen::Sessions { .. } if self.show_archived => {
-                "enter open · n new · r requests · g grants · a hide archived"
+                "enter open · n new · r requests · g grants · m mcp · a hide archived"
             }
             Screen::Sessions { .. } => {
-                "enter open · n new · r requests · g grants · a show archived"
+                "enter open · n new · r requests · g grants · m mcp · a show archived"
             }
             Screen::Requests { .. } => {
                 "↑↓ request · ←→ choice · w where · y allow · n deny · enter open · esc back"
             }
             Screen::Grants { .. } => "↑↓ grant · x remove · esc back",
+            Screen::Mcp { .. } => "↑↓ server · s sign in · o sign out · l list tools · esc back",
             Screen::SessionGrants { .. } => {
                 "↑↓ grant · y allow · n deny · a ask · x remove · esc back"
             }
@@ -798,6 +810,7 @@ impl App {
             Screen::Requests { .. } | Screen::Grants { .. } | Screen::SessionGrants { .. } => {
                 self.draw_grants(frame, main);
             }
+            Screen::Mcp { .. } => self.draw_mcp(frame, main),
         }
     }
 }

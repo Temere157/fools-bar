@@ -63,6 +63,7 @@ pub fn App() -> impl IntoView {
                         Page::SessionGrants(id) => view! { <SessionGrantsView id on_back=back on_session=open/> }.into_any(),
                         Page::Requests => view! { <RequestsView on_back=back on_open=open/> }.into_any(),
                         Page::Grants => view! { <GrantsView on_back=back/> }.into_any(),
+                        Page::Mcp => view! { <crate::McpView on_back=back/> }.into_any(),
                         Page::Sessions => view! { <p class="placeholder">"Pick a session or start one."</p> }.into_any(),
                     }
                 }}
@@ -189,7 +190,7 @@ fn Sessions(route: Route) -> impl IntoView {
     }
 }
 
-/// The menu below the fields to start a session, of the pages that aren't any one session's: the requests waiting on the user, and the grants held beyond single sessions.
+/// The menu below the fields to start a session, "Agent access", of the pages that aren't any one session's, all about what agents can reach: the requests waiting on the user, the grants held beyond single sessions, and the MCP servers.
 ///
 /// How many requests are waiting shows on the button too, so it's seen without opening the menu.
 #[component]
@@ -197,7 +198,8 @@ fn GlobalMenu(route: Route) -> impl IntoView {
     let client = expect_context::<Client>();
     let open = RwSignal::new(false);
     let page = route.page();
-    let waiting = Memo::new(move |_| waiting_count(&client.grants()));
+    let waiting =
+        Memo::new(move |_| waiting_count(&client.grants()) + crate::mcp::waiting_count(client));
     let count = move || {
         (waiting.get() > 0).then(|| view! { " " <span class="count">{waiting.get()}</span> })
     };
@@ -243,13 +245,14 @@ fn GlobalMenu(route: Route) -> impl IntoView {
                 aria-expanded=move || if open.get() { "true" } else { "false" }
                 on:click=move |_| open.update(|o| *o = !*o)
             >
-                "Requests and grants"
+                "Agent access"
                 {count}
             </button>
             <Show when=move || open.get()>
                 <div class="menu" role="menu">
                     {link(Page::Requests, "Requests")}
                     {link(Page::Grants, "Grants")}
+                    {link(Page::Mcp, "MCP servers")}
                 </div>
             </Show>
         </div>

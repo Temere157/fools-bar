@@ -25,6 +25,30 @@ use crate::schema::{
 /// The action of fetching from a host, which `fetch` and `download` take.
 pub const FETCH: &str = "fetch";
 
+/// The action of calling an MCP server's tool, which every tool from an MCP server takes.
+pub const CALL: &str = "call";
+
+/// What an action is taken on, which grants' resources are matched against.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target<'a> {
+    /// A host, by name or address, as [`host_of`] gives it.
+    Host(&'a str),
+    /// An MCP server's tool, by the names the configuration gives the server and the server gives the tool.
+    Tool { server: &'a str, tool: &'a str },
+}
+
+impl<'a> From<&'a str> for Target<'a> {
+    fn from(host: &'a str) -> Self {
+        Target::Host(host)
+    }
+}
+
+impl<'a> From<&'a String> for Target<'a> {
+    fn from(host: &'a String) -> Self {
+        Target::Host(host)
+    }
+}
+
 /// What a grant is about.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Resource {
@@ -32,6 +56,11 @@ pub enum Resource {
     Domain { host: String, subdomains: bool },
     /// Any host on the public internet.
     PublicInternet,
+    /// An MCP server's tool, or with no `tool` every tool of the server.
+    McpTool {
+        server: String,
+        tool: Option<String>,
+    },
     /// A kind this build doesn't know, by its name, which matches nothing.
     Other(String),
 }
@@ -50,19 +79,53 @@ impl Resource {
         match self {
             Resource::Domain { .. } => "domain",
             Resource::PublicInternet => "public-internet",
+            Resource::McpTool { .. } => "mcp-tool",
             Resource::Other(kind) => kind,
         }
     }
 
-    /// Whether the resource covers `host`.
-    pub fn matches(&self, host: &str) -> bool {
+    /// Just `tool` of `server`.
+    pub fn tool(server: &str, tool: &str) -> Self {
+        Resource::McpTool {
+            server: server.to_owned(),
+            tool: Some(tool.to_owned()),
+        }
+    }
+
+    /// Whether the resource covers `target`.
+    pub fn matches<'a>(&self, target: impl Into<Target<'a>>) -> bool {
+        match (self, target.into()) {
+            (
+                Resource::Domain {
+                    host: domain,
+                    subdomains,
+                },
+                Target::Host(host),
+            ) => domain == host || (*subdomains && is_under(host, domain)),
+            (Resource::PublicInternet, Target::Host(_)) => true,
+            (
+                Resource::McpTool {
+                    server: covered,
+                    tool: covered_tool,
+                },
+                Target::Tool { server, tool },
+            ) => covered == server && covered_tool.as_deref().is_none_or(|t| t == tool),
+            _ => false,
+        }
+    }
+
+    /// What the resource is when it names exactly one thing an action can be taken on, as a request's does.
+    pub fn target(&self) -> Option<Target<'_>> {
         match self {
             Resource::Domain {
-                host: domain,
-                subdomains,
-            } => domain == host || (*subdomains && is_under(host, domain)),
-            Resource::PublicInternet => true,
-            Resource::Other(_) => false,
+                host,
+                subdomains: false,
+            } => Some(Target::Host(host)),
+            Resource::McpTool {
+                server,
+                tool: Some(tool),
+            } => Some(Target::Tool { server, tool }),
+            _ => None,
         }
     }
 
@@ -72,6 +135,7 @@ impl Resource {
             Resource::Domain { host, subdomains } => {
                 (host.split('.').count(), u8::from(!subdomains) + 1)
             }
+            Resource::McpTool { tool, .. } => (1, u8::from(tool.is_some()) + 1),
             Resource::PublicInternet | Resource::Other(_) => (0, 0),
         }
     }
@@ -88,6 +152,11 @@ impl Resource {
                 subdomains: true,
             } => format!("{host} and its subdomains"),
             Resource::PublicInternet => "any public address".to_owned(),
+            Resource::McpTool {
+                server,
+                tool: Some(tool),
+            } => format!("{tool} of {server}"),
+            Resource::McpTool { server, tool: None } => format!("every tool of {server}"),
             Resource::Other(kind) => {
                 format!("something of a kind this client doesn't know ({kind})")
             }
@@ -103,25 +172,42 @@ impl Resource {
                     .unwrap_or(false),
             },
             "public-internet" => Resource::PublicInternet,
+            "mcp-tool" => Resource::McpTool {
+                server: get_string(doc, obj, "server")?,
+                tool: get_string(doc, obj, "tool"),
+            },
             other => Resource::Other(other.to_owned()),
         })
     }
 
     fn write(&self, tx: &mut impl Transactable, obj: &ObjId) {
         tx.put(obj, "kind", self.kind()).expect("a grant is a map");
-        match self {
+        let keep: &[&str] = match self {
             Resource::Domain { host, subdomains } => {
                 tx.put(obj, "host", host.as_str())
                     .expect("a grant is a map");
                 tx.put(obj, "subdomains", *subdomains)
                     .expect("a grant is a map");
+                &["host", "subdomains"]
             }
-            Resource::PublicInternet | Resource::Other(_) => {
-                for key in ["host", "subdomains"] {
-                    if get_scalar(tx, obj, key).is_some() {
-                        tx.delete(obj, key).expect("a grant is a map");
+            Resource::McpTool { server, tool } => {
+                tx.put(obj, "server", server.as_str())
+                    .expect("a grant is a map");
+                match tool {
+                    Some(tool) => {
+                        tx.put(obj, "tool", tool.as_str())
+                            .expect("a grant is a map");
+                        &["server", "tool"]
                     }
+                    None => &["server"],
                 }
+            }
+            Resource::PublicInternet | Resource::Other(_) => &[],
+        };
+        // A grant widened to another kind keeps none of its old kind's fields.
+        for key in ["host", "subdomains", "server", "tool"] {
+            if !keep.contains(&key) && get_scalar(tx, obj, key).is_some() {
+                tx.delete(obj, key).expect("a grant is a map");
             }
         }
     }
@@ -304,6 +390,23 @@ impl Request {
             _ => None,
         }
     }
+
+    /// What the agent asks to do, as clients say it after "wants to".
+    pub fn asking(&self) -> String {
+        asking(&self.action, &self.resource)
+    }
+}
+
+/// Taking `action` on `resource`, said after "to", such as "fetch from docs.rs" or "call create_issue on linear".
+pub fn asking(action: &str, resource: &Resource) -> String {
+    match resource {
+        Resource::McpTool {
+            server,
+            tool: Some(tool),
+        } => format!("{action} {tool} on {server}"),
+        Resource::McpTool { server, tool: None } => format!("{action} every tool on {server}"),
+        resource => format!("{action} from {}", resource.label()),
+    }
 }
 
 /// The id of the request a call makes to act on `resource`, the same each time the call is run so running it again after a crash finds its request.
@@ -478,18 +581,19 @@ impl Grants {
         self.requests.iter().find(|r| r.id == id)
     }
 
-    /// What decides `action` on `host` for an agent of `template` in `session`.
-    pub fn decide(
+    /// What decides `action` on `target` for an agent of `template` in `session`.
+    pub fn decide<'a>(
         &self,
         session: &SessionId,
         template: &str,
         action: &str,
-        host: &str,
+        target: impl Into<Target<'a>>,
     ) -> Decision {
+        let target = target.into();
         let best = self
             .grants
             .iter()
-            .filter(|g| g.action == action && g.resource.matches(host))
+            .filter(|g| g.action == action && g.resource.matches(target))
             .filter(|g| match &g.scope {
                 Scope::Session(id) => id == session,
                 Scope::Template(name) => name == template,
@@ -520,9 +624,9 @@ impl Grants {
         if let Some(answer) = request.answer {
             return answer;
         }
-        match request.host() {
-            Some(host) => {
-                self.decide(&request.session, &request.template, &request.action, host)
+        match request.resource.target() {
+            Some(target) => {
+                self.decide(&request.session, &request.template, &request.action, target)
                     .effect
             }
             None => Effect::Ask,
@@ -563,6 +667,16 @@ impl Grants {
     /// The ways of answering `request`: the exact resource, wider ones that would cover it, and widening a grant that nearly covers it already.
     pub fn choices(&self, request: &Request) -> Vec<Choice> {
         let mut choices = vec![Choice::New(request.resource.clone())];
+        if let Resource::McpTool {
+            server,
+            tool: Some(_),
+        } = &request.resource
+        {
+            choices.push(Choice::New(Resource::McpTool {
+                server: server.clone(),
+                tool: None,
+            }));
+        }
         if let Some(host) = request.host() {
             if !is_address(host) {
                 choices.push(Choice::New(Resource::Domain {
@@ -1173,6 +1287,98 @@ mod tests {
         let grants = Grants::read(&doc).unwrap();
         assert_eq!(grants.grants.len(), 1);
         assert!(grants.requests.is_empty());
+    }
+
+    fn tool_request(tool: &str) -> Request {
+        let resource = Resource::tool("linear", tool);
+        Request {
+            id: request_id(&session(1), "c", &resource),
+            session: session(1),
+            agent: "coder".into(),
+            template: "coder".into(),
+            call: "c".into(),
+            resource,
+            action: CALL.into(),
+            reason: None,
+            created: 1,
+            answer: None,
+        }
+    }
+
+    #[test]
+    fn grants_for_a_server_cover_its_tools() {
+        let mut doc = doc();
+        let server = Resource::McpTool {
+            server: "linear".into(),
+            tool: None,
+        };
+        let mut tx = doc.transaction();
+        put_grant(&mut tx, &Scope::Global, &server, CALL, Effect::Allow, 1);
+        put_grant(
+            &mut tx,
+            &Scope::Global,
+            &Resource::tool("linear", "delete_issue"),
+            CALL,
+            Effect::Deny,
+            1,
+        );
+        tx.commit();
+        let grants = Grants::read(&doc).unwrap();
+        let decide = |server: &str, tool: &str| {
+            grants
+                .decide(&session(1), "coder", CALL, Target::Tool { server, tool })
+                .effect
+        };
+        assert_eq!(decide("linear", "create_issue"), Effect::Allow);
+        // The tool's own grant is more specific than the server's.
+        assert_eq!(decide("linear", "delete_issue"), Effect::Deny);
+        assert_eq!(decide("github", "create_issue"), Effect::Ask);
+        // Nor does a tool's grant reach hosts, or a host's tools.
+        assert_eq!(
+            grants.decide(&session(1), "coder", CALL, "linear").effect,
+            Effect::Ask
+        );
+        assert_eq!(grants.settles(&tool_request("create_issue")), Effect::Allow);
+        assert_eq!(grants.settles(&tool_request("delete_issue")), Effect::Deny);
+    }
+
+    #[test]
+    fn a_tool_can_be_answered_for_its_whole_server() {
+        let mut doc = doc();
+        let r = tool_request("create_issue");
+        let mut tx = doc.transaction();
+        add_request(&mut tx, &r);
+        tx.commit();
+        let grants = Grants::read(&doc).unwrap();
+        assert_eq!(r.asking(), "call create_issue on linear");
+        let choices = grants.choices(&r);
+        let labels: Vec<String> = choices.iter().map(|c| c.label(|t| t.to_owned())).collect();
+        assert_eq!(labels, ["create_issue of linear", "every tool of linear"]);
+        let mut tx = doc.transaction();
+        answer_all(
+            &mut tx,
+            std::slice::from_ref(&r),
+            &choices[1],
+            Effect::Allow,
+            Reach::Global,
+            2,
+        );
+        tx.commit();
+        let grants = Grants::read(&doc).unwrap();
+        assert_eq!(
+            grants
+                .decide(
+                    &session(2),
+                    "other",
+                    CALL,
+                    Target::Tool {
+                        server: "linear",
+                        tool: "list_issues"
+                    }
+                )
+                .effect,
+            Effect::Allow
+        );
     }
 
     #[test]

@@ -1,0 +1,56 @@
+---
+source: crates/web/tests/ui.rs
+expression: "harness.render(|| view! { <RequestsView/> }.into_any())"
+---
+<section class="page requests">
+<header>
+<!>
+<h2>Requests</h2>
+</header>
+<div class="page-body">
+<div role="group" aria-label="Sign in to docs" class="request sign-in-request">
+<p class="asking">
+<strong>default</strong> is waiting for you to sign in to <code>docs</code>
+</p>
+<!>
+<div class="actions">
+<a href="[sign-in link]" target="_blank" rel="noopener noreferrer" class="sign-in">Open the sign-in page</a>
+</div>
+</div>
+<!>
+<div role="group" aria-label="Request to call echo on search" class="request">
+<p class="asking">
+<strong>searcher</strong> wants to call <code>echo</code> on <code>search</code>
+</p>
+<!>
+<ul class="asking-sessions">
+<li>
+<a href="sessions/1LUkzM5qLs3">searcher</a>
+</li>
+<!>
+</ul>
+<label class="reach">Answer <select>
+<option value="once">just this once</option>
+<option value="session" selected>in this session</option>
+<option value="agent">for every searcher agent</option>
+<option value="everywhere">everywhere</option>
+<!>
+</select>
+</label>
+<ul class="choices">
+<li>
+<span class="choice">echo of search</span>
+<button type="button" class="allow">Allow</button>
+<button type="button" class="deny">Deny</button>
+</li>
+<li>
+<span class="choice">every tool of search</span>
+<button type="button" class="allow">Allow</button>
+<button type="button" class="deny">Deny</button>
+</li>
+<!>
+</ul>
+</div>
+<!>
+</div>
+</section>

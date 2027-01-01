@@ -10,7 +10,7 @@ Fetching is the first action to need this, and the model is meant to take others
 
 A grant is an effect on an action on a resource, held in a scope:
 
-- The resource is of a kind: a domain, which is one host or a host and its subdomains, or any public address, which matches every host.
+- The resource is of a kind: a domain, which is one host or a host and its subdomains; any public address, which matches every host; or an [MCP](mcp.md) server's tool, or every tool of a server.
   Further kinds, such as a repository or an account, are added as actions need them; a client shows a grant of a kind it doesn't know by its kind's name, so an older client can still list and remove it.
 - The action is a name, such as `fetch`, so the same domain can be allowed for one action and not another.
 - The effect is allow, deny, or ask.
@@ -26,6 +26,7 @@ A file of grants would be a second place to look for why something was allowed, 
 
 The narrowest scope that has a grant matching the call decides it, so a session's own grants beat its agent's, which beat everyone's.
 Within that scope, the most specific resource wins: the domain with the most labels, then a host before a host with its subdomains, and any public address last.
+A tool of a server likewise wins over every tool of the server.
 If two grants are as specific as each other, deny beats ask, which beats allow.
 With no matching grant, or a winning grant of ask, the user is asked.
 

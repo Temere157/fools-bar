@@ -1,0 +1,9 @@
+{
+  "client_id": "https://example.github.io/fools-bar-client/client.json",
+  "client_name": "fools-bar",
+  "client_uri": "https://github.com/Temere157/fools-bar",
+  "redirect_uris": ["https://fools-bar.example.com/api/mcp/callback"],
+  "grant_types": ["authorization_code", "refresh_token"],
+  "response_types": ["code"],
+  "token_endpoint_auth_method": "none"
+}

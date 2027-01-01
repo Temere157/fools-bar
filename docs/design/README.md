@@ -10,6 +10,7 @@ Each is a living document, kept up to date as the project changes rather than tr
 - `fetching.md`: how agents read pages from the web into their context and download files into their sandboxes, through a cache every session shares.
 - `goals.md`: what the project is for, its scope, and the questions still open.
 - `grants.md`: how the user decides what agents may do beyond their sandboxes, such as which hosts they may fetch from, without being asked about every call.
+- `mcp.md`: how agents use tools from MCP servers, and how the user signs in to them.
 - `messaging.md`: how agents in different sessions read each other's conversations, send each other messages, and start new sessions.
 - `participants.md`: who writes a session's messages and how each writer reaches the model.
 - `reactions.md`: how the user and agents put emoji on messages, and how agents are told of them without disturbing what their provider has cached.

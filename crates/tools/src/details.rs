@@ -324,6 +324,110 @@ impl Shell {
     }
 }
 
+/// What an MCP server's tool returned, for every tool from an MCP server, whose names have `__` between the server's and the tool's.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct McpCall {
+    /// The server, by the name the configuration gives it.
+    pub server: String,
+    /// The tool, by the name the server gives it.
+    pub tool: String,
+    /// The blocks of content it returned, in order.
+    #[serde(default)]
+    pub content: Vec<McpContent>,
+    /// The structured content it returned, if it gave any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub structured: Option<serde_json::Value>,
+}
+
+/// A block of content from an MCP server, keeping what can be shown as text: an image or audio is kept as its type and size, not its data.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum McpContent {
+    Text {
+        text: String,
+    },
+    Image {
+        #[serde(default)]
+        mime_type: String,
+        #[serde(default)]
+        bytes: u64,
+    },
+    Audio {
+        #[serde(default)]
+        mime_type: String,
+        #[serde(default)]
+        bytes: u64,
+    },
+    /// A link to a resource the server has, which the agent can't read without a tool for it.
+    ResourceLink {
+        uri: String,
+        #[serde(default)]
+        name: String,
+    },
+    /// A resource embedded in the result, with its text if it's text.
+    Resource {
+        uri: String,
+        #[serde(default)]
+        mime_type: Option<String>,
+        #[serde(default)]
+        text: Option<String>,
+    },
+    /// A kind of block this version doesn't know.
+    #[serde(other)]
+    Other,
+}
+
+impl McpContent {
+    /// The block as text, as a model is handed it and clients show it unfolded: text as it is, and anything else described.
+    pub fn text(&self) -> String {
+        match self {
+            McpContent::Text { text } => text.clone(),
+            McpContent::Image { mime_type, bytes } => {
+                format!("[image, {mime_type}, {}]", size(*bytes))
+            }
+            McpContent::Audio { mime_type, bytes } => {
+                format!("[audio, {mime_type}, {}]", size(*bytes))
+            }
+            McpContent::ResourceLink { uri, name } if name.is_empty() => {
+                format!("[resource {uri}]")
+            }
+            McpContent::ResourceLink { uri, name } => format!("[resource {name}: {uri}]"),
+            McpContent::Resource {
+                uri,
+                text: Some(text),
+                ..
+            } => format!("[resource {uri}]\n{text}"),
+            McpContent::Resource { uri, mime_type, .. } => match mime_type {
+                Some(mime_type) => format!("[resource {uri}, {mime_type}]"),
+                None => format!("[resource {uri}]"),
+            },
+            McpContent::Other => "[content of a kind this version doesn't know]".to_owned(),
+        }
+    }
+}
+
+impl McpCall {
+    /// What it returned as text: its blocks one after another, or its structured content laid out as JSON if it gave no blocks.
+    pub fn text(&self) -> String {
+        if self.content.is_empty() {
+            return match &self.structured {
+                Some(structured) => serde_json::to_string_pretty(structured).unwrap_or_default(),
+                None => String::new(),
+            };
+        }
+        self.content
+            .iter()
+            .map(McpContent::text)
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    }
+}
+
+/// The server's and tool's names in an MCP tool's name as models are offered it, `server__tool`, if it is one.
+pub fn mcp_name(name: &str) -> Option<(&str, &str)> {
+    name.split_once("__")
+}
+
 /// A number of bytes, as a person reads it.
 pub fn size(bytes: u64) -> String {
     const KIB: u64 = 1024;

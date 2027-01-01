@@ -24,6 +24,7 @@ use serde_json::{Value as Json, json};
 use crate::Clock;
 use crate::fetch::{Fetches, Form};
 use crate::grants;
+use crate::mcp::{Mcp, McpTool};
 use crate::provider::{ToolSpec, utc, wrap};
 use crate::repositories::Repositories;
 use crate::sandbox::{self, Ending, Finished, Sandboxes};
@@ -35,6 +36,7 @@ pub struct Context<'a> {
     pub sandboxes: &'a Sandboxes,
     pub repositories: &'a Repositories,
     pub fetches: &'a Fetches,
+    pub mcp: &'a Mcp,
     /// The session the call was made in.
     pub session: &'a SessionId,
     /// The agent that made it.
@@ -81,6 +83,43 @@ const TOOLS: &[&dyn Tool] = &[
     &SendMessageTool,
     &ShellTool,
 ];
+
+/// A tool an agent can call: one built into the server, or one an MCP server listed.
+pub enum Callable {
+    Builtin(&'static dyn Tool),
+    Mcp(McpTool),
+}
+
+impl Callable {
+    /// Whether running a call twice does no more than running it once, so a call a crash cut off can be run again.
+    pub fn idempotent(&self) -> bool {
+        match self {
+            Callable::Builtin(tool) => tool.idempotent(),
+            Callable::Mcp(tool) => tool.idempotent(),
+        }
+    }
+
+    /// Runs a call, returning its details, or why it failed.
+    pub fn run<'a>(
+        &'a self,
+        cx: Context<'a>,
+        arguments: Json,
+    ) -> BoxFuture<'a, Result<Json, String>> {
+        match self {
+            Callable::Builtin(tool) => tool.run(cx, arguments),
+            Callable::Mcp(tool) => async move { cx.mcp.call(&cx, tool, arguments).await }.boxed(),
+        }
+    }
+}
+
+/// `tool` as a model is offered it.
+pub fn mcp_spec(tool: &McpTool) -> ToolSpec {
+    ToolSpec {
+        name: tool.name.clone(),
+        description: tool.description.clone(),
+        parameters: tool.parameters.clone(),
+    }
+}
 
 /// The tool named `name`, if the server has one.
 pub fn get(name: &str) -> Option<&'static dyn Tool> {
@@ -191,6 +230,12 @@ pub fn for_model(result: &ToolResult, status: MessageStatus, ran: Option<(i64, i
     } else {
         get(&result.tool)
             .and_then(|tool| tool.for_model(&result.details))
+            .or_else(|| {
+                fools_bar_tools::details::mcp_name(&result.tool)?;
+                serde_json::from_value::<fools_bar_tools::details::McpCall>(result.details.clone())
+                    .ok()
+                    .map(|details| details.text())
+            })
             .unwrap_or_else(|| result.details.to_string())
     };
     let text = cut_middle(&text, LIMIT);

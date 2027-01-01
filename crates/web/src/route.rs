@@ -1,4 +1,4 @@
-//! The page's URL: the sessions at the UI's root, a session at `sessions/<id>` under it and what the user granted it at `sessions/<id>/grants`, the requests waiting on the user at `requests`, and the grants held in more than one session at `grants`.
+//! The page's URL: the sessions at the UI's root, a session at `sessions/<id>` under it and what the user granted it at `sessions/<id>/grants`, the requests waiting on the user at `requests`, the grants held in more than one session at `grants`, and the MCP servers at `mcp`.
 //!
 //! Showing a session adds it to the browser's history, so going back and forward moves between what was shown, and a link to a session can be opened wherever a link can, such as in a new tab.
 //! The server serves the page at every path but its files and its API, so opening a session's URL opens the page, which shows the session.
@@ -19,6 +19,8 @@ pub enum Page {
     Requests,
     /// The grants held in every session, or every session of an agent.
     Grants,
+    /// The MCP servers agents can call tools from.
+    Mcp,
 }
 
 impl Page {
@@ -30,6 +32,7 @@ impl Page {
             Page::SessionGrants(id) => format!("sessions/{id}/grants"),
             Page::Requests => "requests".to_owned(),
             Page::Grants => "grants".to_owned(),
+            Page::Mcp => "mcp".to_owned(),
         }
     }
 
@@ -54,6 +57,7 @@ fn parse(path: &str) -> Page {
     match path {
         "requests" => return Page::Requests,
         "grants" => return Page::Grants,
+        "mcp" => return Page::Mcp,
         _ => {}
     }
     let Some(rest) = path.strip_prefix("sessions/") else {
@@ -217,6 +221,7 @@ mod tests {
             Page::SessionGrants(id),
             Page::Requests,
             Page::Grants,
+            Page::Mcp,
         ] {
             assert_eq!(parse(page.href().trim_start_matches("./")), page);
         }

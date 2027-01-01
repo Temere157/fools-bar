@@ -90,6 +90,7 @@ Finish reason: tool_calls" class="meta">echo</div>
 <!>
 </ol>
 <div class="waiting-requests">
+<!>
 <div role="group" aria-label="Request to fetch from docs.example.com" class="request">
 <p class="asking">
 <strong>default</strong> wants to fetch from <code>docs.example.com</code>

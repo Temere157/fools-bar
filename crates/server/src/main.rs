@@ -84,13 +84,16 @@ async fn run() -> anyhow::Result<()> {
             "STATE_DIRECTORY isn't set: run it from a unit with StateDirectory=, or set it by hand"
         );
     };
-    let config_file = config_file(&args)?;
+    let mut config_file = config_file(&args)?;
     config_file
         .commits
         .check()
         .context("in the configuration's [commits]")?;
     let commits = config_file.commits.clone();
     let fetch = config_file.fetch.clone();
+    let mcp = std::mem::take(&mut config_file.mcp)
+        .resolve()
+        .context("in the configuration's [mcp]")?;
     let providers = providers(config_file)?;
     let agents_dir = agents_dir(&args);
     let listeners = listeners()?;
@@ -129,6 +132,7 @@ async fn run() -> anyhow::Result<()> {
         agents_dir,
         sandbox,
         fetch,
+        mcp,
         clock: Box::new(SystemClock),
     };
     fools_bar_server::run(config, listeners, shutdown).await

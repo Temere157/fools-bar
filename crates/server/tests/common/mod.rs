@@ -3,18 +3,20 @@
 #![allow(dead_code)]
 
 pub mod llama;
+pub mod mcp;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use fools_bar_protocol::connection::Connection;
 use fools_bar_protocol::grants::{self, Effect, FETCH, Grants, Resource, Scope};
+use fools_bar_protocol::mcp::Servers;
 use fools_bar_protocol::schema::{
     self, Author, Catalogue, Index, Instance, MessageStatus, Role, Session,
 };
 use fools_bar_protocol::{DocId, Replica, SessionId};
 use fools_bar_server::{
-    Clock, Config, Echo, FetchConfig, Listener, Provider, Providers, SandboxConfig,
+    Clock, Config, Echo, FetchConfig, Listener, McpConfig, Provider, Providers, SandboxConfig,
 };
 use tokio::net::UnixListener;
 use tokio::task::JoinHandle;
@@ -77,12 +79,10 @@ impl TestServer {
     ) -> Self {
         Self::launch(
             dir,
-            providers,
-            agents,
-            sandbox,
-            None,
-            local_fetches(),
-            Box::new(FixedClock),
+            Config {
+                sandbox,
+                ..config(dir, providers, agents)
+            },
         )
     }
 
@@ -95,12 +95,10 @@ impl TestServer {
     ) -> Self {
         Self::launch(
             dir,
-            providers,
-            agents,
-            SandboxConfig::from_env(),
-            None,
-            local_fetches(),
-            Box::new(clock),
+            Config {
+                clock: Box::new(clock),
+                ..config(dir, providers, agents)
+            },
         )
     }
 
@@ -113,12 +111,26 @@ impl TestServer {
     ) -> Self {
         Self::launch(
             dir,
-            providers,
-            agents,
-            SandboxConfig::from_env(),
-            None,
-            fetch,
-            Box::new(FixedClock),
+            Config {
+                fetch,
+                ..config(dir, providers, agents)
+            },
+        )
+    }
+
+    /// Starts a server as [`TestServer::with_agents`] does, with the MCP servers `mcp` configures.
+    pub fn with_mcp(
+        dir: &Path,
+        providers: Providers,
+        agents: Option<PathBuf>,
+        mcp: McpConfig,
+    ) -> Self {
+        Self::launch(
+            dir,
+            Config {
+                mcp,
+                ..config(dir, providers, agents)
+            },
         )
     }
 
@@ -127,37 +139,20 @@ impl TestServer {
         let providers = Providers::single(echo(true), "test");
         Self::launch(
             dir,
-            providers,
-            None,
-            None,
-            Some(web_root),
-            local_fetches(),
-            Box::new(FixedClock),
+            Config {
+                sandbox: None,
+                web_root: Some(web_root),
+                ..config(dir, providers, None)
+            },
         )
     }
 
-    fn launch(
-        dir: &Path,
-        providers: Providers,
-        agents: Option<PathBuf>,
-        sandbox: Option<SandboxConfig>,
-        web_root: Option<PathBuf>,
-        fetch: FetchConfig,
-        clock: Box<dyn Clock>,
-    ) -> Self {
+    /// Starts a server with `config`, listening on a socket in `dir`.
+    fn launch(dir: &Path, config: Config) -> Self {
         let socket = dir.join("server.sock");
         let _ = std::fs::remove_file(&socket);
         let listener = UnixListener::bind(&socket).unwrap();
         let shutdown = CancellationToken::new();
-        let config = Config {
-            state_dir: dir.join("state"),
-            web_root,
-            providers,
-            agents_dir: agents,
-            sandbox,
-            fetch,
-            clock,
-        };
         let task = tokio::spawn(fools_bar_server::run(
             config,
             vec![Listener::Unix(listener)],
@@ -174,6 +169,20 @@ impl TestServer {
     pub async fn stop(self) {
         self.shutdown.cancel();
         self.task.await.unwrap().unwrap();
+    }
+}
+
+/// The configuration tests start a server with unless they say otherwise: state in `dir`, sandboxes as the environment allows, fetches reaching the tests' local servers, no MCP servers, and the fixed clock.
+fn config(dir: &Path, providers: Providers, agents: Option<PathBuf>) -> Config {
+    Config {
+        state_dir: dir.join("state"),
+        web_root: None,
+        providers,
+        agents_dir: agents,
+        sandbox: SandboxConfig::from_env(),
+        fetch: local_fetches(),
+        mcp: McpConfig::default(),
+        clock: Box::new(FixedClock),
     }
 }
 
@@ -360,6 +369,26 @@ impl Client {
     ) {
         self.wait_grants(|_| Some(())).await;
         self.replica.change(&DocId::Grants, f);
+        self.flush().await;
+    }
+
+    /// Opens the MCP servers document, waiting until it satisfies `f`.
+    pub async fn wait_mcp<T>(&mut self, mut f: impl FnMut(&Servers) -> Option<T>) -> T {
+        if !self.replica.is_open(&DocId::Mcp) {
+            self.replica.open(DocId::Mcp);
+            self.flush().await;
+        }
+        self.wait_for(|r| f(&Servers::read(r.doc(&DocId::Mcp)?).ok()?))
+            .await
+    }
+
+    /// Edits the MCP servers document, as a client does when the user asks for something done with a server.
+    pub async fn change_mcp(
+        &mut self,
+        f: impl FnOnce(&mut automerge::transaction::Transaction<'_>),
+    ) {
+        self.wait_mcp(|_| Some(())).await;
+        self.replica.change(&DocId::Mcp, f);
         self.flush().await;
     }
 

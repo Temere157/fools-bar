@@ -8,6 +8,7 @@ use fools_bar_protocol::schema::{DEFAULT_AGENT, Session};
 use leptos::prelude::*;
 
 use crate::Client;
+use crate::mcp::SignInCard;
 
 /// The template the session's agent is an instance of.
 pub fn template_of(session: &Session) -> String {
@@ -126,14 +127,25 @@ pub fn RequestCard(
             .collect_view();
         view! { <ul class="asking-sessions">{links}</ul> }
     });
-    let what = first.resource.label();
-    let action = first.action.clone();
+    let asking = first.asking();
+    let what = match &first.resource {
+        Resource::McpTool {
+            server,
+            tool: Some(tool),
+        } => view! {
+            " wants to call " <code>{tool.clone()}</code> " on " <code>{server.clone()}</code>
+        }
+        .into_any(),
+        resource => view! {
+            {format!(" wants to {} from ", first.action)} <code>{resource.label()}</code>
+        }
+        .into_any(),
+    };
     view! {
-        <div class="request" role="group" aria-label=format!("Request to {action} from {what}")>
+        <div class="request" role="group" aria-label=format!("Request to {asking}")>
             <p class="asking">
                 <strong>{agents}</strong>
-                {format!(" wants to {action} from ")}
-                <code>{what.clone()}</code>
+                {what}
             </p>
             {reasons.into_iter().map(|r| view! { <p class="reason">{r}</p> }).collect_view()}
             {session_links}
@@ -199,21 +211,43 @@ pub fn RequestCard(
     }
 }
 
-/// The requests of `session` still waiting on the user, each answered on a card of its own.
+/// The requests of `session` still waiting on the user, each answered on a card of its own, after a card for each MCP server its calls wait to be signed in to.
 #[component]
 pub fn WaitingRequests(session: SessionId) -> impl IntoView {
     let client = expect_context::<Client>();
-    let waiting = Memo::new(move |_| {
-        client
-            .grants()
-            .waiting_in(&session)
-            .into_iter()
-            .cloned()
-            .collect::<Vec<_>>()
+    let waiting = Memo::new({
+        let session = session.clone();
+        move |_| {
+            client
+                .grants()
+                .waiting_in(&session)
+                .into_iter()
+                .cloned()
+                .collect::<Vec<_>>()
+        }
+    });
+    let signing_in = Memo::new({
+        let session = session.clone();
+        move |_| {
+            client
+                .mcp()
+                .waiting_in(&session)
+                .into_iter()
+                .map(|s| s.name.clone())
+                .collect::<Vec<_>>()
+        }
     });
     view! {
-        <Show when=move || waiting.with(|w| !w.is_empty())>
+        <Show when=move || waiting.with(|w| !w.is_empty()) || signing_in.with(|s| !s.is_empty())>
             <div class="waiting-requests">
+                <For
+                    each=move || signing_in.get()
+                    key=|name: &String| name.clone()
+                    children={
+                        let session = session.clone();
+                        move |server: String| view! { <SignInCard server session=session.clone()/> }
+                    }
+                />
                 <For
                     each=move || waiting.get()
                     key={|r: &Request| r.id.clone()}
@@ -227,7 +261,7 @@ pub fn WaitingRequests(session: SessionId) -> impl IntoView {
     }
 }
 
-/// Every request waiting on the user, those asking for the same thing together, so one answer can settle them all.
+/// Every request waiting on the user, those asking for the same thing together, so one answer can settle them all, after a card for each MCP server calls wait to be signed in to.
 #[component]
 pub fn RequestsView(
     #[prop(optional, into)] on_back: Option<Callback<()>>,
@@ -235,6 +269,14 @@ pub fn RequestsView(
 ) -> impl IntoView {
     let client = expect_context::<Client>();
     let groups = Memo::new(move |_| client.grants().groups());
+    let signing_in = Memo::new(move |_| {
+        client
+            .mcp()
+            .needing_user()
+            .into_iter()
+            .map(|s| s.name.clone())
+            .collect::<Vec<_>>()
+    });
     view! {
         <section class="page requests">
             <header>
@@ -245,9 +287,14 @@ pub fn RequestsView(
             </header>
             <div class="page-body">
                 <Show
-                    when=move || groups.with(|g| !g.is_empty())
+                    when=move || groups.with(|g| !g.is_empty()) || signing_in.with(|s| !s.is_empty())
                     fallback=|| view! { <p class="placeholder">"Nothing is waiting on you."</p> }
                 >
+                    <For
+                        each=move || signing_in.get()
+                        key=|name: &String| name.clone()
+                        children=move |server: String| view! { <SignInCard server/> }
+                    />
                     <For
                         each=move || groups.get()
                         key={|g: &grants::Group| g.requests.iter().map(|r| r.id.clone()).collect::<Vec<_>>()}
