@@ -20,6 +20,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use anyhow::Context as _;
 use axum::Router;
 use axum::extract::{Path, RawQuery, State, WebSocketUpgrade};
 use axum::http::{StatusCode, header};
@@ -142,7 +143,9 @@ pub async fn run(
             any(|| async { StatusCode::NOT_FOUND }),
         );
     if let Some(root) = web_root {
-        let ui = web_ui::WebUi::new(root).await?;
+        let ui = web_ui::WebUi::new(root.clone())
+            .await
+            .with_context(|| format!("reading the web UI's files in {}", root.display()))?;
         router = router.fallback(move |request: axum::extract::Request| ui.clone().serve(request));
     }
     let router = router.with_state(AppState {

@@ -117,7 +117,7 @@ async fn revalidates_by_the_files_contents_not_their_dates() {
     let gzip = header(&headers, "etag").expect("a tag").to_owned();
     assert_ne!(plain, gzip, "each copy has its own tag");
 
-    // A tag that's still current gets an empty answer, for the file, a compressed copy of it, and the page at any path.
+    // A tag that's still current gets an empty answer, for the file and a compressed copy of it, still saying how to cache it.
     for (path, encoding, tag) in [
         ("/style.css", "", plain.as_str()),
         ("/style.css", "gzip", gzip.as_str()),
@@ -134,13 +134,19 @@ async fn revalidates_by_the_files_contents_not_their_dates() {
             "{path} {encoding}"
         );
         assert_eq!(header(&headers, "etag"), Some(tag));
+        assert_eq!(header(&headers, "cache-control"), Some("no-cache"));
+        assert_eq!(header(&headers, "vary"), Some("accept-encoding"));
     }
+    // So does the page at any path, with the tag among others, possibly on several lines.
     let (_, headers, _) = http_get_with(&server.socket, "/", &[]).await;
     let page = header(&headers, "etag").expect("a tag").to_owned();
     let (status, _, _) = http_get_with(
         &server.socket,
         "/sessions/11111111111",
-        &[("If-None-Match", &format!("\"other\", W/{page}"))],
+        &[
+            ("If-None-Match", "\"other\""),
+            ("If-None-Match", &format!("\"another\", W/{page}")),
+        ],
     )
     .await;
     assert_eq!(status, 304);
