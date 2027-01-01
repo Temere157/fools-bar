@@ -92,6 +92,8 @@ pub const QUIT_WINDOW: Duration = Duration::from_secs(1);
 pub struct Sources {
     pub session_id: Box<dyn FnMut() -> SessionId>,
     pub now_ms: Box<dyn FnMut() -> i64>,
+    /// The IANA name of the system's time zone, recorded on the messages it sends so agents can tell the user's local time.
+    pub time_zone: Option<String>,
 }
 
 impl Default for Sources {
@@ -103,6 +105,9 @@ impl Default for Sources {
                     .duration_since(std::time::UNIX_EPOCH)
                     .map_or(0, |d| d.as_millis() as i64)
             }),
+            time_zone: jiff::tz::TimeZone::try_system()
+                .ok()
+                .and_then(|zone| zone.iana_name().map(str::to_owned)),
         }
     }
 }
@@ -503,6 +508,7 @@ impl App {
             now: (self.sources.now_ms)(),
             client: CLIENT,
             user_agent: None,
+            time_zone: self.sources.time_zone.as_deref(),
         };
         self.replica
             .change(&DocId::Session(id.clone()), |tx| commands::stop(tx, &cx));
@@ -545,7 +551,13 @@ impl App {
                         MessageStatus::Complete,
                         now,
                     );
-                    schema::set_client(tx, &message, CLIENT, None);
+                    schema::set_client(
+                        tx,
+                        &message,
+                        CLIENT,
+                        None,
+                        self.sources.time_zone.as_deref(),
+                    );
                 });
                 self.clear_input();
             }
@@ -572,6 +584,7 @@ impl App {
                     now: (self.sources.now_ms)(),
                     client: CLIENT,
                     user_agent: None,
+                    time_zone: self.sources.time_zone.as_deref(),
                 };
                 if invocation.edits_grants() {
                     self.replica

@@ -123,6 +123,42 @@ pub struct React {
     pub removed: bool,
 }
 
+/// The reminder `remind_at` or `remind_in` set.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reminder {
+    /// When it's due, in UTC, as RFC 3339 to the second.
+    pub due: String,
+    /// When it's due in the time zone it was given in, or else the user's, as RFC 9557 writes it, if either was known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local: Option<String>,
+    /// How long after it was set it's due, in seconds.
+    #[serde(default)]
+    pub after: u64,
+    /// What the agent asked to be reminded of.
+    #[serde(default)]
+    pub note: String,
+}
+
+/// `secs` written short, in the largest units that fit, such as `1d2h`, `2h30m` or `45s`, leaving out units that are zero.
+pub fn short_duration(secs: u64) -> String {
+    let parts = [
+        (secs / 86_400, "d"),
+        (secs / 3600 % 24, "h"),
+        (secs / 60 % 60, "m"),
+        (secs % 60, "s"),
+    ];
+    let text: String = parts
+        .iter()
+        .filter(|(n, _)| *n > 0)
+        .map(|(n, unit)| format!("{n}{unit}"))
+        .collect();
+    if text.is_empty() {
+        "0s".to_owned()
+    } else {
+        text
+    }
+}
+
 /// The session `create_session` made.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CreateSession {

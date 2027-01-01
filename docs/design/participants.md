@@ -87,7 +87,13 @@ A tag states when the message was sent, so an agent can tell how much time has p
 Nothing else in the conversation provides this information, and a model left to assume that no time has passed will treat stale state as current.
 The timestamp is the one stored with the message, never the time at which it is handed over, so it does not change between requests or break the provider's cache.
 Wherever one exists, it is the server's clock: the time when the server first saw a user's message, since the client's clock may be wrong and the message may have been written while disconnected, and the time when the server wrote anyone else's message.
-Times are given in UTC to the second, in RFC 3339 format; the server does not know the user's time zone.
+Times are given in UTC to the second, in RFC 3339 format.
+
+An agent also needs the user's local time, to know what "tomorrow morning" or "after lunch" means to them, and the server can't tell it: it may run anywhere, and the user moves about.
+Their clients can, from the browser or the system they run on, so each records its IANA time zone on the messages it sends, and a user's message whose client said is tagged with its local time too, as RFC 9557 writes it, offset and zone, such as `local="2026-12-28T18:44:58+13:00[Pacific/Auckland]"`.
+Recording the zone on each message, rather than once for the server, keeps every message's tag the same on every request, and keeps the tags right as the user travels.
+The server also keeps the zone of the user's latest message on any session, for what needs their zone where they haven't written, such as a reminder set in a session another agent started.
+A configured zone was turned down in its favour: it would go stale whenever the user travelled, where the latest zone seen follows them.
 An agent's own messages are passed over bare as the assistant's, so they carry no timestamp; including one would teach the model to write timestamps into its replies.
 Tool results are not tagged because they are the API's own turns, so they end with a line stating when the tool finished and how long it took, as [tools](tools.md) describes.
 

@@ -17,6 +17,10 @@
 //! Deleting it ends its task, and then removes everything it had: its document, its sandbox and its refs in the mirrors.
 //! The index's tombstones are the record of what's to be removed, so a removal a crash cut off is finished at the next start.
 //!
+//! A reminder an agent set is delivered once it's due as a notice from the server addressed to that agent, asking it for a reply, posted in the same change that records it was delivered, so none is delivered twice.
+//! The reminders are kept in the document, so one that fell due while the server was down is delivered as soon as it starts.
+//! An archived session's reminders wait for it to be brought back.
+//!
 //! The user asking the session to continue is a message with no text as well, which asks for a reply; the agent is handed a notice for it only where nothing else would follow the agent's own message, so the conversation never ends with that message.
 
 use std::collections::{HashMap, HashSet};
@@ -25,8 +29,8 @@ use std::time::Duration;
 
 use fools_bar_protocol::grants;
 use fools_bar_protocol::schema::{
-    self, Author, Index, Instance, Message, MessageStatus, Pending, Reaction, Role, Session,
-    SessionStatus, ToolCall,
+    self, Author, Index, Instance, Message, MessageStatus, Pending, Reaction, Reminder, Role,
+    Session, SessionStatus, ToolCall,
 };
 use fools_bar_protocol::{DocId, SessionId};
 use futures::StreamExt;
@@ -34,15 +38,16 @@ use tokio::sync::watch;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
-use crate::Config;
 use crate::agents::{self, Template, Templates};
 use crate::fetch::Fetches;
 use crate::mcp::{self, Mcp, McpTool};
 use crate::provider::{Part, Piece, Provider, Resume, Slot, Slots, ToolSpec, Turn, Unframe};
+use crate::provider::{known_zone, local, utc};
 use crate::repositories::{self, Repositories};
 use crate::sandbox::Sandboxes;
 use crate::store::{Entry, Store};
 use crate::tools::{self, Callable};
+use crate::{Clock, Config};
 
 /// What sessions' tasks share, beyond the store and the configuration.
 pub struct Services {
@@ -327,6 +332,11 @@ impl SessionTask {
             if self.notice_repositories(&doc)? {
                 session = doc.read(Session::read)?;
             }
+            if !archived && self.deliver_reminders(&doc, &session)? {
+                session = doc.read(Session::read)?;
+            }
+            // Archived, nothing is delivered, so nothing is waited for.
+            let next_reminder = if archived { None } else { next_due(&session) };
             self.index
                 .change(|tx| schema::set_session_posted(tx, &self.id, session.posted()))?;
             let mut pending = session.pending(&author);
@@ -415,6 +425,7 @@ impl SessionTask {
                         result = changed.changed() => if result.is_err() { return Ok(()) },
                         result = catalogue.changed() => if result.is_err() { return Ok(()) },
                         result = signed.changed() => if result.is_err() { return Ok(()) },
+                        () = until_due(&*self.config.clock, next_reminder) => {}
                     }
                     continue;
                 }
@@ -1154,10 +1165,27 @@ impl SessionTask {
 
     /// Records the server seeing the user's messages it hasn't yet, returning whether there were any.
     ///
+    /// The time zone the last of them was sent from, if its client said, is recorded in the index as the one the user was last seen in.
+    ///
     /// The user's reactions are stamped too, as agents are told when each was added, though they don't count, as a reaction asks for no reply.
     fn stamp_received(&self, doc: &Entry, agent: &Author) -> anyhow::Result<bool> {
         let unreceived = doc.read(|doc| schema::unreceived(doc, agent));
         let reacted = doc.read(schema::has_unstamped_reactions);
+        // The last zone a client said among them is where the user is now, as far as any session knows.
+        let time_zone = if unreceived.is_empty() {
+            None
+        } else {
+            doc.read(Session::read)?
+                .messages
+                .into_iter()
+                .filter(|m| unreceived.contains(&m.id))
+                .filter_map(|m| m.metadata.time_zone.as_deref().and_then(known_zone))
+                .next_back()
+        };
+        if let Some(zone) = time_zone {
+            self.index
+                .change(|tx| schema::set_user_time_zone(tx, &zone))?;
+        }
         if !unreceived.is_empty() || reacted {
             let now = self.config.clock.now_ms();
             doc.change(|tx| {
@@ -1196,6 +1224,50 @@ impl SessionTask {
         })
     }
 
+    /// Delivers each of the session's reminders that has fallen due, as a notice addressed to the agent that set it, returning whether there were any.
+    ///
+    /// Each notice is posted in the same change that records the reminder was delivered, decided from the document as that change finds it, so none is delivered twice.
+    ///
+    /// `session` is the document as last read, which tells whether there's anything to do without reading it again.
+    fn deliver_reminders(&self, doc: &Entry, session: &Session) -> anyhow::Result<bool> {
+        let now = self.config.clock.now_ms();
+        let any_due = session
+            .reminders
+            .iter()
+            .any(|r| r.delivered.is_none() && r.due <= now);
+        if !any_due {
+            return Ok(false);
+        }
+        doc.change(|tx| {
+            let due: Vec<Reminder> = Session::read(&*tx)
+                .map(|s| s.reminders)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|r| r.delivered.is_none() && r.due <= now)
+                .collect();
+            for reminder in &due {
+                tracing::info!(
+                    "session {}: delivering {}'s reminder {}",
+                    self.id,
+                    reminder.agent,
+                    reminder.id
+                );
+                let id = schema::new_message_id();
+                schema::push_message(
+                    tx,
+                    &id,
+                    &Author::System(REMINDER_SOURCE.to_owned()),
+                    &reminder_notice(reminder),
+                    MessageStatus::Complete,
+                    now,
+                );
+                schema::set_recipient(tx, &id, &Author::Agent(reminder.agent.clone()));
+                schema::set_reminder_delivered(tx, &reminder.id, &id);
+            }
+            !due.is_empty()
+        })
+    }
+
     /// Whether the user has archived the session.
     fn archived(&self) -> bool {
         self.index.read(|doc| schema::is_archived(doc, &self.id))
@@ -1231,6 +1303,54 @@ async fn until_wanted(slot: &Option<Held<'_>>, running: tokio::time::Instant) {
         Some(held) => held.slot.until_wanted(running).await,
         None => std::future::pending().await,
     }
+}
+
+/// When the next of the session's reminders is due, in milliseconds since the Unix epoch, if it has any left to deliver.
+fn next_due(session: &Session) -> Option<i64> {
+    session
+        .reminders
+        .iter()
+        .filter(|r| r.delivered.is_none())
+        .map(|r| r.due)
+        .min()
+}
+
+/// Waits until `clock` reaches `due`, or forever if there's nothing due.
+///
+/// It looks at the clock at least once a minute, so a clock set forward, or the machine waking from sleep, delivers a reminder within a minute of it falling due rather than after however long was left.
+async fn until_due(clock: &dyn Clock, due: Option<i64>) {
+    const MOST: Duration = Duration::from_secs(60);
+    let Some(due) = due else {
+        return std::future::pending().await;
+    };
+    loop {
+        let left = due - clock.now_ms();
+        if left <= 0 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(left as u64).min(MOST)).await;
+    }
+}
+
+/// The part of the server that posts reminders once they're due.
+pub(crate) const REMINDER_SOURCE: &str = "scheduler";
+
+/// The notice delivering `reminder`, which says when it was set and for when, as the notice's own time is when it was delivered.
+fn reminder_notice(reminder: &Reminder) -> String {
+    let due = utc(reminder.due);
+    let due = match reminder
+        .time_zone
+        .as_deref()
+        .and_then(|zone| local(reminder.due, zone))
+    {
+        Some(local) => format!("{due} ({local})"),
+        None => due,
+    };
+    format!(
+        "The reminder you set at {} for {due} is due:\n\n{}",
+        utc(reminder.created),
+        reminder.note
+    )
 }
 
 /// How many times in a row the model's server may refuse a reply with the same status before it's given up on, which with the [backoff] between tries takes about half a minute, so a moment's trouble isn't taken for a refusal.
@@ -1463,6 +1583,7 @@ fn conversation(
             author: Author::System(source.to_owned()),
             text: text.to_owned(),
             time: m.sent(),
+            time_zone: None,
             note: None,
         };
         let part = if m.stop {
@@ -1478,6 +1599,7 @@ fn conversation(
                 author: m.author.clone(),
                 text: m.text.clone(),
                 time: m.sent(),
+                time_zone: m.metadata.time_zone.clone(),
                 note: m
                     .author
                     .session()
@@ -1500,6 +1622,7 @@ fn conversation(
                         message.metadata.finished.map(|f| (message.created, f)),
                     ),
                     time: message.sent(),
+                    time_zone: None,
                     note: None,
                 }],
                 calls: Vec::new(),
@@ -1569,6 +1692,7 @@ fn reaction_part(on: &Message, reaction: &Reaction, agent: &Author) -> Part {
             excerpt(&on.text, REACTION_QUOTE)
         ),
         time: reaction.sent(),
+        time_zone: None,
         note: None,
     }
 }

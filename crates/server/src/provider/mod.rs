@@ -41,6 +41,8 @@ pub struct Part {
     pub text: String,
     /// When the message was sent, in milliseconds since the Unix epoch, which its tag gives a model so it can tell how much time has passed.
     pub time: i64,
+    /// The IANA name of the time zone the user sent it from, for the user's messages whose client said, which its tag gives as the local time too.
+    pub time_zone: Option<String>,
     /// What the server has to say about the message, handed over after it as a notice of the server's own, such as how to answer a message from another session.
     pub note: Option<String>,
 }
@@ -70,13 +72,23 @@ impl Turn {
 impl Part {
     /// The message wrapped in a tag naming who wrote it and when, as a model is handed a message it didn't write.
     fn wrapped(&self) -> String {
-        wrap(&self.author, Some(self.time), &self.text)
+        wrap(
+            &self.author,
+            Some(self.time),
+            self.time_zone.as_deref(),
+            &self.text,
+        )
     }
 
     /// The note, wrapped as a notice of the server's own.
     fn note(&self) -> Option<String> {
         let note = self.note.as_ref()?;
-        Some(wrap(&Author::System(MESSAGING.to_owned()), None, note))
+        Some(wrap(
+            &Author::System(MESSAGING.to_owned()),
+            None,
+            None,
+            note,
+        ))
     }
 }
 
@@ -189,7 +201,14 @@ pub struct Counted {
 pub(crate) const MESSAGING: &str = "messaging";
 
 /// `text` wrapped in a tag naming `author`, and when it was sent if `time` says, as a model is handed a message it didn't write.
-pub(crate) fn wrap(author: &Author, time: Option<i64>, text: &str) -> String {
+///
+/// With `time_zone`, the tag gives the time in that zone too, as RFC 9557 writes it, offset and zone, so an agent can tell the user's local time; a zone the server doesn't know is left out.
+pub(crate) fn wrap(
+    author: &Author,
+    time: Option<i64>,
+    time_zone: Option<&str>,
+    text: &str,
+) -> String {
     let mut attributes = match author {
         Author::User => r#"from="user""#.to_owned(),
         Author::Agent(name) => format!(r#"from="agent" name="{}""#, escape_attribute(name)),
@@ -199,11 +218,31 @@ pub(crate) fn wrap(author: &Author, time: Option<i64>, text: &str) -> String {
     };
     if let Some(time) = time {
         attributes.push_str(&format!(r#" time="{}""#, utc(time)));
+        if let Some(local) = time_zone.and_then(|zone| local(time, zone)) {
+            attributes.push_str(&format!(r#" local="{}""#, escape_attribute(&local)));
+        }
     }
     format!(
         "<message {attributes}>\n{}\n</message>",
         escape_closing(text)
     )
+}
+
+/// `ms` since the Unix epoch as a time in the IANA time zone `zone`, to the second, as RFC 9557 writes it, such as `2023-11-15T11:13:20+13:00[Pacific/Auckland]`, or `None` if the server doesn't know the zone.
+pub(crate) fn local(ms: i64, zone: &str) -> Option<String> {
+    let zone = jiff::tz::db().get(&known_zone(zone)?).ok()?;
+    let at = jiff::Timestamp::from_second(ms.div_euclid(1000)).ok()?;
+    Some(at.to_zoned_datetime(zone).to_string())
+}
+
+/// The IANA time zone `name` names, as the server's database names it, or `None` if the database doesn't have it.
+///
+/// `Etc/Unknown`, which a browser can report when it can't tell, names no zone, though the database answers it with UTC.
+pub(crate) fn known_zone(name: &str) -> Option<String> {
+    let zone = jiff::tz::db().get(name).ok()?;
+    zone.iana_name()
+        .filter(|name| *name != "Etc/Unknown")
+        .map(str::to_owned)
 }
 
 /// `ms` since the Unix epoch as an RFC 3339 time in UTC, to the second, such as `2023-11-14T22:13:20Z`.
@@ -482,6 +521,7 @@ mod tests {
             author,
             text: text.to_owned(),
             time: 1_700_000_000_000,
+            time_zone: None,
             note: None,
         }
     }
@@ -513,6 +553,23 @@ mod tests {
             "<message from=\"user\" time=\"2023-11-14T22:13:20Z\">\nhi\n</message>\n\n\
              <message from=\"agent\" name=\"s:reviewer\" time=\"2023-11-14T22:13:20Z\">\ndone\n</message>\n\n\
              <message from=\"system\" source=\"scheduler\" time=\"2023-11-14T22:13:20Z\">\ndue\n</message>"
+        );
+    }
+
+    #[test]
+    fn gives_the_users_local_time_where_their_client_said_their_zone() {
+        let mut from_auckland = part(Author::User, "hi");
+        from_auckland.time_zone = Some("Pacific/Auckland".to_owned());
+        let mut from_nowhere = part(Author::User, "hello");
+        from_nowhere.time_zone = Some("Nowhere/Place".to_owned());
+        let mut from_unknown = part(Author::User, "hey");
+        from_unknown.time_zone = Some("Etc/Unknown".to_owned());
+        let turn = turn(Role::User, vec![from_auckland, from_nowhere, from_unknown]);
+        assert_eq!(
+            turn.render(),
+            "<message from=\"user\" time=\"2023-11-14T22:13:20Z\" local=\"2023-11-15T11:13:20+13:00[Pacific/Auckland]\">\nhi\n</message>\n\n\
+             <message from=\"user\" time=\"2023-11-14T22:13:20Z\">\nhello\n</message>\n\n\
+             <message from=\"user\" time=\"2023-11-14T22:13:20Z\">\nhey\n</message>"
         );
     }
 

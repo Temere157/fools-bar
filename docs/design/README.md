@@ -14,6 +14,7 @@ Each is a living document, kept up to date as the project changes rather than tr
 - `messaging.md`: how agents in different sessions read each other's conversations, send each other messages, and start new sessions.
 - `participants.md`: who writes a session's messages and how each writer reaches the model.
 - `reactions.md`: how the user and agents put emoji on messages, and how agents are told of them without disturbing what their provider has cached.
+- `reminders.md`: how agents set reminders for a time or a while from now, and how the server delivers them once due.
 - `repositories.md`: how repositories are added to a session and cloned into its sandbox, how agents' commits are exported, and how a repository's devshell is activated.
 - `sandboxes.md`: where agents do their work and how it is kept separate from the rest of the machine.
 - `sessions.md`: how clients see and drive sessions and how the server keeps and runs them.

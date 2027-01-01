@@ -54,6 +54,8 @@ pub struct Context<'a> {
     pub client: &'a str,
     /// The browser's user agent, in the web UI.
     pub user_agent: Option<&'a str>,
+    /// The IANA name of the client's time zone, if it can tell.
+    pub time_zone: Option<&'a str>,
 }
 
 /// One of a command's arguments.
@@ -323,14 +325,14 @@ fn react(tx: &mut Transaction<'_>, args: &[&str], cx: &Context<'_>) {
 pub fn stop(tx: &mut Transaction<'_>, cx: &Context<'_>) {
     let id = schema::new_message_id();
     schema::push_stop(tx, &id, cx.now);
-    schema::set_client(tx, &id, cx.client, cx.user_agent);
+    schema::set_client(tx, &id, cx.client, cx.user_agent, cx.time_zone);
 }
 
 /// Asks the session to continue, as `/continue` does.
 pub fn continue_session(tx: &mut Transaction<'_>, cx: &Context<'_>) {
     let id = schema::new_message_id();
     schema::push_continue(tx, &id, cx.now);
-    schema::set_client(tx, &id, cx.client, cx.user_agent);
+    schema::set_client(tx, &id, cx.client, cx.user_agent, cx.time_zone);
 }
 
 impl Command {

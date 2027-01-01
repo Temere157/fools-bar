@@ -6,7 +6,8 @@ use serde_json::Value as Json;
 
 use crate::details::{
     Commit, CreateSession, Download, Export, Failure, Fetch, Import, ListSessions, McpCall, React,
-    ReadMessage, ReadSession, RequestAccess, SendMessage, Shell, mcp_name, size, strip_escapes,
+    ReadMessage, ReadSession, Reminder, RequestAccess, SendMessage, Shell, mcp_name,
+    short_duration, size, strip_escapes,
 };
 use crate::styled::{Line, Span, Style, bold, link, page, span};
 
@@ -60,6 +61,14 @@ fn renderer(tool: &str) -> Option<&'static dyn Renderer> {
         "list_sessions" => Some(&ListSessionsRenderer),
         "react" => Some(&ReactRenderer),
         "read_session" => Some(&ReadSessionRenderer),
+        "remind_at" => Some(&ReminderRenderer {
+            argument: "time",
+            prefix: " at ",
+        }),
+        "remind_in" => Some(&ReminderRenderer {
+            argument: "after",
+            prefix: " in ",
+        }),
         "request_access" => Some(&RequestAccessRenderer),
         "send_message" => Some(&SendMessageRenderer),
         "shell" => Some(&ShellRenderer),
@@ -471,6 +480,54 @@ impl Renderer for ReactRenderer {
             line.push(span(Style::Dim, format!(": {}", details.excerpt)));
         }
         Some(vec![line])
+    }
+}
+
+/// `remind_at` and `remind_in`, which differ only in the argument saying when the reminder is due.
+struct ReminderRenderer {
+    argument: &'static str,
+    /// What goes between the tool's heading and that argument.
+    prefix: &'static str,
+}
+
+impl Renderer for ReminderRenderer {
+    fn call(&self, arguments: Option<&Json>, _expanded: bool) -> Vec<Line> {
+        let mut line = vec![bold(Style::Title, "remind")];
+        if let Some(when) = arguments.and_then(|a| a.get(self.argument)) {
+            let when = when
+                .as_str()
+                .map_or_else(|| when.to_string(), str::to_owned);
+            line.push(span(Style::Muted, self.prefix));
+            line.push(span(Style::Accent, when));
+        }
+        vec![line]
+    }
+
+    fn result(&self, details: &Json, state: State, expanded: bool) -> Option<Vec<Line>> {
+        if state == State::Running && details.is_null() {
+            return Some(vec![vec![span(Style::Warning, "⋮ setting…")]]);
+        }
+        let details: Reminder = serde_json::from_value(details.clone()).ok()?;
+        let mut lines = vec![vec![
+            span(Style::Success, "set"),
+            span(Style::Muted, " for "),
+            span(Style::Plain, details.local.unwrap_or(details.due)),
+            span(
+                Style::Muted,
+                format!(" (set {} ahead)", short_duration(details.after)),
+            ),
+        ]];
+        if expanded {
+            lines.extend(
+                details
+                    .note
+                    .lines()
+                    .map(|line| vec![span(Style::Plain, line.to_owned())]),
+            );
+        } else if !details.note.is_empty() {
+            lines.push(vec![span(Style::Dim, first_line(&details.note))]);
+        }
+        Some(lines)
     }
 }
 
@@ -1074,6 +1131,56 @@ mod tests {
                 "  and test it",
                 "default",
                 "  built",
+            ]
+        );
+    }
+
+    #[test]
+    fn renders_reminders() {
+        let result = |tool: &str| ToolResult {
+            call: "c1".to_owned(),
+            tool: tool.to_owned(),
+            details: json!({
+                "due": "2027-01-01T08:30:00Z",
+                "local": "2027-01-01T21:30:00+13:00[Pacific/Auckland]",
+                "after": 8100,
+                "note": "check the build\nthen merge",
+            }),
+            failed: false,
+        };
+        let at = call(
+            "remind_at",
+            r#"{"time": "2027-01-01T21:30[Pacific/Auckland]", "note": "check the build\nthen merge"}"#,
+        );
+        assert_eq!(
+            text(&render(
+                &at,
+                Some(&result("remind_at")),
+                State::Complete,
+                false
+            )),
+            [
+                "remind at 2027-01-01T21:30[Pacific/Auckland]",
+                "set for 2027-01-01T21:30:00+13:00[Pacific/Auckland] (set 2h15m ahead)",
+                "check the build…",
+            ]
+        );
+        let within = call(
+            "remind_in",
+            r#"{"after": "2h15m", "note": "check the build\nthen merge"}"#,
+        );
+        assert_eq!(
+            text(&render(
+                &within,
+                Some(&result("remind_in")),
+                State::Complete,
+                true
+            )),
+            [
+                "remind in 2h15m",
+                "set for 2027-01-01T21:30:00+13:00[Pacific/Auckland] (set 2h15m ahead)",
+                "check the build",
+                "then merge",
             ]
         );
     }

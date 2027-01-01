@@ -40,6 +40,24 @@ impl Clock for TickingClock {
     }
 }
 
+/// A clock that moves with tokio's, which tests pause and advance, from where [`FixedClock`] stands when it's made, for tests of what happens at a time of day.
+///
+/// A clone reads the same time, so a server started again can carry on from where the last stopped.
+#[derive(Clone, Copy)]
+pub struct TokioClock(tokio::time::Instant);
+
+impl Default for TokioClock {
+    fn default() -> Self {
+        Self(tokio::time::Instant::now())
+    }
+}
+
+impl Clock for TokioClock {
+    fn now_ms(&self) -> i64 {
+        FixedClock.now_ms() + self.0.elapsed().as_millis() as i64
+    }
+}
+
 pub fn echo(continues: bool) -> Echo {
     Echo {
         delay: Duration::from_secs(1),
@@ -261,6 +279,22 @@ impl Client {
     pub async fn post(&mut self, id: &SessionId, message_id: &str, text: &str) {
         self.post_all(id, &[(message_id, Author::User, None, text)])
             .await;
+    }
+
+    /// Posts a message of the user's as a client in the time zone `zone` does, recording the zone on it.
+    pub async fn post_in_zone(&mut self, id: &SessionId, message_id: &str, text: &str, zone: &str) {
+        self.replica.change(&DocId::Session(id.clone()), |tx| {
+            schema::push_message(
+                tx,
+                message_id,
+                &Author::User,
+                text,
+                MessageStatus::Complete,
+                FixedClock.now_ms(),
+            );
+            schema::set_client(tx, message_id, "test", None, Some(zone));
+        });
+        self.flush().await;
     }
 
     /// Posts several messages in one change, each as `(id, author, recipient, text)`, as the server will for agents and its own notices.

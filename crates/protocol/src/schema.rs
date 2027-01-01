@@ -17,7 +17,7 @@
 //! A notice that only informs is marked by its kind too, and asks nobody for a reply.
 //! Every message also holds its metadata: for a user's message, which client sent it and when the server first saw it, and for a reply, which model wrote it and what the provider reported about generating it.
 //!
-//! Each side writes only some fields, so the CRDT's merge never has to pick between two meanings: clients create, rename, archive and delete sessions, choose their agents, add repositories, post user messages and record what the user has seen, and the server writes the catalogue, replies, statuses, what became of each repository and its exports.
+//! Each side writes only some fields, so the CRDT's merge never has to pick between two meanings: clients create, rename, archive and delete sessions, choose their agents, add repositories, post user messages and record what the user has seen, and the server writes the catalogue, replies, statuses, what became of each repository, its exports and its agents' reminders.
 //! The documents still merge whatever either side writes; the split is a convention, not enforced.
 
 use std::fmt;
@@ -821,6 +821,70 @@ pub struct Session {
     pub repositories: Vec<Repository>,
     /// The commits exported from its repositories, oldest first.
     pub exports: Vec<Export>,
+    /// The reminders its agents have set, soonest due first.
+    pub reminders: Vec<Reminder>,
+}
+
+/// A reminder an agent set, which the server posts as a notice to it once it's due, asking it for a reply.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reminder {
+    /// The id of the call that set it, unique within the session, so running the call again finds it rather than setting another.
+    pub id: String,
+    /// The id of the agent that set it, within the session, which its notice is for.
+    pub agent: String,
+    /// What the agent asked to be reminded of.
+    pub note: String,
+    /// When it's due, in milliseconds since the Unix epoch.
+    pub due: i64,
+    /// The IANA name of the time zone it was set in, the one it was given in or else the user's, if either was known, which its notice tells the local time in.
+    pub time_zone: Option<String>,
+    /// When it was set, in milliseconds since the Unix epoch.
+    pub created: i64,
+    /// The id of the notice that delivered it, once it has been.
+    pub delivered: Option<String>,
+}
+
+/// Records a reminder in the session, unless one with its id is there already, returning whether it was added.
+pub fn add_reminder(tx: &mut impl Transactable, reminder: &Reminder) -> bool {
+    let map = match get_obj(tx, &ROOT, "reminders") {
+        Some(map) => map,
+        None => tx
+            .put_object(ROOT, "reminders", ObjType::Map)
+            .expect("root is a map"),
+    };
+    if get_obj(tx, &map, &reminder.id).is_some() {
+        return false;
+    }
+    let entry = tx
+        .put_object(&map, reminder.id.as_str(), ObjType::Map)
+        .expect("reminders is a map");
+    tx.put(&entry, "agent", reminder.agent.as_str())
+        .expect("reminder is a map");
+    tx.put(&entry, "note", reminder.note.as_str())
+        .expect("reminder is a map");
+    tx.put(&entry, "due", reminder.due)
+        .expect("reminder is a map");
+    if let Some(time_zone) = &reminder.time_zone {
+        tx.put(&entry, "time_zone", time_zone.as_str())
+            .expect("reminder is a map");
+    }
+    tx.put(&entry, "created", reminder.created)
+        .expect("reminder is a map");
+    if let Some(delivered) = &reminder.delivered {
+        tx.put(&entry, "delivered", delivered.as_str())
+            .expect("reminder is a map");
+    }
+    true
+}
+
+/// Records that the reminder `id` was delivered by the notice `notice`, returning whether the session has the reminder.
+pub fn set_reminder_delivered(tx: &mut impl Transactable, id: &str, notice: &str) -> bool {
+    let Some(entry) = get_obj(tx, &ROOT, "reminders").and_then(|map| get_obj(tx, &map, id)) else {
+        return false;
+    };
+    tx.put(&entry, "delivered", notice)
+        .expect("reminder is a map");
+    true
 }
 
 /// A branch's commits as they were when an agent exported them, kept by the server so that they can be read as a patch, or brought into another session, however the branch changes after.
@@ -1079,6 +1143,8 @@ pub struct Metadata {
     pub client: Option<String>,
     /// The user agent of the browser a user's message was sent from, when that client is the web UI.
     pub user_agent: Option<String>,
+    /// The IANA name of the time zone the client that sent a user's message was in, such as `Pacific/Auckland`, if it could tell.
+    pub time_zone: Option<String>,
     /// When the server first saw a user's message, in milliseconds since the Unix epoch.
     ///
     /// The message's own creation time is by the client's clock, and it may have been written while the client was disconnected.
@@ -1360,6 +1426,7 @@ impl Metadata {
         Self {
             client: get_string(doc, &meta, "client"),
             user_agent: get_string(doc, &meta, "user_agent"),
+            time_zone: get_string(doc, &meta, "time_zone"),
             received: get_i64(doc, &meta, "received"),
             provider: get_string(doc, &meta, "provider"),
             model: get_string(doc, &meta, "model"),
@@ -1512,11 +1579,31 @@ impl Session {
             })
             .unwrap_or_default();
         exports.sort_by(|a, b| (a.created, &a.id).cmp(&(b.created, &b.id)));
+        let mut reminders: Vec<Reminder> = get_obj(doc, &ROOT, "reminders")
+            .map(|reminders| {
+                doc.map_range(&reminders, ..)
+                    .filter_map(|item| {
+                        let obj = item.id();
+                        Some(Reminder {
+                            id: item.key.to_string(),
+                            agent: get_string(doc, &obj, "agent")?,
+                            note: get_string(doc, &obj, "note").unwrap_or_default(),
+                            due: get_i64(doc, &obj, "due")?,
+                            time_zone: get_string(doc, &obj, "time_zone"),
+                            created: get_i64(doc, &obj, "created").unwrap_or_default(),
+                            delivered: get_string(doc, &obj, "delivered"),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        reminders.sort_by(|a, b| (a.due, &a.id).cmp(&(b.due, &b.id)));
         Ok(Self {
             messages,
             agents,
             repositories,
             exports,
+            reminders,
         })
     }
 
@@ -2185,6 +2272,7 @@ pub fn set_client(
     id: &str,
     client: &str,
     user_agent: Option<&str>,
+    time_zone: Option<&str>,
 ) -> bool {
     let Some(meta) = metadata_obj(tx, id) else {
         return false;
@@ -2194,6 +2282,24 @@ pub fn set_client(
         tx.put(&meta, "user_agent", user_agent)
             .expect("metadata is a map");
     }
+    if let Some(time_zone) = time_zone {
+        tx.put(&meta, "time_zone", time_zone)
+            .expect("metadata is a map");
+    }
+    true
+}
+
+/// The IANA name of the time zone the user was last seen in, on any session, as the server records it in the index.
+pub fn user_time_zone(doc: &impl ReadDoc) -> Option<String> {
+    get_string(doc, &ROOT, "user_time_zone")
+}
+
+/// Records in the index that the user was last seen in the time zone `name`, returning whether that changed it.
+pub fn set_user_time_zone(tx: &mut impl Transactable, name: &str) -> bool {
+    if user_time_zone(tx).as_deref() == Some(name) {
+        return false;
+    }
+    tx.put(ROOT, "user_time_zone", name).expect("root is a map");
     true
 }
 
