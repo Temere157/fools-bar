@@ -6,7 +6,8 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
     <title>fools-bar</title>
     <!-- Paths are relative so the UI works behind a proxy that serves it under a path.
-         A session's page is this page again at `sessions/<id>` under the UI's root, so this makes them relative to the root rather than to wherever the page was opened, before anything below refers to one. -->
+         A session's page is this page again at `sessions/<id>` under the UI's root, so this makes them relative to the root rather than to wherever the page was opened, before anything below refers to one.
+         The browser looks ahead through the page for files to fetch before running its scripts, so it can't know this base: a file it would find that way, such as a stylesheet or an image, is only named by a script once the base is set, or a session's page would fetch it from under its own path too. -->
     <script>
       {
         const base = document.createElement("base");
@@ -14,6 +15,17 @@
         base.href = location.pathname.replace(/(^|\/)sessions\/[^/]+\/?$/, "$1").replace(/[^/]*$/, "");
         document.head.append(base);
       }
+      // Added by a script, the stylesheet doesn't hold up the loading screen below, nor the bundle, and the UI waits for it instead.
+      // Its listeners are attached before it's added, so it can't finish unseen.
+      const stylesheet = document.createElement("link");
+      stylesheet.rel = "stylesheet";
+      stylesheet.href = "style.css";
+      // Without its styles the UI is still usable, so a failure to load them doesn't stop it showing.
+      const styled = new Promise((resolve) => {
+        stylesheet.addEventListener("load", resolve);
+        stylesheet.addEventListener("error", resolve);
+      });
+      document.head.append(stylesheet);
     </script>
     <!-- The small logo is drawn with less detail to stay legible at favicon sizes. -->
     <link rel="icon" href="logo-small.svg" type="image/svg+xml">
@@ -142,7 +154,7 @@
 
       try {
         await init({ module_or_path: fetchBundle(new URL("fools-bar-web_bg.wasm", document.baseURI)) });
-        // A module script runs only once the stylesheets before it in the page have loaded, so the UI is already styled here.
+        await styled;
         loading.remove();
       } catch (e) {
         console.error("failed to load:", e);
@@ -164,11 +176,12 @@
   <body>
     <!-- Shown from the moment the page arrives until the UI has loaded, which on a slow connection is mostly the bundle. -->
     <div class="loading">
-      <img src="logo.svg" alt="fools-bar">
+      <img alt="fools-bar">
+      <script>
+        document.querySelector(".loading img").src = "logo.svg";
+      </script>
       <div class="bar"><div></div></div>
       <p>Loading…</p>
     </div>
-    <!-- In the body, after the loading screen, so the screen shows without waiting for it. -->
-    <link rel="stylesheet" href="style.css">
   </body>
 </html>
