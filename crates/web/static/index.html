@@ -15,7 +15,6 @@
         document.head.append(base);
       }
     </script>
-    <link rel="stylesheet" href="style.css">
     <!-- The small logo is drawn with less detail to stay legible at favicon sizes. -->
     <link rel="icon" href="logo-small.svg" type="image/svg+xml">
     <link rel="manifest" href="manifest.webmanifest">
@@ -25,14 +24,148 @@
     <!-- The browser's bars match the sidebar's shade in each scheme. -->
     <meta name="theme-color" content="#efece6" media="(prefers-color-scheme: light)">
     <meta name="theme-color" content="#222327" media="(prefers-color-scheme: dark)">
+    <!-- Only what the loading screen needs, inline so it shows as soon as the page arrives. -->
+    <style>
+      :root {
+        color-scheme: light dark;
+      }
+      .loading {
+        position: fixed;
+        inset: 0;
+        z-index: 100;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 1rem;
+        margin: 0;
+        font-family: system-ui, sans-serif;
+        background: light-dark(#f8f6f2, #1b1c1f);
+        color: light-dark(#5f5c55, #a6a39f);
+      }
+      .loading img {
+        width: 6rem;
+        height: 6rem;
+      }
+      .loading .bar {
+        width: 12rem;
+        height: 0.375rem;
+        border-radius: 0.1875rem;
+        overflow: hidden;
+        background: light-dark(#e5e1d9, #2c2e33);
+      }
+      .loading .bar div {
+        width: 0;
+        height: 100%;
+        border-radius: inherit;
+        background: light-dark(#365f82, #9fc4e4);
+        transition: width 0.2s;
+      }
+      /* Without a size to measure against, a piece of the bar sweeps across it instead. */
+      .loading .bar.unknown div {
+        width: 30%;
+        animation: sweep 1.2s ease-in-out infinite alternate;
+      }
+      @keyframes sweep {
+        from {
+          transform: translateX(-100%);
+        }
+        to {
+          transform: translateX(333%);
+        }
+      }
+      .loading p {
+        margin: 0;
+        font-variant-numeric: tabular-nums;
+      }
+      .loading button {
+        font: inherit;
+        font-weight: 600;
+        border: none;
+        border-radius: 0.375rem;
+        padding: 0.35rem 0.6rem;
+        cursor: pointer;
+        color: light-dark(#365f82, #9fc4e4);
+        background: light-dark(#dce7f0, #2a3540);
+      }
+      .loading .failed {
+        color: light-dark(#9f4a4a, #eda7a5);
+      }
+    </style>
     <script type="module">
       import init from "./fools-bar-web.js";
-      init();
+
+      const loading = document.querySelector(".loading");
+      const bar = loading.querySelector(".bar");
+      const label = loading.querySelector("p");
+
+      const megabytes = (bytes) => (bytes / 1e6).toFixed(1);
+
+      // The bundle is fetched here rather than by its generated loader so its progress can be shown as it arrives, while still being compiled as it streams in.
+      async function fetchBundle(url) {
+        const response = await fetch(url);
+        if (!response.ok) {
+          throw new Error(`${response.status} ${response.statusText}`.trim());
+        }
+        // A compressed response's length is of the compressed bytes, not the ones read, so it can't measure them.
+        const encoding = response.headers.get("content-encoding");
+        const length = encoding && encoding !== "identity" ? 0 : Number(response.headers.get("content-length"));
+        if (!response.body) {
+          return response;
+        }
+        let received = 0;
+        const show = () => {
+          if (length > 0) {
+            const fraction = Math.min(received / length, 1);
+            bar.firstElementChild.style.width = `${fraction * 100}%`;
+            label.textContent = `Loading… ${megabytes(received)} of ${megabytes(length)} MB`;
+          } else {
+            label.textContent = `Loading… ${megabytes(received)} MB`;
+          }
+        };
+        bar.classList.toggle("unknown", !(length > 0));
+        show();
+        const counted = response.body.pipeThrough(
+          new TransformStream({
+            transform(chunk, controller) {
+              received += chunk.byteLength;
+              show();
+              controller.enqueue(chunk);
+            },
+          }),
+        );
+        return new Response(counted, { status: response.status, statusText: response.statusText, headers: response.headers });
+      }
+
+      try {
+        await init({ module_or_path: fetchBundle(new URL("fools-bar-web_bg.wasm", document.baseURI)) });
+        // A module script runs only once the stylesheets before it in the page have loaded, so the UI is already styled here.
+        loading.remove();
+      } catch (e) {
+        console.error("failed to load:", e);
+        bar.remove();
+        label.className = "failed";
+        label.textContent = `Couldn't load fools-bar: ${e.message || e}`;
+        const button = document.createElement("button");
+        button.textContent = "Try again";
+        button.addEventListener("click", () => location.reload());
+        loading.append(button);
+      }
+
       // Lets the UI open without a connection; browsers only allow it over HTTPS or on localhost.
       if ("serviceWorker" in navigator) {
         navigator.serviceWorker.register("sw.js").catch((e) => console.warn("no offline support:", e));
       }
     </script>
   </head>
-  <body></body>
+  <body>
+    <!-- Shown from the moment the page arrives until the UI has loaded, which on a slow connection is mostly the bundle. -->
+    <div class="loading">
+      <img src="logo.svg" alt="fools-bar">
+      <div class="bar"><div></div></div>
+      <p>Loading…</p>
+    </div>
+    <!-- In the body, after the loading screen, so the screen shows without waiting for it. -->
+    <link rel="stylesheet" href="style.css">
+  </body>
 </html>
