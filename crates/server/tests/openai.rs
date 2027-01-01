@@ -392,7 +392,7 @@ async fn gives_up_on_a_reply_the_server_keeps_refusing() {
 
     assert_eq!(messages.len(), 5);
     assert_eq!(messages[4].2, "hello");
-    // The reply given up on is left out, but the notice is handed over, so the model knows why it's answering twice.
+    // The reply given up on and the notice are both left out, since the notice is for the user and only confuses the model.
     let conversations = conversations(&llama);
     assert_eq!(conversations.len(), 7);
     let last = conversations[6].as_array().unwrap();
@@ -400,7 +400,8 @@ async fn gives_up_on_a_reply_the_server_keeps_refusing() {
         panic!("{last:?}");
     };
     let content = user["content"].as_str().unwrap();
-    assert!(content.contains("source=\"failure\""), "{content}");
+    assert!(!content.contains("source=\"failure\""), "{content}");
+    assert!(!content.contains("scripted failure"), "{content}");
     assert!(content.ends_with("again\n</message>"), "{content}");
 }
 

@@ -1262,9 +1262,7 @@ fn last_from_user(session: &Session) -> Option<String> {
 
 /// Whether the session has given up on a reply since the user last wrote, holding it until they write again.
 fn gave_up(session: &Session) -> bool {
-    since_user(session)
-        .iter()
-        .any(|m| matches!(&m.author, Author::System(source) if source == FAILURE_SOURCE))
+    since_user(session).iter().any(is_failure_notice)
 }
 
 /// What a call of `reply` whose arguments aren't valid JSON is answered with, saying they were cut off if the reply stopped at the model's token limit, as one writing a long call can.
@@ -1348,6 +1346,10 @@ fn since_user(session: &Session) -> &[Message] {
     &session.messages[start..]
 }
 
+fn is_failure_notice(message: &Message) -> bool {
+    matches!(&message.author, Author::System(source) if source == FAILURE_SOURCE)
+}
+
 fn is_limit_notice(message: &Message) -> bool {
     matches!(&message.author, Author::System(source) if source == LIMIT_SOURCE)
 }
@@ -1388,7 +1390,9 @@ pub(crate) struct Cache {
     pub since: i64,
 }
 
-/// The conversation to hand a provider, as `agent` sees it: every message it can see but interrupted replies and `excluding`, with consecutive messages handed over as the same role joined.
+/// The conversation to hand a provider, as `agent` sees it: every message it can see but interrupted replies, notices of replies [given up on](SessionTask::give_up) and `excluding`, with consecutive messages handed over as the same role joined.
+///
+/// A notice of a reply given up on is for the user: what the model's server said is no use to the model, and being told the session stopped trying leads it to think it can't carry on.
 ///
 /// Replies are handed back without their reasoning, as reasoning models expect, and no agent is handed another's.
 /// Their calls are [handed back](handed_back) with arguments that will parse.
@@ -1418,6 +1422,7 @@ fn conversation(
         .filter(|m| {
             m.status != MessageStatus::Interrupted
                 && m.result.is_none()
+                && !is_failure_notice(m)
                 && Some(m.id.as_str()) != excluding
                 && m.visible_to(agent)
         })
