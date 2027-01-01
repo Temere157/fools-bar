@@ -177,3 +177,43 @@ async fn tries_again_after_giving_up_on_refusals() {
         ])
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn continues_a_reply_given_up_on_partway() {
+    let llama = FakeLlama::start(
+        [Step::Drop(&["one "])]
+            .into_iter()
+            .chain(std::iter::repeat_with(|| Step::Status(500)).take(6))
+            .chain([Step::Reply(&["two"])]),
+    )
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let server = TestServer::start(dir.path(), provider(&llama));
+    let mut client = Client::connect(&server.socket).await;
+
+    let session = client.create_session(1, "first").await;
+    client.post(&session, "m1", "count").await;
+    client
+        .wait_session(&session, |s| {
+            matches!(s.messages.last()?.author, Author::System(_)).then_some(())
+        })
+        .await;
+
+    client.continue_session(&session, "c1").await;
+    let s = wait_replied(&mut client, &session, 5).await;
+    server.stop().await;
+
+    assert_eq!(s.messages[1].text, "one ");
+    assert_eq!(s.messages[4].text, "two");
+    // The notice it gave up with is left out, so the reply kept as far as it got is followed by being told to continue.
+    let conversations = conversations(&llama);
+    assert_eq!(conversations.len(), 8);
+    assert_eq!(
+        conversations[7],
+        json!([
+            { "role": "user", "content": "<message from=\"user\" time=\"2023-11-14T22:13:20Z\">\ncount\n</message>" },
+            { "role": "assistant", "content": "one " },
+            { "role": "user", "content": NOTICE },
+        ])
+    );
+}

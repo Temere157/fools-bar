@@ -775,6 +775,8 @@ impl SessionTask {
 
     /// Stops retrying `reply`, which the model's server has refused [`REFUSALS`] times in a row, lastly with `refusal`, and posts a notice saying why, which holds the session until the user writes.
     ///
+    /// The notice is for the user, so it's left out of the [`conversation`] the model is handed.
+    ///
     /// Like a reply the user stopped, it's kept as far as it got, without its calls, and one with no text yet is marked interrupted, leaving it out of the conversation.
     fn give_up(&self, doc: &Entry, reply: &str, refusal: &str) -> anyhow::Result<()> {
         let session = doc.read(Session::read)?;
