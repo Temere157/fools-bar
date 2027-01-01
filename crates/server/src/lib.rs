@@ -14,14 +14,16 @@ mod sessions;
 mod store;
 mod sync;
 mod tools;
+mod web_ui;
 
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use anyhow::Context as _;
 use axum::Router;
 use axum::extract::{Path, RawQuery, State, WebSocketUpgrade};
-use axum::http::{HeaderValue, StatusCode, header};
+use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get};
 use fools_bar_protocol::DocId;
@@ -31,8 +33,6 @@ use fools_bar_protocol::wire::{API_PATH, SYNC_PATH};
 use tokio::net::{TcpListener, UnixListener};
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
-use tower_http::services::{ServeDir, ServeFile};
-use tower_http::set_header::SetResponseHeader;
 
 pub use fetch::FetchConfig;
 pub use mcp::{
@@ -143,22 +143,10 @@ pub async fn run(
             any(|| async { StatusCode::NOT_FOUND }),
         );
     if let Some(root) = web_root {
-        // A path that isn't one of the UI's files is one of its pages, which the page itself tells apart.
-        // Any file may have compressed copies beside it, named for their encoding, which are served in its place to a browser that accepts them, since the bundle is large enough that a slow connection takes a long while to fetch it whole.
-        let page = ServeFile::new(root.join("index.html"))
-            .precompressed_br()
-            .precompressed_gzip();
-        let files = ServeDir::new(root)
-            .precompressed_br()
-            .precompressed_gzip()
-            .fallback(page);
-        // Whichever copy was served, a cache between here and the browser must keep them apart.
-        let files = SetResponseHeader::appending(
-            files,
-            header::VARY,
-            HeaderValue::from_static("accept-encoding"),
-        );
-        router = router.fallback_service(files);
+        let ui = web_ui::WebUi::new(root.clone())
+            .await
+            .with_context(|| format!("reading the web UI's files in {}", root.display()))?;
+        router = router.fallback(move |request: axum::extract::Request| ui.clone().serve(request));
     }
     let router = router.with_state(AppState {
         store: store.clone(),
