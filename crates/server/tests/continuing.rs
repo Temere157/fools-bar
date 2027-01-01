@@ -169,14 +169,11 @@ async fn tries_again_after_giving_up_on_refusals() {
     server.stop().await;
 
     assert_eq!(s.messages[4].text, "hello");
-    // The notice it gave up with follows the reply, so nothing is added for continuing.
-    let conversations = conversations(&llama);
-    assert_eq!(conversations.len(), 7);
-    let last = conversations[6].as_array().unwrap();
-    let [user] = &last[..] else {
-        panic!("{last:?}");
-    };
-    let content = user["content"].as_str().unwrap();
-    assert!(content.contains("source=\"failure\""), "{content}");
-    assert!(!content.contains("source=\"continue\""), "{content}");
+    // The reply given up on and the notice it gave up with are left out, leaving the user's message last, so nothing is added for continuing.
+    assert_eq!(
+        conversations(&llama)[6],
+        json!([
+            { "role": "user", "content": "<message from=\"user\" time=\"2023-11-14T22:13:20Z\">\nhi\n</message>" },
+        ])
+    );
 }

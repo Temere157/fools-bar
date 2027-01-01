@@ -58,6 +58,7 @@ A server that refuses the request outright, with the same status each time, woul
 Refusals are counted by status rather than by what the server said, since that may name the request, and the count starts again when the user writes, since the conversation being refused has changed.
 The reply is finished off as a stopped one is: kept as far as it got, without its calls, or marked interrupted if it has no text yet.
 The notice holds the session, like a stop, until the user writes again.
+The notice is for the user, so it's left out of the conversation the model is handed: what the model's server said means nothing to the model, and being told the session stopped trying led models to think they couldn't carry on when asked to.
 Failures that may clear up on their own, such as the server being unreachable, still loading its model or overloaded, are retried for as long as they last, and any of them between two refusals starts the count again.
 
 Besides the providers for models, an echo provider replies with the user's message word by word, for trying the clients out without a model.
